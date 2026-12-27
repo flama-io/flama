@@ -27,7 +27,7 @@ describe("package metadata", () => {
   });
 
   it("exposes the flama CLI bin pointing at dist/", () => {
-    expect(pkg["bin"]).toEqual({ flama: "./dist/cli.js" });
+    expect(pkg["bin"]).toEqual({ flama: "dist/cli.js" });
   });
 
   it("publishes dist/, README.md and LICENSE via the files array", () => {
