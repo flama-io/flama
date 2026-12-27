@@ -119,6 +119,10 @@ const failed: RunResult = { exitCode: 1, timedOut: false, crashed: false, output
 const timedOut: RunResult = { exitCode: null, timedOut: true, crashed: false, outputBytes: 0 };
 const crashed: RunResult = { exitCode: null, timedOut: false, crashed: true, outputBytes: 0 };
 
+/** Failed installs, as npm reports them: one the upgrade causes, and one it does not. */
+const unresolved: RunResult = { ...failed, npmCode: "ERESOLVE" };
+const offline: RunResult = { ...failed, npmCode: "ECONNRESET" };
+
 /** A silent zero exit: the process ran, but no test produced any output. */
 const silent: RunResult = { exitCode: 0, timedOut: false, crashed: false, outputBytes: 0 };
 
@@ -392,14 +396,19 @@ describe("runBuildTestCheck", () => {
     });
     expect(result.status).toBe("unknown");
     expect(result.reasons?.join(" ")).toContain("crashed");
-    // The fourth is the PR's install, which the base tests have no say in.
-    expect(requests).toHaveLength(4);
+    // The PR's install and build follow: the base tests have no say in those.
+    expect(requests.slice(3).map(stepOf)).toEqual(["install", "npm run build"]);
   });
 
   it.each([
-    ["fails twice", [failed, failed], "fail"],
-    ["fails once", [failed, passed], "unknown"],
-    ["works", [passed], "unknown"],
+    ["fails twice for its peer dependencies", [unresolved, unresolved], "fail"],
+    ["fails twice without a cause", [failed, failed], "unknown"],
+    ["fails twice for the network", [offline, offline], "unknown"],
+    ["fails for two different reasons", [offline, unresolved], "unknown"],
+    ["fails once", [unresolved, passed, passed], "unknown"],
+    ["works", [passed, passed], "unknown"],
+    ["works, with a build that fails twice", [passed, failed, passed, failed], "fail"],
+    ["works, with a build that fails once", [passed, failed, passed, passed], "unknown"],
   ])("with failing base tests and a PR install that %s", async (_what, installs, status) => {
     const cwd = project({ scripts: { test: "vitest run" } });
     const { run, requests } = sequenceRunner([passed, passed, failed, ...installs]);
@@ -495,7 +504,109 @@ describe("runBuildTestCheck", () => {
     expect(requests.filter((request) => stepOf(request) === "npm run test")).toHaveLength(2);
   });
 
-  it("reports an app with no test script anywhere as inconclusive, without running", async () => {
+  it("names the cause when only the PR's packages do not install", async () => {
+    const cwd = project({ scripts: BASE_SCRIPTS });
+    const { run, requests } = sequenceRunner([passed, passed, passed, unresolved, unresolved]);
+    const result = await runBuildTestCheck(contextFor(cwd), {
+      runCommand: run,
+      readBaseFile: readBaseFrom(),
+    });
+    expect(result.status).toBe("fail");
+    expect(result.evidence).toContain("peer dependencies do not fit together (ERESOLVE)");
+    expect(requests.filter((request) => request.readNpmCode === true).map(stepOf)).toEqual([
+      "install",
+      "install",
+      "install",
+    ]);
+  });
+
+  it("does not call a lost connection breaking", async () => {
+    const cwd = project({ scripts: BASE_SCRIPTS });
+    const { run } = sequenceRunner([passed, passed, passed, offline, offline]);
+    const result = await runBuildTestCheck(contextFor(cwd), {
+      runCommand: run,
+      readBaseFile: readBaseFrom(),
+    });
+    expect(result.status).toBe("unknown");
+    expect(result.evidence).toContain("ECONNRESET");
+  });
+
+  describe("the project's own lint and type-check scripts", () => {
+    const scripts = { ...BASE_SCRIPTS, lint: "eslint .", typecheck: "tsc --noEmit" };
+    /** Answers `npm run <name>` on one side; everything else passes. */
+    const check = async (
+      answer: (side: string, name: string, attempt: number) => RunResult | undefined,
+      manifest: Record<string, string> = scripts,
+    ): Promise<{ status: string; evidence: string; ran: string[] }> => {
+      const cwd = project({ scripts: manifest });
+      const seen = new Map<string, number>();
+      const { run, requests } = conditionalRunner((request) => {
+        const side = request.cwd.endsWith("base") ? "base" : "pr";
+        const name = request.args?.[0] === "run" ? String(request.args[1]) : stepOf(request);
+        const attempt = (seen.get(side + name) ?? 0) + 1;
+        seen.set(side + name, attempt);
+        return answer(side, name, attempt);
+      });
+      const result = await runBuildTestCheck(contextFor(cwd), {
+        runCommand: run,
+        readBaseFile: readBaseFrom({ manifest: baseManifest(manifest) }),
+      });
+      const ran = requests.flatMap(({ args }) => (args?.[0] === "run" ? [String(args[1])] : []));
+      return { status: result.status, evidence: result.evidence, ran };
+    };
+
+    it("is breaking when one fails twice on the PR only", async () => {
+      const result = await check((side, name) =>
+        side === "pr" && name === "lint" ? failed : undefined,
+      );
+      expect(result.status).toBe("fail");
+      expect(result.evidence).toContain("`npm run lint` fails");
+      expect(result.evidence).not.toContain("typecheck");
+    });
+
+    it("passes and names them when they pass on both sides", async () => {
+      const result = await check(() => undefined);
+      expect(result.status).toBe("pass");
+      expect(result.evidence).toContain("`npm run lint` and `npm run typecheck`");
+    });
+
+    it.each<[string, (side: string, name: string, attempt: number) => RunResult | undefined]>([
+      ["already fails on the base branch", (_side, name) => (name === "lint" ? failed : undefined)],
+      [
+        "fails once on the PR",
+        (side, name, attempt) =>
+          side === "pr" && name === "lint" && attempt === 1 ? failed : undefined,
+      ],
+      [
+        "does not finish on the PR",
+        (side, name) => (side === "pr" && name === "lint" ? timedOut : undefined),
+      ],
+    ])("does not blame the upgrade when one %s", async (_what, answer) => {
+      const result = await check(answer);
+      expect(result.status).toBe("pass");
+      expect(result.evidence).not.toContain("npm run lint");
+    });
+
+    it("runs them when the base tests fail, and when there are no tests", async () => {
+      const lintBreaks = (side: string, name: string): RunResult | undefined =>
+        side === "pr" && name === "lint" ? failed : undefined;
+      const failing = await check((side, name) =>
+        name === "npm run test" ? failed : lintBreaks(side, name),
+      );
+      expect(failing.status).toBe("fail");
+      const { test: _test, ...untested } = scripts;
+      expect((await check(lintBreaks, untested)).status).toBe("fail");
+    });
+
+    it("does not run them when a build failed", async () => {
+      const result = await check((side, name) =>
+        side === "base" && name === "npm run build" ? failed : undefined,
+      );
+      expect(result).toMatchObject({ status: "unknown", ran: [] });
+    });
+  });
+
+  it("reports an app with no test script anywhere as inconclusive, after its install and build", async () => {
     const cwd = project({ scripts: { build: "tsc -p ." } });
     const { run, requests } = sequenceRunner([]);
     const result = await runBuildTestCheck(contextFor(cwd), {
@@ -504,7 +615,8 @@ describe("runBuildTestCheck", () => {
     });
     expect(result.status).toBe("unknown");
     expect(result.evidence).toContain("no tests to run");
-    expect(requests).toEqual([]);
+    const side = ["install", "npm run build"];
+    expect(stepsOf(requests)).toEqual([...side, ...side]);
   });
 
   it("reports a missing base-ref manifest as inconclusive", async () => {
