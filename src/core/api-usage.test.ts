@@ -43,7 +43,14 @@ const LOCK = { packages: { "": {}, "node_modules/dep": { version: "2.0.0" } } };
 
 async function assess(
   files: Record<string, string>,
-  options: { compiles?: boolean; lock?: object; name?: string; gone?: string } = {},
+  options: {
+    compiles?: boolean;
+    lock?: object;
+    name?: string;
+    gone?: string;
+    changes?: BreakingChange[];
+    readFromTypes?: boolean;
+  } = {},
 ): Promise<ApiUse> {
   const name = options.name ?? "dep";
   const all = {
@@ -60,7 +67,8 @@ async function assess(
     packageName: name,
     names: [],
     lockfilePath: `node_modules/${name}`,
-    changes: [removed(options.gone ?? "gone")],
+    changes: options.changes ?? [removed(options.gone ?? "gone")],
+    readFromTypes: options.readFromTypes ?? true,
     scan: await scanAppUsageForApp(cwd, name, undefined),
     files: Object.keys(all),
     compilesClean: () => Promise.resolve(options.compiles ?? false),
@@ -141,6 +149,60 @@ describe("never says unused when", () => {
 
   it("the lockfile cannot be read", async () => {
     expect((await assess({ "package-lock.json": "{" })).status).toBe("unknown");
+  });
+});
+
+describe("tells a change in types from a change at run time", () => {
+  const fn = (type: string, optional = true): ApiExport => ({
+    kind: "function",
+    name: "run",
+    parameters: [{ name: "x", type, optional }],
+    returnType: "void",
+    isAsync: false,
+  });
+  const modified = (from: ApiExport, to: ApiExport): BreakingChange => ({
+    category: "modified",
+    symbol: "run",
+    exportKind: "function",
+    before: from,
+    after: to,
+    description: "run changed",
+  });
+  const typesOnly = [modified(fn("Buffer"), fn("Uint8Array"))];
+  const required = [modified(fn("string"), fn("string", false))];
+  const ts = {
+    "index.ts": 'import { run } from "dep"; run();',
+    "tsconfig.json": '{ "include": ["*.ts"] }',
+  };
+  const js = { "index.js": 'const { run } = require("dep"); run();' };
+
+  it.each([
+    ["types changed and the project compiles", ts, typesOnly, true, "unused"],
+    ["types changed and it does not compile", ts, typesOnly, false, "unknown"],
+    ["types changed under a JavaScript project", js, typesOnly, true, "unknown"],
+    ["a parameter became required, and the project compiles", ts, required, true, "unused"],
+    ["a parameter became required under JavaScript", js, required, true, "used"],
+  ])("%s", async (_what, files, changes, compiles, status) => {
+    expect((await assess(files, { changes, compiles })).status).toBe(status);
+  });
+
+  it("does not let a clean compile excuse an export that is gone", async () => {
+    const files = { ...ts, "index.ts": 'import { gone } from "dep"; gone;' };
+    expect((await assess(files, { compiles: true })).status).toBe("used");
+  });
+
+  it("ignores other packages when only types changed", async () => {
+    const lock = {
+      packages: { ...LOCK.packages, "node_modules/tool": { dependencies: { dep: "^2.0.0" } } },
+    };
+    const files = { "index.js": "" };
+    expect((await assess(files, { lock, changes: typesOnly })).status).toBe("unused");
+    expect((await assess(files, { lock, changes: required })).status).toBe("unknown");
+  });
+
+  it("takes every change read from JavaScript as real", async () => {
+    const options = { changes: typesOnly, readFromTypes: false };
+    expect((await assess(js, options)).status).toBe("used");
   });
 });
 

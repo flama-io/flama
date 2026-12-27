@@ -392,6 +392,7 @@ async function apiUse(context: CheckContext, verification: VerificationResult): 
       names: namesToScan(change.name, change.alias),
       lockfilePath: change.lockfilePath,
       changes: verification.breakingChanges,
+      readFromTypes: verification.basis !== "javascript",
       scan: await scanAppUsageForApp(cwd, change.name, change.alias),
       files: files.ok ? files.value : undefined,
       compilesClean: async () => {

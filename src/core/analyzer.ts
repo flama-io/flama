@@ -36,8 +36,10 @@
  */
 
 import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 
+import { describeSurroundings, nodeModulesFor, placeAmongDependencies } from "./surroundings.js";
 import { ANALYZER_VERSION } from "../analyzer-version.js";
 import { getDatabase } from "../storage/database.js";
 import {
@@ -224,10 +226,11 @@ function isApiSurface(value: unknown): value is ApiSurface {
  *
  * Every cached surface and verdict is stamped with the analyzer version that
  * produced it, so entries written by older extraction logic are never reused
- * (see `ANALYZER_VERSION`).
+ * (see `ANALYZER_VERSION`). The surroundings are what the package was read among:
+ * its types read differently next to other dependencies.
  */
-function wrapCacheEntry(payload: unknown): JsonValue {
-  return { analyzerVersion: ANALYZER_VERSION, value: payload as JsonValue };
+function wrapCacheEntry(payload: unknown, surroundings: string): JsonValue {
+  return { analyzerVersion: ANALYZER_VERSION, surroundings, value: payload as JsonValue };
 }
 
 /**
@@ -237,12 +240,16 @@ function wrapCacheEntry(payload: unknown): JsonValue {
  * Entries written by another analyzer version are a miss, not an error: the
  * caller re-extracts and overwrites them.
  */
-function unwrapCacheEntry<T>(stored: JsonValue, isValid: (value: unknown) => value is T): T | null {
+function unwrapCacheEntry<T>(
+  stored: JsonValue,
+  surroundings: string,
+  isValid: (value: unknown) => value is T,
+): T | null {
   if (typeof stored !== "object" || stored === null || Array.isArray(stored)) {
     return null;
   }
-  const entry = stored as { analyzerVersion?: unknown; value?: unknown };
-  if (entry.analyzerVersion !== ANALYZER_VERSION) {
+  const entry = stored as { analyzerVersion?: unknown; surroundings?: unknown; value?: unknown };
+  if (entry.analyzerVersion !== ANALYZER_VERSION || entry.surroundings !== surroundings) {
     return null;
   }
   const payload: unknown = entry.value;
@@ -466,12 +473,18 @@ export async function verifyUpgrade(
   // Every downloaded package owns a private directory that has to go away once
   // its surface has been read — including on the failure paths.
   const downloads: PackageResolution[] = [];
+  // Directories named by the caller are compared exactly as they are.
+  const nodeModules =
+    options.packageDirs === undefined
+      ? nodeModulesFor(packageName, options.cwd ?? process.cwd())
+      : undefined;
 
   try {
+    const surroundings = describeSurroundings(nodeModules);
     if (!skipCache) {
       const cached = getCachedVerification(db, packageName, currentVersion, targetVersion);
       if (cached !== null) {
-        const stored = unwrapCacheEntry(cached.result, isVerificationResult);
+        const stored = unwrapCacheEntry(cached.result, surroundings, isVerificationResult);
         if (stored !== null) {
           logger.log(
             `Cache hit for ${packageName}@${currentVersion} -> ${targetVersion} (verified ${cached.verifiedAt})`,
@@ -494,7 +507,18 @@ export async function verifyUpgrade(
         downloads.push(resolution);
         logger.log(`Downloaded ${packageName}@${version} into ${resolution.tempDir}`);
       }
-      return resolution;
+      // A directory that holds no package is reported by the extraction itself.
+      const readable = existsSync(join(resolution.packageDir, "package.json"));
+      if (nodeModules === undefined || !readable) return resolution;
+      const placed = placeAmongDependencies(
+        packageName,
+        version,
+        resolution.packageDir,
+        nodeModules,
+      );
+      const moved: PackageResolution = { ...resolution, ...placed };
+      downloads.push(moved);
+      return moved;
     };
     const currentDir = await resolveTracked(currentVersion, "current");
     const targetDir = await resolveTracked(targetVersion, "target");
@@ -503,10 +527,12 @@ export async function verifyUpgrade(
     let currentSurface = await surfaceFor(db, packageName, currentVersion, currentDir.packageDir, {
       skipCache,
       logger,
+      surroundings,
     });
     let targetSurface = await surfaceFor(db, packageName, targetVersion, targetDir.packageDir, {
       skipCache,
       logger,
+      surroundings,
     });
     // Types on one side only, or types from `@types/*`, which describe neither
     // version: read the code of both instead. Not cached, because the cache holds
@@ -582,7 +608,13 @@ export async function verifyUpgrade(
     };
 
     if (!skipCache) {
-      setCachedVerification(db, packageName, currentVersion, targetVersion, wrapCacheEntry(result));
+      setCachedVerification(
+        db,
+        packageName,
+        currentVersion,
+        targetVersion,
+        wrapCacheEntry(result, surroundings),
+      );
       logger.log(`Result cached for ${packageName}@${currentVersion} -> ${targetVersion}`);
     }
     return result;
@@ -627,12 +659,12 @@ async function surfaceFor(
   packageName: string,
   version: string,
   packageDir: string,
-  context: { skipCache: boolean; logger: Logger },
+  context: { skipCache: boolean; logger: Logger; surroundings: string },
 ): Promise<ApiSurface> {
   if (!context.skipCache) {
     const cached = getCachedSurface(db, packageName, version);
     if (cached !== null) {
-      const stored = unwrapCacheEntry(cached.surface, isApiSurface);
+      const stored = unwrapCacheEntry(cached.surface, context.surroundings, isApiSurface);
       if (stored !== null) {
         context.logger.log(`Surface cache hit for ${packageName}@${version}`);
         return stored;
@@ -643,7 +675,7 @@ async function surfaceFor(
   context.logger.log(`Extracting surface for ${packageName}@${version} from ${packageDir}`);
   const surface = await extractApiSurface(packageDir);
   if (!context.skipCache) {
-    setCachedSurface(db, packageName, version, wrapCacheEntry(surface));
+    setCachedSurface(db, packageName, version, wrapCacheEntry(surface, context.surroundings));
   }
   return surface;
 }

@@ -63,7 +63,9 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 
 5. **Ask whether your project uses what broke.** A broken export is only a break for a project that
    takes it:
-   - your code uses it: `breaking`, with the file and line;
+   - your code uses it: `breaking`, with the file and line. When only types changed, a TypeScript
+     project that still compiles is not broken by them, and a JavaScript project gets
+     `inconclusive`;
    - nothing in your project can reach it: a note, not a break. That needs every import to be read,
      no other installed package that depends on it, and no script or config file that names the
      package. If your code imports other exports of the package, the project must also compile

@@ -465,7 +465,13 @@ export function renderRawType(
   formatFlags?: ts.TypeFormatFlags,
 ): string {
   try {
-    return checker.typeToString(type, undefined, formatFlags ?? ts.TypeFormatFlags.NoTruncation);
+    const text = checker.typeToString(
+      type,
+      undefined,
+      formatFlags ?? ts.TypeFormatFlags.NoTruncation,
+    );
+    // Where a file sits on this machine is not part of its type.
+    return text.replace(/import\("[^"]*\/node_modules\//g, 'import("');
   } catch {
     context.log.add({
       kind: "unreadable-type",

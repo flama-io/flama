@@ -21,6 +21,7 @@ import { join, posix } from "node:path";
 import { Node, Project, SyntaxKind, type SourceFile } from "ts-morph";
 
 import type { UsageImport, UsageScan } from "./app-usage.js";
+import { changesRuntime } from "./runtime-shape.js";
 import type { BreakingChange } from "../types.js";
 
 /** The answer for one package's incompatible changes. */
@@ -42,6 +43,8 @@ export interface ApiUseQuestion {
   /** Where the lockfile installs it, e.g. `node_modules/js-yaml`. */
   readonly lockfilePath: string;
   readonly changes: readonly BreakingChange[];
+  /** False when the changes were read from JavaScript, where each one is real. */
+  readonly readFromTypes: boolean;
   readonly scan: UsageScan;
   /** The project's tracked files, relative to `cwd`; `undefined` when unknown. */
   readonly files: readonly string[] | undefined;
@@ -55,63 +58,86 @@ export interface ApiUseQuestion {
 /** Decides whether the project uses what broke. */
 export async function assessApiUse(question: ApiUseQuestion): Promise<ApiUse> {
   const { cwd, packageName, changes, scan } = question;
+  const runtime = question.readFromTypes ? changes.filter(changesRuntime) : changes;
   const roots = new Set(changes.map(rootNameOf));
 
-  const symbols = new Set<string>();
-  const locations = new Set<string>();
+  // Everything the project imports that changed, and where.
+  const hits = new Map<string, Set<string>>();
   let unclear: string | undefined;
   const files = new Map<string, SourceFile | undefined>();
   for (const found of scan.imports) {
     const place = `${found.file}:${String(found.line)}`;
     const taken = namesTaken(cwd, found, files);
-    const hits = [...roots].filter((root) => taken.names.has(root));
-    for (const hit of hits) {
-      symbols.add(hit);
-      locations.add(place);
+    for (const root of roots) {
+      if (taken.names.has(root)) hits.set(root, (hits.get(root) ?? new Set()).add(place));
     }
     if (!taken.complete) {
       unclear ??= `${place} takes the whole module, so which exports it uses could not be listed`;
     }
   }
+
+  // The compiler reads every use in a TypeScript file, so a clean compile
+  // outranks a difference in how a type is written.
+  let compiled: boolean | undefined;
+  const settledByCompiler = async (): Promise<boolean> =>
+    scan.imports.every(isTypedImport) && (compiled ??= await question.compilesClean());
+
   // A use that was seen counts, whatever else could not be read.
-  if (symbols.size > 0) {
-    return { status: "used", symbols: [...symbols].sort(), locations: [...locations] };
+  // Importing a name that is gone fails even when it was only a type.
+  const taken = changes.filter((change) => hits.has(rootNameOf(change)));
+  const gone = taken.filter((change) => change.category !== "modified");
+  const broken = taken.filter(
+    (change) => change.category !== "modified" || runtime.includes(change),
+  );
+  if (gone.length > 0 || (broken.length > 0 && !(await settledByCompiler()))) {
+    const symbols = [...new Set(broken.map(rootNameOf))].sort();
+    const locations = [...new Set(symbols.flatMap((symbol) => [...(hits.get(symbol) ?? [])]))];
+    return { status: "used", symbols, locations };
   }
   if (scan.status !== "determined") {
     return unknown(`the project's imports could not be read in full: ${scan.reasons[0] ?? ""}`);
   }
-  if (unclear !== undefined) {
+  if (hits.size > 0 && !(await settledByCompiler())) {
+    const [symbol, places] = [...hits][0] ?? ["", new Set<string>()];
+    return unknown(
+      `the project uses ${symbol} at ${[...places].join(", ")}, whose types changed, and no type check covers that use`,
+    );
+  }
+  if (unclear !== undefined && !(await settledByCompiler())) {
     return unknown(unclear);
   }
 
-  const dependents = dependentsOf(cwd, question.lockfilePath);
-  if (dependents === undefined) {
-    return unknown("package-lock.json could not be read, so other packages may use it");
-  }
-  if (dependents.length > 0) {
-    const shown = dependents.slice(0, 3).join(", ");
-    const more = dependents.length > 3 ? ` and ${String(dependents.length - 3)} more` : "";
-    return unknown(`the project does not use what changed, but ${shown}${more} may`);
-  }
-
-  const mention = mentionOutsideImports(question);
-  if (mention !== undefined) {
-    return unknown(mention);
+  // Compiled code cannot notice a change in types, so other packages and tools
+  // only matter when something changed at run time.
+  if (runtime.length > 0) {
+    const elsewhere = reachedFromElsewhere(question);
+    if (elsewhere !== undefined) return unknown(elsewhere);
   }
 
   if (scan.imports.length === 0) {
     return { status: "unused", detail: `the project does not import ${packageName}` };
   }
   // An export the project does take can still return a type that changed.
-  if (scan.imports.every(isTypedImport) && (await question.compilesClean())) {
-    return {
-      status: "unused",
-      detail: "the project imports other exports and compiles against the new version",
-    };
+  if (await settledByCompiler()) {
+    return { status: "unused", detail: "the project compiles against the new version" };
   }
   return unknown(
     "the project does not name what changed, but an export it does use may depend on it",
   );
+}
+
+/** Why something other than the project's imports may use what broke. */
+function reachedFromElsewhere(question: ApiUseQuestion): string | undefined {
+  const dependents = dependentsOf(question.cwd, question.lockfilePath);
+  if (dependents === undefined) {
+    return "package-lock.json could not be read, so other packages may use it";
+  }
+  if (dependents.length > 0) {
+    const shown = dependents.slice(0, 3).join(", ");
+    const more = dependents.length > 3 ? ` and ${String(dependents.length - 3)} more` : "";
+    return `the project does not use what changed, but ${shown}${more} may`;
+  }
+  return mentionOutsideImports(question);
 }
 
 function unknown(detail: string): ApiUse {
