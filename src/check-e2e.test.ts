@@ -151,7 +151,7 @@ describe("flama check in a real repository", () => {
     );
 
     expect(exitCode).toBe(EXIT_REVIEW);
-    expect(output.stdout).toContain("PR verdict: tested — review (exit 3)");
+    expect(output.stdout).toContain("PR verdict: untested — review (exit 3)");
     expect(output.stdout).toContain("not exercised by the tests: src/legacy.ts");
     // The uncovered case is not merged by default; the environment opt-in is
     // covered in commands/check.test.ts, where the gates are not in the way.

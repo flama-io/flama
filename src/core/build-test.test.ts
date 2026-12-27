@@ -392,7 +392,23 @@ describe("runBuildTestCheck", () => {
     });
     expect(result.status).toBe("unknown");
     expect(result.reasons?.join(" ")).toContain("crashed");
-    expect(requests).toHaveLength(3);
+    // The fourth is the PR's install, which the base tests have no say in.
+    expect(requests).toHaveLength(4);
+  });
+
+  it.each([
+    ["fails twice", [failed, failed], "fail"],
+    ["fails once", [failed, passed], "unknown"],
+    ["works", [passed], "unknown"],
+  ])("with failing base tests and a PR install that %s", async (_what, installs, status) => {
+    const cwd = project({ scripts: { test: "vitest run" } });
+    const { run, requests } = sequenceRunner([passed, passed, failed, ...installs]);
+    const result = await runBuildTestCheck(contextFor(cwd), {
+      runCommand: run,
+      readBaseFile: readBaseFrom(),
+    });
+    expect(result.status).toBe(status);
+    expect(requests).toHaveLength(3 + installs.length);
   });
 
   it("re-runs a PR-only failure once and reports breaking when it fails again", async () => {

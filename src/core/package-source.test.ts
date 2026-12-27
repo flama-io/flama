@@ -196,6 +196,31 @@ describe("resolvePackage — the registry", () => {
     ).rejects.toThrow(/integrity/i);
   });
 
+  it.each(["react", "node v24.19"])("reads an archive whose folder is %s", async (folder) => {
+    // How DefinitelyTyped publishes every `@types` package.
+    const registry = await openRegistry();
+    const files = {
+      "package.json": '{"name":"typed","version":"2.0.0","types":"index.d.ts"}',
+      "lib/deep.d.ts": "",
+      "index.d.ts": "export {};\n",
+    };
+    const bytes = await makeTarball(files, folder);
+    await registry.addVersion("typed", {
+      version: "2.0.0",
+      files,
+      integrity: integrityOf(bytes),
+      servedBytes: bytes,
+    });
+
+    const { packageDir } = await resolvePackage("typed", "2.0.0", "target", {
+      cwd: tempProject(),
+      registryUrl: registry.url,
+      cacheDir: tempCacheDir(),
+    });
+
+    expect(existsSync(join(packageDir, "package.json"))).toBe(true);
+  });
+
   it("accepts a download that matches the lockfile's pinned hash", async () => {
     const registry = await openRegistry();
     const project = tempProject();

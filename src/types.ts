@@ -613,6 +613,22 @@ export interface CheckResult {
    */
   readonly standalone?: boolean;
   /**
+   * For a passing `app-usage` check: `false` when no file of the project imports
+   * the package. What it exports is then a matter for the packages that use it.
+   */
+  readonly imported?: boolean;
+  /**
+   * For an `app-usage` check of a package no file imports: where the project
+   * names it all the same, such as an npm script that runs its command.
+   */
+  readonly named?: string;
+  /**
+   * For an unknown `api-surface` check: the package did break something, and
+   * what may use it could not be ruled out. Without it, nothing is known to
+   * have broken.
+   */
+  readonly knownBreak?: boolean;
+  /**
    * What the change does to the application, one entry per effect found.
    *
    * Present even on a passing check: a change in an export the app provably
@@ -735,8 +751,16 @@ export interface CheckFinding {
   readonly reasons: readonly string[];
 }
 
-/** What the checks together proved about a changed package. */
-export type UpgradeVerdict = "proven" | "tested" | "breaking" | "inconclusive";
+/**
+ * What the checks together proved about a changed package.
+ *
+ * - `proven`: nothing the project runs has changed;
+ * - `tested`: nothing the project uses broke, and its tests ran the changed code;
+ * - `untested`: nothing the project uses broke, but its tests do not show it;
+ * - `breaking`: something the project uses broke;
+ * - `inconclusive`: whether something it uses broke could not be decided.
+ */
+export type UpgradeVerdict = "proven" | "tested" | "untested" | "breaking" | "inconclusive";
 
 /** Whether a human has to look, or the pull request may merge. */
 export type MergeDecision = "merge" | "review";

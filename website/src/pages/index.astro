@@ -37,17 +37,21 @@ PR verdict: breaking — review (exit 1)`;
       <code>npx flama init</code> sets it up in GitHub Actions, next to Dependabot, Renovate or Snyk.
     </p>
 
-    <h2>Four possible answers</h2>
+    <h2>Five possible answers</h2>
     <div class="table">
       <table>
         <thead><tr><th scope="col">Verdict</th><th scope="col">What it means</th></tr></thead>
         <tbody>
           <tr><td><code>proven</code></td><td>Nothing your project runs has changed.</td></tr>
-          <tr><td><code>tested</code></td><td>Every check passed, including your own tests.</td></tr>
-          <tr><td><code>breaking</code></td><td>A check found what breaks, and says where.</td></tr>
+          <tr><td><code>tested</code></td><td>Nothing you use broke, and your tests ran the changed code.</td></tr>
+          <tr>
+            <td><code>untested</code></td>
+            <td>Nothing you use broke, but your tests do not show it. What they missed is listed.</td>
+          </tr>
+          <tr><td><code>breaking</code></td><td>Something you use broke. Flama says what and where.</td></tr>
           <tr>
             <td><code>inconclusive</code></td>
-            <td>Something that matters could not be checked. The reason is listed.</td>
+            <td>Flama could not tell whether something you use broke. The reason is listed.</td>
           </tr>
         </tbody>
       </table>

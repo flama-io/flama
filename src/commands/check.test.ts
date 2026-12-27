@@ -337,9 +337,9 @@ describe("one changed package", () => {
   it("exits 2 when a check could not answer", async () => {
     const io = makeIo();
     const answers = reachable().map((entry) =>
-      entry.check === "coverage"
-        ? result("coverage", "coverage", "unknown", {
-            evidence: "not checked: the coverage check is not implemented yet",
+      entry.check === "api-surface"
+        ? result("api-surface", "compatibility", "unknown", {
+            evidence: "not checked: the api-surface check is not implemented yet",
             reasons: ["this check is not implemented yet; nothing was verified"],
           })
         : entry,
@@ -368,9 +368,9 @@ describe("one changed package", () => {
     );
 
     expect(exitCode).toBe(EXIT_REVIEW);
-    expect(io.out()).toContain("tested — review");
+    expect(io.out()).toContain("untested — review");
     expect(io.out()).toContain("not exercised by the tests: src/legacy.ts");
-    expect(io.out()).toContain("PR verdict: tested — review (exit 3)");
+    expect(io.out()).toContain("PR verdict: untested — review (exit 3)");
   });
 
   it("exits 3 when a gate check fails, without changing the code verdict", async () => {
@@ -452,10 +452,10 @@ describe("one changed package", () => {
     expect(json.status).toBe("compared");
     expect(json.baseRef).toBe("main");
     expect(json.packages).toHaveLength(1);
-    expect(json.packages[0]?.verdict.verdict).toBe("tested");
+    expect(json.packages[0]?.verdict.verdict).toBe("untested");
     expect(json.packages[0]?.verdict.decision).toBe("review");
     expect(json.packages[0]?.verdict.reasons.length).toBeGreaterThan(0);
-    expect(json.verdict).toBe("tested");
+    expect(json.verdict).toBe("untested");
     expect(json.decision).toBe("review");
     expect(json.exitCode).toBe(EXIT_REVIEW);
     expect(json.packages[0]?.checks.map((entry) => entry.check)).toHaveLength(7);
@@ -568,7 +568,7 @@ describe("a pull request with several changed packages", () => {
     );
 
     const json = JSON.parse(io.out()) as CheckRunReport;
-    expect(json.verdict).toBe("tested");
+    expect(json.verdict).toBe("untested");
     expect(json.decision).toBe("review");
     expect(json.reasons.join(" ")).toContain("src/legacy.ts");
   });

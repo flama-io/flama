@@ -145,12 +145,12 @@ What each check does, and where it stops, is in [The checks](checks.md).
 
 Exit codes, in the order CI usually tests them:
 
-| Code | Verdict        | Meaning                                                                                |
-| ---- | -------------- | -------------------------------------------------------------------------------------- |
-| `0`  | `merge`        | No dependency changed, or every check passed.                                          |
-| `1`  | `breaking`     | A check proved the change breaks the project.                                          |
-| `2`  | `inconclusive` | Something that matters was not checked, the comparison failed, or the run errored.     |
-| `3`  | `review`       | The checks passed but a human should still look (unrun reachable code, a failed gate). |
+| Code | Verdict        | Meaning                                                                              |
+| ---- | -------------- | ------------------------------------------------------------------------------------ |
+| `0`  | `merge`        | No dependency changed, or every check passed.                                        |
+| `1`  | `breaking`     | A check proved the change breaks the project.                                        |
+| `2`  | `inconclusive` | Whether something you use broke is not known, or the run errored.                    |
+| `3`  | `review`       | Nothing you use broke, but a human should still look (`untested`, or a failed gate). |
 
 Only the lockfiles are read: they are the record the pull request carries, while `node_modules` is
 whoever ran `npm install` last.
@@ -167,9 +167,25 @@ else
 fi
 ```
 
-Two verdicts can `merge`. `proven` needs one of the two proofs above, and no other check about the
-code left unanswered; it does not need the tests to have run the changed code. `tested` needs every
-check to pass, reachability to have been answered, and the tests to have run all the changed code.
+The verdict says what the checks found, and only two can `merge`:
+
+- `proven`: nothing your project runs has changed, by one of the two proofs above. It does not need
+  the tests to have run the changed code.
+- `tested`: nothing you use broke, the build and tests pass, and the tests ran all the changed code.
+  It is a review when Flama could not trace what your application loads, because a package can also
+  change files that are not code.
+- `untested`: nothing you use broke, but the tests do not show it. Your base branch may already
+  fail, no test may load the package, some changed code did not run, or no code changed at all (only a
+  binary or a data file did). Always a review, with what
+  was missed, unless you [opt in](configuration.md) to merging unrun code.
+- `breaking`: something you use broke, a script runs a command the new version dropped, or your
+  install, build or tests fail only with the upgrade.
+- `inconclusive`: Flama could not tell whether something you use broke.
+
+A package your project never imports, such as a dependency of a dependency, does not make the answer
+`inconclusive` when its API cannot be read, though it cannot be `tested` either. It does when Flama
+found that the package broke something and another installed package may use it, or when your project
+names the package outside an import: in a config file, or in a script that runs its command.
 
 Flama never merges anything. A `merge` decision means "nothing in the checks asks for a
 review", which is not the same as "this is safe".

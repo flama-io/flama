@@ -32,7 +32,11 @@ export function packagesForOtherMachines(
   } catch {
     return new Set();
   }
-  const elsewhere = changes.filter(({ lockfilePath }) => {
+  const elsewhere = changes.filter(({ lockfilePath, madeFor }) => {
+    // Only the old lockfile says what a removed package was made for.
+    if (madeFor !== undefined) {
+      return !fits(madeFor.os, machine.platform) || !fits(madeFor.cpu, machine.arch);
+    }
     const value = Object.hasOwn(packages, lockfilePath) ? packages[lockfilePath] : undefined;
     if (typeof value !== "object" || value === null) return false;
     const entry = value as Record<string, unknown>;

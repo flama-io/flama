@@ -218,9 +218,9 @@ const UPGRADES: readonly Upgrade[] = [
     // Nothing the app calls moved. The honest answer is that nothing was
     // proved either way: the API surface is unchanged, so no check can say the
     // app is safe, and no check can say it is broken.
-    verdict: "inconclusive",
+    verdict: "untested",
     decision: "review",
-    exitCode: 2,
+    exitCode: 3,
     typeCompile: {
       javascript: JAVASCRIPT_COMPILE,
       typescript: {

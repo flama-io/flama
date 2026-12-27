@@ -45,6 +45,11 @@ export interface LockfileEntry {
    * by name or one something else pulled in.
    */
   readonly dependencies: ReadonlySet<string>;
+  /** The commands the package installs in `node_modules/.bin`. */
+  readonly commands: ReadonlySet<string>;
+  /** npm's `os` and `cpu` fields, as written. */
+  readonly os: unknown;
+  readonly cpu: unknown;
 }
 
 /** A parsed lockfile: every installed instance, keyed by its path. */
@@ -122,7 +127,15 @@ function readEntry(value: unknown): LockfileEntry | undefined {
     dev: raw["dev"] === true,
     optional: raw["optional"] === true,
     dependencies: readDependencyKeys(raw),
+    commands: readCommands(raw["bin"]),
+    os: raw["os"],
+    cpu: raw["cpu"],
   };
+}
+
+/** npm always writes `bin` to a lockfile as a map from command to file. */
+function readCommands(bin: unknown): ReadonlySet<string> {
+  return new Set(typeof bin === "object" && bin !== null ? Object.keys(bin) : []);
 }
 
 /** A string field, when it is a non-empty string. */

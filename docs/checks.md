@@ -160,8 +160,8 @@ the code the dependency change touched: it lists every function and top-level
 unit that changed between the two versions, keeps the ones in files the
 application can reach, and runs the tests on both versions in throwaway copies
 with V8 coverage recording on — child processes included. Each changed unit is
-reported as run or not run, with its file and line; a `tested` upgrade merges
-only when every changed, reachable unit ran, and anything else is a review.
+reported as run or not run, with its file and line. An upgrade is `tested` only
+when every changed, reachable unit ran; otherwise it is `untested`, a review.
 Removed code counts as uncovered unless the _base_ test run executed it, and
 coverage that cannot be mapped — bundled, minified or transpiled builds —
 counts as uncovered too, never as a guess. And running a line is not proof it
@@ -175,10 +175,10 @@ Two limits worth knowing before trusting a green coverage line:
   top level as one range over the whole file and nothing finer, so "this top-level
   statement ran" can only be said as "this file's top level ran": the file loaded,
   its top level executed. A function unit is answered exactly, at its own offsets.
-- The check needs both versions installed and tested, so it runs **two `npm ci`
-  installs per changed package** (the PR side, and the base side, which is what
-  shows whether removed code ever executed) plus two test runs. On a lockfile with
-  many changed packages that adds up quickly.
+- The check needs both versions installed and tested, so it runs two `npm ci`
+  installs (the PR side, and the base side, which is what shows whether removed
+  code ever executed) and two test runs. All the packages of a pull request share
+  them.
 
 If a package changed but none of its changed code is in a file the application
 can reach, the check answers `unknown`, not a pass: nothing was measured about the

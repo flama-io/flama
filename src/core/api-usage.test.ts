@@ -6,14 +6,20 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ApiExport, BreakingChange } from "../types.js";
-import { assessApiUse, dependentsOf, type ApiUse } from "./api-usage.js";
+import {
+  assessApiUse,
+  commandRun,
+  dependentsOf,
+  mentionOutsideImports,
+  type ApiUse,
+} from "./api-usage.js";
 import type { UsageScan } from "./app-usage.js";
 import { scanAppUsageForApp } from "./check-app-usage.js";
 
@@ -255,4 +261,69 @@ describe("dependentsOf", () => {
     expect(dependentsOf(cwd, "node_modules/dep")).toEqual(["@scope/b", "packages/app"]);
     expect(dependentsOf(cwd, "node_modules/a/node_modules/dep")).toEqual(["a"]);
   });
+});
+
+describe("commands the project runs", () => {
+  const runs = (file: string, text: string, command = "padder"): boolean => {
+    mkdirSync(dirname(join(cwd, file)), { recursive: true });
+    writeFileSync(join(cwd, file), text);
+    return commandRun(cwd, [file], [command]) !== undefined;
+  };
+  const script = (text: string): string => JSON.stringify({ scripts: { lint: text } });
+
+  it.each([
+    ["package.json", script("padder src")],
+    ["package.json", script("tsc && NODE_ENV=test padder")],
+    ["package.json", script("npx --yes padder")],
+    ["package.json", script("c8 padder")],
+    ["package.json", JSON.stringify({ "lint-staged": { "*.js": ["padder --fix"] } })],
+    [".husky/pre-commit", "padder --staged\n"],
+    ["Makefile", "lint:\n\tpadder src\n"],
+    [".github/workflows/ci.yml", "steps:\n  - run: npx padder\n"],
+    ["build.mjs", "execSync('padder src');\n"],
+    ["build.mjs", "spawn('node_modules/.bin/padder');\n"],
+  ])("finds one in %s: %s", (file, text) => {
+    expect(runs(file, text)).toBe(true);
+  });
+
+  it.each([
+    ["package.json", script("npm run padder")],
+    ["package.json", script("eslint padder")],
+    ["package.json", script("padder-cli src")],
+    ["package.json", JSON.stringify({ description: "padder", scripts: { padder: "node a.js" } })],
+    ["ci.sh", "# padder src\n"],
+    ["a.js", "padder(1);\nconst name = 'padder';\n"],
+    ["README.md", "padder src\n"],
+  ])("finds none in %s: %s", (file, text) => {
+    expect(runs(file, text)).toBe(false);
+  });
+});
+
+describe("a function that starts to return a promise", () => {
+  const pad = (returnType: string) =>
+    ({ kind: "function", name: "pad", parameters: [], returnType, isAsync: false }) as const;
+  const change: BreakingChange = {
+    category: "modified",
+    symbol: "pad",
+    exportKind: "function",
+    before: pad("string"),
+    after: pad("Promise<string>"),
+    description: "returns a promise",
+  };
+
+  it("is not settled by a clean compile", async () => {
+    const use = await assess(
+      { "a.ts": 'import { pad } from "dep";\nconsole.log(`${pad()}`);\n' },
+      { changes: [change], compiles: true },
+    );
+    expect(use.status).toBe("unknown");
+  });
+});
+
+it("looks past a link to a directory", () => {
+  mkdirSync(join(cwd, "real"));
+  symlinkSync("real", join(cwd, "linked"));
+  const scan = { status: "determined", imports: [], filesRead: 0, reasons: [] } as const;
+  const question = { cwd, packageName: "dep", names: [], files: ["linked"], scan };
+  expect(mentionOutsideImports(question)).toBeUndefined();
 });
