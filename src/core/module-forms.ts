@@ -17,7 +17,7 @@
  */
 
 import { Node, SyntaxKind, ts } from "ts-morph";
-import type { ExportAssignment, ModuleDeclaration, SourceFile } from "ts-morph";
+import type { ExportAssignment, ExportDeclaration, ModuleDeclaration, SourceFile } from "ts-morph";
 
 import type { ApiExport, SkippedExport } from "../types.js";
 
@@ -98,17 +98,24 @@ export function collectExportAssignment(
  * first renderable one is extracted and the rest are recorded as skipped, so
  * the surface reports the dropped overloads instead of hiding them.
  *
- * @returns The renamed export, or `undefined` when the declaration cannot be
- *   rendered at all.
+ * A namespace contributes its members as `default.member`, which is how a
+ * consumer reaches them.
+ *
+ * @returns The renamed exports; empty when no declaration can be rendered.
  */
 export function collectDefaultExport(
   sourceFile: SourceFile,
   checker: ts.TypeChecker,
   context: RenderContext,
-): ApiExport | undefined {
+): ApiExport[] {
   const declarations = sourceFile.getExportedDeclarations().get("default") ?? [];
   let extracted: ApiExport | undefined;
+  const members: ApiExport[] = [];
   for (const declaration of declarations) {
+    if (Node.isModuleDeclaration(declaration)) {
+      members.push(...namespaceExports(declaration, "default", checker, context));
+      continue;
+    }
     const api = toApiExport(declaration, "default", checker, context);
     if (api === undefined) {
       context.log.add({
@@ -128,7 +135,7 @@ export function collectDefaultExport(
       declaration: `dropped default overload (${declaration.getKindName()})`,
     });
   }
-  return extracted;
+  return extracted === undefined ? members : [extracted, ...members];
 }
 
 /**
@@ -148,10 +155,44 @@ export function namespaceExports(
 ): ApiExport[] {
   const result: ApiExport[] = [];
   for (const statement of declaration.getStatements()) {
+    if (Node.isExportDeclaration(statement)) {
+      result.push(...listedExports(statement, prefix, checker, context));
+      continue;
+    }
     const members = statementExports(statement, prefix, checker, named(context, prefix));
     result.push(...members);
   }
   return result;
+}
+
+/** Reads `export { a, b as c }` in a namespace, as bundled declarations write it. */
+function listedExports(
+  statement: ExportDeclaration,
+  prefix: string,
+  checker: ts.TypeChecker,
+  context: RenderContext,
+): ApiExport[] {
+  return statement.getNamedExports().flatMap((specifier) => {
+    const local = specifier.getSymbol();
+    const symbol = local?.getAliasedSymbol() ?? local;
+    const exportedName = `${prefix}.${specifier.getAliasNode()?.getText() ?? specifier.getName()}`;
+    const scoped = named(context, exportedName);
+    const found = (symbol?.getDeclarations() ?? []).flatMap((declaration) => {
+      if (Node.isModuleDeclaration(declaration)) {
+        return namespaceExports(declaration, exportedName, checker, scoped);
+      }
+      const api = toApiExport(declaration, exportedName, checker, scoped);
+      return api === undefined ? [] : [withExportName(api, exportedName)];
+    });
+    if (found.length === 0) {
+      context.log.add({
+        kind: "unsupported-declaration",
+        name: exportedName,
+        declaration: "ExportSpecifier",
+      });
+    }
+    return found;
+  });
 }
 
 /**
