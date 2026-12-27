@@ -1,0 +1,8 @@
+{
+  "name": "fixture-untyped",
+  "version": "0.2.0",
+  "description": "Candidate side of the no-types fixture pair: only internal changes and one added export",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT"
+}

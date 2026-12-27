@@ -1,0 +1,8 @@
+{
+  "name": "typecheck-widget",
+  "version": "1.0.0",
+  "description": "Installed side of the typecheck fixture pair: renders a node and exposes a legacy constant",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT"
+}

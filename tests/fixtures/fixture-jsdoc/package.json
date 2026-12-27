@@ -1,0 +1,8 @@
+{
+  "name": "fixture-jsdoc",
+  "version": "0.4.0",
+  "description": "Fixture package with plain JavaScript + JSDoc types for extractor tests",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT"
+}

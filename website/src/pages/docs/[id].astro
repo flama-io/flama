@@ -1,0 +1,62 @@
+---
+import { getCollection } from "astro:content";
+import Base from "../../layouts/Base.astro";
+import { DOCS, REPOSITORY, siteLinks } from "../../lib/docs";
+
+export async function getStaticPaths() {
+  const entries = await getCollection("docs");
+  const listed = DOCS.flatMap((group) => group.pages.map((page) => page.id));
+  const missing = entries.filter((entry) => !listed.includes(entry.id)).map((entry) => entry.id);
+  if (missing.length > 0 || listed.length !== entries.length) {
+    throw new Error(`The sidebar in src/lib/docs.ts does not match docs/: ${missing.join(", ")}`);
+  }
+  return entries.map((entry) => ({ params: { id: entry.id }, props: { entry } }));
+}
+
+const { entry } = Astro.props;
+const rendered = entry.rendered;
+if (rendered === undefined) {
+  throw new Error(`docs/${entry.id}.md was not rendered`);
+}
+const title = /^# (.+)$/m.exec(entry.body ?? "")?.[1] ?? entry.id;
+const html = siteLinks(rendered.html);
+---
+
+<Base title={`${title} | Flama`} description={`${title}. Flama documentation.`}>
+  <div class="docs">
+    <nav aria-label="Documentation">
+      <details open>
+        <summary>All pages</summary>
+        {
+          DOCS.map((group) => (
+            <>
+              <p>{group.title}</p>
+              <ul>
+                {group.pages.map((page) => (
+                  <li>
+                    <a href={`/docs/${page.id}`} aria-current={page.id === entry.id ? "page" : undefined}>
+                      {page.label}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+            </>
+          ))
+        }
+      </details>
+    </nav>
+    <main id="main">
+      <article>
+        <Fragment set:html={html} />
+        <p class="edit"><a href={`${REPOSITORY}/edit/main/docs/${entry.id}.md`}>Edit this page</a></p>
+      </article>
+    </main>
+  </div>
+</Base>
+<script>
+  // The page list starts folded on small screens; without JavaScript it is open.
+  const pages = document.querySelector<HTMLDetailsElement>(".docs nav details");
+  if (pages && window.matchMedia("(max-width: 800px)").matches) {
+    pages.open = false;
+  }
+</script>

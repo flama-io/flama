@@ -1,0 +1,15 @@
+{
+  // The real-world regression suite is typechecked with the same strictness as
+  // `src/`, but emitted nowhere: these files are test code and are run by vitest.
+  // `npm run typecheck` covers `src/`; this covers `tests/`.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "..",
+    "declaration": false,
+    "declarationMap": false,
+    "types": ["node"]
+  },
+  "include": ["real/**/*.ts"],
+  "exclude": ["node_modules"]
+}

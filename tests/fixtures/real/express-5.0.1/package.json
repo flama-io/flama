@@ -1,0 +1,13 @@
+{
+  "name": "express",
+  "version": "5.0.1",
+  "main": "./lib/index.js",
+  "files": ["lib/", "public/", "index.js"],
+  "engines": {
+    "node": ">= 18"
+  },
+  "dependencies": {
+    "body-parser": "^2.2.0",
+    "finalhandler": "^2.1.0"
+  }
+}

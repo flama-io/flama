@@ -1,0 +1,29 @@
+# Secrets and local config
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+id_rsa*
+id_ed25519*
+# Build and dependency output
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+dist/
+build/
+# Test fixture packages intentionally contain pre-built dist/ directories
+!tests/fixtures/
+!tests/fixtures/**
+target/
+.DS_Store
+*.tgz
+# Local databases (Flama result/cache store)
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+# Test output
+coverage/

@@ -1,0 +1,17 @@
+{
+  "name": "nanoid",
+  "version": "5.0.9",
+  "type": "module",
+  "exports": {
+    ".": {
+      "browser": "./index.browser.js",
+      "default": "./index.js"
+    },
+    "./non-secure": "./non-secure/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": ["index.js", "index.browser.js", "index.d.ts", "non-secure"],
+  "engines": {
+    "node": "^18 || >=20"
+  }
+}

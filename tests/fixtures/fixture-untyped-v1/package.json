@@ -1,0 +1,8 @@
+{
+  "name": "fixture-untyped",
+  "version": "0.1.0",
+  "description": "Installed side of the no-types fixture pair: plain JavaScript with no .d.ts and no JSDoc types",
+  "type": "module",
+  "main": "index.js",
+  "license": "MIT"
+}

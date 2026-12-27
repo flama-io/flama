@@ -1,0 +1,8 @@
+{
+  "name": "fixture-upgrade",
+  "version": "1.0.0",
+  "description": "Fixture package simulating the currently installed version for analyzer integration tests",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT"
+}

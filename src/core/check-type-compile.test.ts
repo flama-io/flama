@@ -1,0 +1,520 @@
+/**
+ * Tests for the compile check.
+ *
+ * Four claims carry it, and each has a test:
+ *
+ * - a **new** error is breaking, and carries the file, the line, the compiler's
+ *   message and the old and the new type of the symbol behind it;
+ * - an error that was there **before** the upgrade is `already there`, as
+ *   information, and never makes a package breaking;
+ * - a type change that produces **no** new error is information, not a break;
+ * - an install that fails or times out is `unknown`, never a pass and never a
+ *   break.
+ *
+ * The installs are stubbed: what is being tested is what Flama does with the
+ * two sides, not npm. The compiler is the real one, over the fixture packages in
+ * `tests/fixtures/ts-compile`, so the errors and the type readings are genuine.
+ */
+
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { runTypeCompileCheck } from "./check-type-compile.js";
+import {
+  resetTypeCompileCache,
+  settledTypeCompileComparison,
+  typeCompileComparison,
+} from "./type-compile-cache.js";
+import type { CommandRunner, RunRequest } from "./build-test-spawn.js";
+import type { RunResult } from "./build-test-classify.js";
+import type { ChangedPackagesResult } from "./lockfile-diff.js";
+import type { CheckContext } from "./checks.js";
+import type { GitOutcome } from "./git.js";
+import type { PackageChange } from "./lockfile-diff.js";
+
+const FIXTURES = resolve(import.meta.dirname, "../../tests/fixtures/ts-compile");
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  resetTypeCompileCache();
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const okRun: RunResult = { exitCode: 0, timedOut: false, crashed: false, outputBytes: 0 };
+const failedRun: RunResult = { exitCode: 1, timedOut: false, crashed: false, outputBytes: 0 };
+const timedOutRun: RunResult = { exitCode: null, timedOut: true, crashed: false, outputBytes: 0 };
+
+/** Which package versions each side ends up with. */
+type Sides = Readonly<Record<"base" | "pr", Record<string, string>>>;
+
+/**
+ * A stub install that copies the fixture packages into whichever copy it was
+ * handed, so the two sides differ in what they resolved.
+ */
+function installer(
+  sides: Sides,
+  behaviour: { base?: RunResult; pr?: RunResult } = {},
+): CommandRunner {
+  return async (request) => {
+    const side = basename(request.cwd) === "base" ? "base" : "pr";
+    const forced = behaviour[side];
+    if (forced !== undefined) return forced;
+    mkdirSync(join(request.cwd, "node_modules"), { recursive: true });
+    for (const [name, version] of Object.entries(sides[side])) {
+      cpSync(join(FIXTURES, `${name}-${version}`), join(request.cwd, "node_modules", name), {
+        recursive: true,
+      });
+    }
+    return okRun;
+  };
+}
+
+/** One changed package. */
+function change(name: string, toVersion = "2.0.0"): PackageChange {
+  return {
+    name,
+    kind: "changed",
+    role: "production",
+    scope: "direct",
+    workspace: false,
+    fromVersion: "1.0.0",
+    toVersion,
+    lockfilePath: "package-lock.json",
+    alias: undefined,
+    integrityChanged: true,
+  };
+}
+
+/** A throwaway working tree: the fixture app, plus what `npm ci` would install. */
+function workingTree(dependencies: readonly string[]): string {
+  const tree = mkdtempSync(join(tmpdir(), "flama-type-compile-tree-"));
+  tempDirs.push(tree);
+  cpSync(join(FIXTURES, "app"), tree, { recursive: true });
+  writeFileSync(
+    join(tree, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "ts-compile-fixture-app",
+        version: "1.0.0",
+        private: true,
+        dependencies: Object.fromEntries(dependencies.map((name) => [name, "^1.0.0"])),
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    join(tree, "package-lock.json"),
+    `${JSON.stringify({ name: "ts-compile-fixture-app", lockfileVersion: 3, packages: {} }, null, 2)}\n`,
+  );
+  return tree;
+}
+
+function contextFor(tree: string, name = "widget", baseRef = "main"): CheckContext {
+  return {
+    change: change(name),
+    baseRef,
+    cwd: tree,
+    log: () => undefined,
+  };
+}
+
+/** The stubs every test in this file shares. */
+function shared(options: {
+  readonly sides: Sides;
+  readonly packages: readonly string[];
+  readonly changed?: readonly string[];
+  readonly behaviour?: { base?: RunResult; pr?: RunResult };
+  readonly baseLockfile?: GitOutcome<string>;
+}) {
+  return {
+    runCommand: installer(options.sides, options.behaviour),
+    readChangedPackages: async (): Promise<ChangedPackagesResult> => ({
+      outcome: "compared" as const,
+      lockfileVersion: 3 as const,
+      changes: (options.changed ?? options.packages).map((name) => change(name)),
+    }),
+    readBaseFile: async (): Promise<GitOutcome<string>> =>
+      options.baseLockfile ?? { ok: true as const, value: "{}\n" },
+  };
+}
+
+/** The three fixture packages the app imports, all at one version. */
+function sameSides(version: "v1" | "v2"): Sides {
+  return {
+    base: { widget: version, other: version, quiet: version },
+    pr: { widget: version, other: version, quiet: version },
+  };
+}
+
+/** A sorted listing of everything under `dir`, `node_modules` included. */
+function listing(dir: string): string {
+  const found: string[] = [];
+  const walk = (current: string): void => {
+    for (const entry of readdirSync(current).sort()) {
+      const absolute = join(current, entry);
+      found.push(absolute.slice(dir.length + 1));
+      if (statSync(absolute).isDirectory()) walk(absolute);
+    }
+  };
+  walk(dir);
+  return found.sort().join("\n");
+}
+
+describe("the compile check on a type-only break", () => {
+  it("is breaking, with the file, the line, the message and both types", async () => {
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const options = shared({
+      sides: {
+        base: { widget: "v1", other: "v1", quiet: "v1" },
+        pr: { widget: "v2", other: "v1", quiet: "v1" },
+      },
+      packages: ["widget"],
+    });
+
+    const comparison = await typeCompileComparison(contextFor(tree), options);
+    expect(comparison.status).toBe("compared");
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    // `render("node")` no longer accepts a string.
+    expect(result.status).toBe("fail");
+    expect(result.check).toBe("type-compile");
+    expect(result.category).toBe("compatibility");
+    const breaking = (result.findings ?? []).filter((found) => found.status === "breaking");
+    // Two calls into `render` stop type-checking: the direct one, and the one fed
+    // by `widthOf`'s result on line 12.
+    expect(breaking.map((found) => found.locations.join())).toEqual([
+      "src/index.ts:6",
+      "src/index.ts:12",
+    ]);
+    const finding = breaking[0];
+    expect(finding?.kind).toBe("type-compile");
+    // The file and the line the compiler pointed at.
+    expect(finding?.locations).toEqual(["src/index.ts:6"]);
+    // The compiler's own message, with its code.
+    expect(finding?.message).toContain("new TypeScript error");
+    expect(finding?.message).toContain("src/index.ts:6:30");
+    expect(finding?.message).toMatch(/TS2345/);
+    // The old and the new type of the symbol behind it.
+    const reasons = finding?.reasons.join(" ") ?? "";
+    expect(reasons).toContain("widget");
+    expect(reasons).toContain("render");
+    expect(reasons).toContain("string");
+    expect(reasons).toContain("width");
+  });
+
+  it("makes every changed package breaking when the error is tied to none", async () => {
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const options = shared({
+      sides: {
+        base: { widget: "v1", other: "v1", quiet: "v1" },
+        pr: { widget: "v2", other: "v2", quiet: "v1" },
+      },
+      packages: ["widget", "other", "quiet"],
+    });
+
+    // `render(widthOf("box"))` uses both changed packages, so the compiler's
+    // complaint cannot be pinned on one of them.
+    const widget = await runTypeCompileCheck(contextFor(tree, "widget"), options);
+    const other = await runTypeCompileCheck(contextFor(tree, "other"), options);
+
+    for (const result of [widget, other]) {
+      expect(result.status).toBe("fail");
+      const reasons = (result.findings ?? [])
+        .filter((found) => found.status === "breaking")
+        .flatMap((found) => found.reasons)
+        .join(" ");
+      expect(reasons).toContain("could not be tied to one package");
+    }
+  });
+
+  it("reports one comparison for the whole pull request, not one per package", async () => {
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const options = shared({ sides: sameSides("v1"), packages: ["widget", "other"] });
+
+    await runTypeCompileCheck(contextFor(tree, "widget"), options);
+    await runTypeCompileCheck(contextFor(tree, "other"), options);
+
+    const settled = settledTypeCompileComparison(tree);
+    expect(settled?.status).toBe("compared");
+    expect(settled?.diff?.newErrors).toEqual([]);
+  });
+});
+
+describe("the compile check on errors that were already there", () => {
+  it("lists them as information and does not make the package breaking", async () => {
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const options = shared({ sides: sameSides("v1"), packages: ["widget", "other", "quiet"] });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    expect(result.status).toBe("pass");
+    const findings = result.findings ?? [];
+    expect(findings.some((found) => found.status === "breaking")).toBe(false);
+    const preExisting = findings.filter((found) => found.message.startsWith("already there"));
+    // `const limit: string = LEGACY_LIMIT;` is wrong before and after alike, and so
+    // is the fixture package's own broken declaration.
+    expect(preExisting.length).toBeGreaterThan(0);
+    for (const found of preExisting) expect(found.status).toBe("information");
+    expect(preExisting.map((found) => found.locations.join())).toContain("src/index.ts:15");
+    expect(result.evidence).toContain("already there");
+  });
+});
+
+describe("the compile check on a type change that breaks nothing", () => {
+  it("is information, not a break", async () => {
+    // `QUIET` changes type between the two versions and the app minds nothing.
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const options = shared({
+      sides: {
+        base: { widget: "v1", other: "v1", quiet: "v1" },
+        pr: { widget: "v1", other: "v1", quiet: "v2" },
+      },
+      packages: ["widget", "other", "quiet"],
+    });
+
+    const comparison = await typeCompileComparison(contextFor(tree), options);
+    expect(comparison.status).toBe("compared");
+    expect(comparison.diff?.newErrors).toEqual([]);
+
+    const result = await runTypeCompileCheck(contextFor(tree, "quiet"), options);
+
+    expect(result.status).toBe("pass");
+    const information = (result.findings ?? []).filter(
+      (found) => found.kind === "type-compile" && found.message.includes("without a new error"),
+    );
+    expect(information).toHaveLength(1);
+    expect(information[0]?.message).toContain("QUIET");
+    expect(information[0]?.message).toContain("\u2192");
+    expect(information[0]?.locations.length).toBeGreaterThan(0);
+    // And the change is not reported against a package it is not about.
+    const widget = await runTypeCompileCheck(contextFor(tree, "widget"), options);
+    expect(
+      (widget.findings ?? []).filter((found) => found.message.includes("without a new error")),
+    ).toEqual([]);
+  });
+});
+
+describe("the compile check when it cannot compare", () => {
+  it("is unknown when an install fails", async () => {
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const options = shared({
+      sides: sameSides("v1"),
+      packages: ["widget", "other", "quiet"],
+      behaviour: { base: failedRun },
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    expect(result.status).toBe("unknown");
+    expect(result.evidence).toContain("install");
+    expect(result.reasons?.length).toBeGreaterThan(0);
+    expect(result.findings ?? []).toEqual([]);
+  });
+
+  it("is unknown when an install times out", async () => {
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const options = shared({
+      sides: sameSides("v1"),
+      packages: ["widget", "other", "quiet"],
+      behaviour: { pr: timedOutRun },
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    expect(result.status).toBe("unknown");
+    expect(result.evidence).toContain("timed out");
+  });
+
+  it("is unknown when the base ref's lockfile cannot be read", async () => {
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const options = shared({
+      sides: sameSides("v1"),
+      packages: ["widget", "other", "quiet"],
+      baseLockfile: { ok: false, detail: "fatal: bad revision" },
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    expect(result.status).toBe("unknown");
+    expect(result.reasons?.join(" ")).toContain("bad revision");
+  });
+
+  it("is unknown when the changed packages cannot be read from the lockfile", async () => {
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const options = {
+      ...shared({ sides: sameSides("v1"), packages: ["widget"] }),
+      readChangedPackages: async (): Promise<ChangedPackagesResult> => ({
+        outcome: "inconclusive" as const,
+        blockers: [{ kind: "lockfile-unsupported", path: "package-lock.json", detail: "unknown" }],
+        message: "the lockfile format is not supported",
+      }),
+    };
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    expect(result.status).toBe("unknown");
+    expect(result.reasons?.join(" ")).toContain("not supported");
+  });
+
+  it("is not applicable, and claims nothing about the code, for a JavaScript app", async () => {
+    const tree = mkdtempSync(join(tmpdir(), "flama-type-compile-js-"));
+    tempDirs.push(tree);
+    writeFileSync(
+      join(tree, "package.json"),
+      `${JSON.stringify({ name: "js-app", version: "1.0.0", dependencies: { widget: "^1.0.0" } }, null, 2)}\n`,
+    );
+    writeFileSync(
+      join(tree, "package-lock.json"),
+      `${JSON.stringify({ lockfileVersion: 3, packages: {} }, null, 2)}\n`,
+    );
+    mkdirSync(join(tree, "src"));
+    writeFileSync(join(tree, "src", "index.js"), "export const one = 1;\n");
+
+    const result = await runTypeCompileCheck(
+      contextFor(tree),
+      shared({ sides: sameSides("v1"), packages: ["widget"] }),
+    );
+
+    expect(result.status).toBe("pass");
+    expect(result.evidence).toContain("nothing to compile");
+  });
+});
+
+describe("what the base side is installed from", () => {
+  /**
+   * The base copy needs the base ref's manifest *and* its lockfile.
+   *
+   * `npm ci` refuses a lockfile that does not satisfy the manifest beside it, so a
+   * pull request that bumps a range would fail the base install on the mismatch —
+   * and the check would answer `unknown` on an ordinary upgrade. The stub below
+   * behaves like `npm ci` there: a copy whose declared range and pinned version
+   * disagree gets `failedRun`.
+   */
+  it("gets the base ref's package.json too, not only its lockfile", async () => {
+    const tree = workingTree(["widget"]);
+    // The pull request proposes widget ^2.0.0, and its lockfile resolved 2.0.0.
+    writeFileSync(
+      join(tree, "package.json"),
+      `${JSON.stringify(
+        {
+          name: "ts-compile-fixture-app",
+          version: "1.0.0",
+          private: true,
+          dependencies: { widget: "^2.0.0" },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    writeFileSync(
+      join(tree, "package-lock.json"),
+      `${JSON.stringify(
+        {
+          name: "ts-compile-fixture-app",
+          lockfileVersion: 3,
+          packages: { "node_modules/widget": { version: "2.0.0" } },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    /** What each copy's manifest declared, and what its lockfile pinned. */
+    const installed: Record<string, { range: string; pinned: string }> = {};
+    const options = {
+      ...shared({ sides: sameSides("v1"), packages: ["widget"] }),
+      readBaseFile: async (path: string): Promise<GitOutcome<string>> =>
+        path === "package.json"
+          ? {
+              ok: true as const,
+              value: `${JSON.stringify(
+                {
+                  name: "ts-compile-fixture-app",
+                  version: "1.0.0",
+                  private: true,
+                  dependencies: { widget: "^1.0.0" },
+                },
+                null,
+                2,
+              )}\n`,
+            }
+          : {
+              ok: true as const,
+              value: `${JSON.stringify({
+                name: "ts-compile-fixture-app",
+                lockfileVersion: 3,
+                packages: { "node_modules/widget": { version: "1.0.0" } },
+              })}\n`,
+            },
+      runCommand: async (request: RunRequest) => {
+        const side = basename(request.cwd) === "base" ? "base" : "pr";
+        const manifest = JSON.parse(readFileSync(join(request.cwd, "package.json"), "utf8")) as {
+          dependencies?: Record<string, string>;
+        };
+        const lockfile = JSON.parse(
+          readFileSync(join(request.cwd, "package-lock.json"), "utf8"),
+        ) as { packages?: Record<string, { version?: string }> };
+        const declared = manifest.dependencies?.["widget"] ?? "?";
+        const pinned = lockfile.packages?.["node_modules/widget"]?.version ?? "?";
+        installed[side] = { range: declared, pinned };
+        // `npm ci` EUSAGE: the lockfile does not satisfy the manifest beside it.
+        if (declared.replace(/^[\^~]/, "") !== pinned) return failedRun;
+        return installer(sameSides("v1"))(request);
+      },
+    };
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    // Both installs succeeded, so the check answered about the code rather than
+    // about the copies. The base copy installed from the base ref's pair.
+    expect(result.status).not.toBe("unknown");
+    expect(installed["base"]?.range).toBe("^1.0.0");
+    expect(installed["base"]?.pinned).toBe("1.0.0");
+    expect(installed["pr"]?.range).toBe("^2.0.0");
+    expect(installed["pr"]?.pinned).toBe("2.0.0");
+  });
+});
+
+describe("what the check leaves behind", () => {
+  it("writes nothing into the working tree and removes both copies", async () => {
+    const tree = workingTree(["widget", "other", "quiet"]);
+    const before = listing(tree);
+    const workRoot = mkdtempSync(join(tmpdir(), "flama-type-compile-work-"));
+    tempDirs.push(workRoot);
+    const options = {
+      ...shared({
+        sides: {
+          base: { widget: "v1", other: "v1", quiet: "v1" },
+          pr: { widget: "v2", other: "v2", quiet: "v1" },
+        },
+        packages: ["widget", "other", "quiet"],
+      }),
+      workRoot,
+    };
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    expect(result.status).toBe("fail");
+    // The tree is exactly as it was, and every copy is gone.
+    expect(listing(tree)).toBe(before);
+    expect(readdirSync(workRoot)).toEqual([]);
+    expect(readFileSync(join(tree, "package.json"), "utf8")).toContain("ts-compile-fixture-app");
+  });
+});

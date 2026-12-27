@@ -1,0 +1,10 @@
+{
+  "name": "sample-express-4-5",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Flama real-world regression fixture: the app that express 4.21.2 would break.",
+  "main": "app.js",
+  "dependencies": {
+    "express": "4.21.2"
+  }
+}

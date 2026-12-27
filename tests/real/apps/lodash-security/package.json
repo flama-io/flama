@@ -1,0 +1,10 @@
+{
+  "name": "sample-lodash-security",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Flama real-world regression fixture: the app that lodash 4.17.20 would break.",
+  "main": "app.js",
+  "dependencies": {
+    "lodash": "4.17.20"
+  }
+}

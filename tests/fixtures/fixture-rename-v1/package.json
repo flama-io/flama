@@ -1,0 +1,8 @@
+{
+  "name": "fixture-rename",
+  "version": "1.0.0",
+  "description": "Installed side of the rename fixture pair: a major release renames an export instead of removing it",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT"
+}

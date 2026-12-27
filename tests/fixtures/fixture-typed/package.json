@@ -1,0 +1,8 @@
+{
+  "name": "fixture-typed",
+  "version": "1.2.3",
+  "description": "Fixture package with TypeScript declarations for extractor tests",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "license": "MIT"
+}

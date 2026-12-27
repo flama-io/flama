@@ -1,0 +1,725 @@
+/**
+ * Tests for loading an app's TypeScript project from its own `tsconfig.json`.
+ *
+ * The rules these prove: detection needs no flag and does not mistake a stray
+ * `.d.ts` for a project; `paths` shortcuts reach the app's own files, also
+ * through an `extends`; a config that is missing, malformed, unreadable or
+ * split across `references` each comes back as its own actionable problem; a
+ * syntax error names a file and a line without costing the other files; and a
+ * file with a problem is never dropped from the list of app sources.
+ */
+
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+
+import { afterEach, describe, expect, it } from "vitest";
+
+import { loadTsProject, resolveImport } from "./ts-project.js";
+
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/** A private app directory with the given files. */
+function app(files: Readonly<Record<string, string>>): string {
+  const root = mkdtempSync(join(tmpdir(), "flama-ts-project-"));
+  tempDirs.push(root);
+  for (const [path, text] of Object.entries(files)) {
+    const full = join(root, path);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, text);
+  }
+  return root;
+}
+
+/**
+ * Whether making a file unreadable would actually work here.
+ *
+ * Mode bits mean nothing to root, so a permission test run as root would test
+ * nothing; those cases skip instead of passing vacuously.
+ */
+function permissionsAreEnforced(): boolean {
+  return process.getuid !== undefined && process.getuid() !== 0;
+}
+
+/** The relative paths of a project's files, for a one-line assertion. */
+function namesOf(root: string, files: readonly { file: string }[]): string[] {
+  return files.map((entry) => entry.file);
+}
+
+describe("detecting a TypeScript app", () => {
+  it("finds the four TypeScript extensions next to the JavaScript ones", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true } }),
+      "src/index.ts": "export const index = 1;\n",
+      "src/component.tsx": "export const view = () => null;\n",
+      "src/worker.mts": "export const worker = 1;\n",
+      "src/legacy.cts": "export const legacy = 1;\n",
+      "src/helper.js": "export const helper = 1;\n",
+      "src/style.css": "body {}\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(project.isTypeScript).toBe(true);
+    expect(namesOf(root, project.files)).toEqual([
+      "src/component.tsx",
+      "src/helper.js",
+      "src/index.ts",
+      "src/legacy.cts",
+      "src/worker.mts",
+    ]);
+    expect(project.files.map((file) => file.language)).toEqual([
+      "typescript",
+      "javascript",
+      "typescript",
+      "typescript",
+      "typescript",
+    ]);
+    expect(project.compilerOptions.strict).toBe(true);
+    expect(project.problems).toEqual([]);
+  });
+
+  it("reports a JavaScript-only app as not TypeScript", () => {
+    const root = app({
+      "package.json": JSON.stringify({ name: "plain-js" }),
+      "src/index.js": "export const index = 1;\n",
+      "src/cli.mjs": "console.log(index);\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(project.isTypeScript).toBe(false);
+    expect(project.files).toEqual([]);
+    expect(project.problems).toEqual([]);
+  });
+
+  it("does not call an app TypeScript because of a stray .d.ts", () => {
+    const root = app({
+      "src/index.js": "export const index = 1;\n",
+      "types/globals.d.ts": "export declare const globals: unknown;\n",
+    });
+
+    expect(loadTsProject(root).isTypeScript).toBe(false);
+  });
+
+  it("counts a lone .d.ts plus a tsconfig.json as a TypeScript app", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ include: ["types"] }),
+      "types/globals.d.ts": "export declare const globals: unknown;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(project.isTypeScript).toBe(true);
+    expect(namesOf(root, project.files)).toEqual(["types/globals.d.ts"]);
+  });
+
+  it("treats a tsconfig.json as enough on its own", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { strict: true } }),
+      "README.md": "no source at all\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(project.isTypeScript).toBe(true);
+    expect(project.files).toEqual([]);
+  });
+
+  it("ignores node_modules and build output", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ compilerOptions: {} }),
+      "src/index.ts": "export const index = 1;\n",
+      "node_modules/dep/index.ts": "export const dep = 1;\n",
+      "dist/index.js": "export const built = 1;\n",
+      "build/index.js": "export const built = 1;\n",
+      "coverage/index.js": "export const covered = 1;\n",
+    });
+
+    expect(namesOf(root, loadTsProject(root).files)).toEqual(["src/index.ts"]);
+  });
+});
+
+describe("which files the app's config includes", () => {
+  it("lists own source files outside `include` too, and says which are included", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ include: ["src"] }),
+      "src/index.ts": "export const index = 1;\n",
+      "src/deep/util.ts": "export const util = 1;\n",
+      "tests/index.test.ts": "export const test = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(namesOf(root, project.files)).toEqual([
+      "src/deep/util.ts",
+      "src/index.ts",
+      "tests/index.test.ts",
+    ]);
+    expect(project.includedFiles).toEqual(["src/deep/util.ts", "src/index.ts"]);
+    expect(project.files.find((file) => file.file === "tests/index.test.ts")?.included).toBe(false);
+  });
+
+  it("keeps a file named by `files` even where discovery would skip it", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ files: ["src/index.ts", "shims.d.ts"] }),
+      "src/index.ts": "export const index = 1;\n",
+      "shims.d.ts": "declare module '*.css';\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(project.includedFiles).toEqual(["shims.d.ts", "src/index.ts"]);
+  });
+
+  it("leaves out a `files` entry that is not the app's source, on purpose", () => {
+    // `includedFiles` only ever names a file this loader listed as app source.
+    // Build output is not the app's source, so a `files` entry pointing into it
+    // is not included and not a fault: the loader claims nothing about it.
+    const root = app({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { outDir: "dist" },
+        files: ["src/index.ts", "dist/bundle.js"],
+      }),
+      "src/index.ts": "export const index = 1;\n",
+      "dist/bundle.js": "export const built = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(namesOf(root, project.files)).toEqual(["src/index.ts"]);
+    expect(project.includedFiles).toEqual(["src/index.ts"]);
+    expect(project.problems).toEqual([]);
+  });
+
+  it("honours `exclude`, including the output directory", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { outDir: "dist" },
+        exclude: ["src/generated", "dist"],
+      }),
+      "src/index.ts": "export const index = 1;\n",
+      "src/generated/api.ts": "export const api = 1;\n",
+      "dist/index.js": "export const built = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    // `dist` is build output: not the app's source at all.
+    expect(namesOf(root, project.files)).toEqual(["src/generated/api.ts", "src/index.ts"]);
+    expect(project.includedFiles).toEqual(["src/index.ts"]);
+  });
+});
+
+describe("brace patterns in `include` and `exclude`", () => {
+  it("matches every extension a `{ts,tsx}` group names", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ include: ["src/**/*.{ts,tsx}"] }),
+      "src/index.ts": "export const index = 1;\n",
+      "src/app.tsx": "export const app = 1;\n",
+      "src/worker.mts": "export const worker = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(project.includedFiles).toEqual(["src/app.tsx", "src/index.ts"]);
+  });
+
+  it("matches nested groups, and reads them as alternatives", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ include: ["src/*.{ts,{tsx,mts}}"] }),
+      "src/index.ts": "export const index = 1;\n",
+      "src/app.tsx": "export const app = 1;\n",
+      "src/worker.mts": "export const worker = 1;\n",
+      "src/skip.cts": "export const skip = 1;\n",
+    });
+
+    expect(loadTsProject(root).includedFiles).toEqual([
+      "src/app.tsx",
+      "src/index.ts",
+      "src/worker.mts",
+    ]);
+  });
+
+  it("reads a brace in `exclude` the same way", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({
+        include: ["src"],
+        exclude: ["src/**/*.{test,spec}.ts"],
+      }),
+      "src/index.ts": "export const index = 1;\n",
+      "src/index.test.ts": "export const test = 1;\n",
+      "src/index.spec.ts": "export const spec = 1;\n",
+    });
+
+    expect(loadTsProject(root).includedFiles).toEqual(["src/index.ts"]);
+  });
+
+  it("reads an unmatched brace as the character it is, so it matches nothing", () => {
+    // The blind spot, stated rather than guessed at: TypeScript reads an
+    // unclosed `{` or a lone `}` literally, and so does this loader.
+    const unclosed = app({
+      "tsconfig.json": JSON.stringify({ include: ["src/**/*.{ts"] }),
+      "src/index.ts": "export const index = 1;\n",
+    });
+    expect(loadTsProject(unclosed).includedFiles).toEqual([]);
+
+    const loneClose = app({
+      "tsconfig.json": JSON.stringify({ include: ["src/**/index}.ts"] }),
+      "src/index.ts": "export const index = 1;\n",
+    });
+    expect(loadTsProject(loneClose).includedFiles).toEqual([]);
+  });
+});
+
+describe("compiler options, `extends`, `baseUrl` and `paths`", () => {
+  it("inherits the settings of an extended config", () => {
+    const root = app({
+      "tsconfig.base.json": JSON.stringify({
+        compilerOptions: { strict: true, jsx: "react-jsx", target: "ES2022" },
+      }),
+      "tsconfig.json": JSON.stringify({
+        extends: "./tsconfig.base.json",
+        compilerOptions: { checkJs: true },
+      }),
+      "src/index.ts": "export const index = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(project.compilerOptions).toMatchObject({
+      strict: true,
+      checkJs: true,
+      // TypeScript's own spelling of the enum member for `"react-jsx"`.
+      jsx: "ReactJSX",
+      target: "ES2022",
+    });
+    expect(project.problems).toEqual([]);
+  });
+
+  it("resolves `@/orders` to the app's own file", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { baseUrl: ".", paths: { "@/*": ["src/*"] } },
+      }),
+      "src/orders/service.ts": "export const orders = 1;\n",
+      "src/index.ts": 'import { orders } from "@/orders/service";\n',
+    });
+    const project = loadTsProject(root);
+
+    const resolution = resolveImport(project, "@/orders/service", "src/index.ts");
+
+    expect(resolution).toEqual({
+      kind: "own-file",
+      specifier: "@/orders/service",
+      file: "src/orders/service.ts",
+      absolutePath: join(root, "src/orders/service.ts"),
+    });
+  });
+
+  it("resolves a shortcut through an extended config's `paths`", () => {
+    const root = app({
+      "tsconfig.base.json": JSON.stringify({
+        compilerOptions: { baseUrl: ".", paths: { "@/*": ["src/*"] } },
+      }),
+      "tsconfig.json": JSON.stringify({ extends: "./tsconfig.base.json", include: ["src"] }),
+      "src/orders/service.ts": "export const orders = 1;\n",
+    });
+    const project = loadTsProject(root);
+
+    expect(resolveImport(project, "@/orders/service")).toMatchObject({
+      kind: "own-file",
+      file: "src/orders/service.ts",
+    });
+    expect(project.compilerOptions.paths).toEqual([
+      { pattern: "@/*", targets: [join(root, "src/*")] },
+    ]);
+  });
+
+  it("reads `paths` without a `baseUrl` against the config directory", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { paths: { "~/*": ["./src/*"] } } }),
+      "src/orders/service.ts": "export const orders = 1;\n",
+    });
+
+    expect(resolveImport(loadTsProject(root), "~/orders/service")).toMatchObject({
+      kind: "own-file",
+      file: "src/orders/service.ts",
+    });
+  });
+
+  it("prefers a mapped own file over a package of the same name", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { paths: { "@scope/orders": ["src/orders/index.ts"] } },
+      }),
+      "src/orders/index.ts": "export const orders = 1;\n",
+    });
+
+    expect(resolveImport(loadTsProject(root), "@scope/orders")).toMatchObject({
+      kind: "own-file",
+      file: "src/orders/index.ts",
+    });
+  });
+});
+
+describe("resolving an import", () => {
+  it("calls a bare specifier an npm package name", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({}),
+      "src/index.ts": "export const i = 1;\n",
+    });
+    const project = loadTsProject(root);
+
+    expect(resolveImport(project, "react")).toEqual({
+      kind: "package",
+      specifier: "react",
+      name: "react",
+      subpath: ".",
+    });
+    expect(resolveImport(project, "react/jsx-runtime")).toMatchObject({
+      kind: "package",
+      name: "react",
+      subpath: "./jsx-runtime",
+    });
+    expect(resolveImport(project, "@scope/pkg/deep")).toMatchObject({
+      kind: "package",
+      name: "@scope/pkg",
+      subpath: "./deep",
+    });
+  });
+
+  it("resolves a relative import from the file that writes it", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({}),
+      "src/orders/service.ts": 'import { id } from "./id";\n',
+      "src/orders/id.ts": "export const id = 1;\n",
+      "src/orders/id.test.ts": "export const test = 1;\n",
+    });
+    const project = loadTsProject(root);
+
+    expect(resolveImport(project, "./id", "src/orders/service.ts")).toMatchObject({
+      kind: "own-file",
+      file: "src/orders/id.ts",
+    });
+    // Written from another file in the same directory, it reaches the same file
+    // and still not the test.
+    expect(resolveImport(project, "./id", "src/orders/other.ts")).toMatchObject({
+      kind: "own-file",
+      file: "src/orders/id.ts",
+    });
+  });
+
+  it("reads a specifier written with an emitted extension as its source file", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { module: "NodeNext" } }),
+      "src/app.ts": "export const order = 1;\n",
+      "src/view.tsx": "export const view = () => null;\n",
+      "src/helper.js": "export const helper = 1;\n",
+      "test/app.test.ts":
+        'import { order } from "../src/app.js";\n' +
+        'import { view } from "../src/view.jsx";\n' +
+        'import { helper } from "../src/helper.js";\n',
+    });
+    const project = loadTsProject(root);
+
+    // What a NodeNext app writes: the emitted name, which is the source file.
+    expect(resolveImport(project, "../src/app.js", "test/app.test.ts")).toMatchObject({
+      kind: "own-file",
+      file: "src/app.ts",
+    });
+    expect(resolveImport(project, "../src/view.jsx", "test/app.test.ts")).toMatchObject({
+      kind: "own-file",
+      file: "src/view.tsx",
+    });
+    // The file as written wins when there is one, so `allowJs` still decides.
+    expect(resolveImport(project, "../src/helper.js", "test/app.test.ts")).toMatchObject({
+      kind: "unresolved",
+    });
+    // An emitted extension on a file that does not exist stays unresolved.
+    expect(resolveImport(project, "../src/missing.js", "test/app.test.ts")).toMatchObject({
+      kind: "unresolved",
+    });
+
+    const withAllowJs = app({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { allowJs: true } }),
+      "src/helper.js": "export const helper = 1;\n",
+      "src/index.ts": 'import { helper } from "./helper.js";\n',
+    });
+    expect(resolveImport(loadTsProject(withAllowJs), "./helper.js", "src/index.ts")).toMatchObject({
+      kind: "own-file",
+      file: "src/helper.js",
+    });
+  });
+
+  it("reads a directory as its `index` file", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({}),
+      "src/orders/index.ts": "export const orders = 1;\n",
+      "src/service.ts": 'import { orders } from "./orders";\n',
+    });
+    const project = loadTsProject(root);
+
+    expect(resolveImport(project, "./orders", "src/service.ts")).toMatchObject({
+      kind: "own-file",
+      file: "src/orders/index.ts",
+    });
+  });
+
+  it("does not resolve a JavaScript file the config does not allow", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { allowJs: false } }),
+      "src/helper.js": "export const helper = 1;\n",
+      "src/index.ts": 'import { helper } from "./helper";\n',
+    });
+    const project = loadTsProject(root);
+
+    expect(resolveImport(project, "./helper", "src/index.ts")).toMatchObject({
+      kind: "unresolved",
+    });
+
+    const withAllowJs = app({
+      "tsconfig.json": JSON.stringify({ compilerOptions: { allowJs: true } }),
+      "src/helper.js": "export const helper = 1;\n",
+      "src/index.ts": 'import { helper } from "./helper";\n',
+    });
+    expect(resolveImport(loadTsProject(withAllowJs), "./helper", "src/index.ts")).toMatchObject({
+      kind: "own-file",
+      file: "src/helper.js",
+    });
+  });
+
+  it("never maps an unmapped `@/...` shortcut onto a package", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({}),
+      "src/index.ts": "export const i = 1;\n",
+    });
+    const project = loadTsProject(root);
+
+    expect(resolveImport(project, "@/orders")).toEqual({
+      kind: "unresolved",
+      specifier: "@/orders",
+      reason: expect.stringContaining("neither a relative path nor a package name"),
+    });
+  });
+
+  it("names the Node built-ins", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({}),
+      "src/index.ts": "export const i = 1;\n",
+    });
+    const project = loadTsProject(root);
+
+    expect(resolveImport(project, "node:fs")).toMatchObject({ kind: "builtin", name: "node:fs" });
+    expect(resolveImport(project, "fs")).toMatchObject({ kind: "builtin", name: "fs" });
+  });
+
+  it("reports a relative import that matches no file", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({}),
+      "src/index.ts": "export const i = 1;\n",
+    });
+    const project = loadTsProject(root);
+
+    expect(resolveImport(project, "./missing", "src/index.ts")).toMatchObject({
+      kind: "unresolved",
+      reason: expect.stringContaining("src/index.ts"),
+    });
+  });
+});
+
+describe("typed problems", () => {
+  const typescriptApp: Readonly<Record<string, string>> = {
+    "src/index.ts": "export const index = 1;\n",
+  };
+
+  it("reports a missing tsconfig.json", () => {
+    const project = loadTsProject(app(typescriptApp));
+
+    expect(project.problems).toHaveLength(1);
+    expect(project.problems[0]).toMatchObject({ kind: "tsconfig-missing", line: undefined });
+    expect(project.problems[0]?.reason).toContain("tsconfig.json");
+    expect(project.files).toHaveLength(1);
+  });
+
+  it("reports a malformed tsconfig.json", () => {
+    const root = app({ ...typescriptApp, "tsconfig.json": '{ "include": ["src",, ] }' });
+
+    const project = loadTsProject(root);
+
+    // The whole list: a second problem for the same config would be one fault
+    // reported twice, and a shorter list would be a dropped fault.
+    expect(project.problems.map(({ kind, file }) => [kind, file])).toEqual([
+      ["tsconfig-malformed", "tsconfig.json"],
+    ]);
+    expect(project.problems[0]?.reason).toContain("not valid JSON");
+    expect(namesOf(root, project.files)).toEqual(["src/index.ts"]);
+    // TypeScript's own parser keeps the part of the config it could read, and so
+    // does this loader: the fault is reported, and the sources it still understood
+    // are listed rather than lost.
+    expect(project.includedFiles).toEqual(["src/index.ts"]);
+  });
+
+  it.skipIf(!permissionsAreEnforced())("reports an unreadable tsconfig.json", () => {
+    const root = app({ ...typescriptApp, "tsconfig.json": JSON.stringify({ include: ["src"] }) });
+    chmodSync(join(root, "tsconfig.json"), 0o000);
+    const project = loadTsProject(root);
+
+    // Exactly one: the empty text a failed read leaves behind must not also come
+    // back as a malformed config the app never wrote.
+    expect(project.problems.map(({ kind, file }) => [kind, file])).toEqual([
+      ["tsconfig-unreadable", "tsconfig.json"],
+    ]);
+    expect(project.compilerOptions.paths).toEqual([]);
+    expect(namesOf(root, project.files)).toEqual(["src/index.ts"]);
+  });
+
+  it("reports an `extends` that points nowhere", () => {
+    const project = loadTsProject(
+      app({ ...typescriptApp, "tsconfig.json": JSON.stringify({ extends: "./nope.json" }) }),
+    );
+
+    // TypeScript reports this missing file twice; the loader says it once, and
+    // names the file to create rather than an absolute path.
+    expect(project.problems.map(({ kind, file }) => [kind, file])).toEqual([
+      ["extends-unresolved", "nope.json"],
+    ]);
+    expect(project.problems[0]?.reason).toContain("./nope.json");
+  });
+
+  it.skipIf(!permissionsAreEnforced())(
+    "reports an `extends` target that exists but cannot be read",
+    () => {
+      // The test the existence check above cannot reach: `existsSync` sees the
+      // file, so only TypeScript's own "cannot read file" diagnostic (TS5083,
+      // emitted once) can surface the fault. Were it swallowed, the loader
+      // would return `problems: []` and silently fall back to default compiler
+      // options — the silent drop this loader must never do.
+      const root = app({
+        ...typescriptApp,
+        "tsconfig.base.json": JSON.stringify({ compilerOptions: { strict: true } }),
+        "tsconfig.json": JSON.stringify({ extends: "./tsconfig.base.json" }),
+      });
+      chmodSync(join(root, "tsconfig.base.json"), 0o000);
+
+      const project = loadTsProject(root);
+
+      expect(project.problems.map(({ kind, file }) => [kind, file])).toEqual([
+        ["extends-unresolved", "tsconfig.base.json"],
+      ]);
+      expect(project.problems[0]?.reason).toContain("Cannot read file");
+      expect(namesOf(root, project.files)).toEqual(["src/index.ts"]);
+    },
+  );
+
+  it("reports project references", () => {
+    const project = loadTsProject(
+      app({
+        ...typescriptApp,
+        "tsconfig.json": JSON.stringify({ references: [{ path: "../lib" }] }),
+      }),
+    );
+
+    expect(project.problems).toHaveLength(1);
+    expect(project.problems[0]).toMatchObject({
+      kind: "project-references",
+      file: "tsconfig.json",
+    });
+    expect(project.problems[0]?.reason).toContain("../lib");
+  });
+
+  it.skipIf(!permissionsAreEnforced())(
+    "reports an unreadable source file and keeps it in the list",
+    () => {
+      const root = app({
+        ...typescriptApp,
+        "tsconfig.json": JSON.stringify({ include: ["src"] }),
+        "src/locked.ts": "export const locked = 1;\n",
+      });
+      chmodSync(join(root, "src/locked.ts"), 0o000);
+
+      const project = loadTsProject(root);
+
+      const locked = project.problems.filter((entry) => entry.file === "src/locked.ts");
+      expect(locked).toHaveLength(1);
+      expect(locked[0]).toMatchObject({ kind: "file-unreadable", line: undefined });
+      expect(namesOf(root, project.files)).toContain("src/locked.ts");
+    },
+  );
+});
+
+describe("a source file with a syntax error", () => {
+  it("names the file, the line and the reason, and keeps the other files", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ include: ["src"] }),
+      "src/index.ts": 'import { broken } from "./broken";\nexport const index = broken + 1;\n',
+      "src/broken.ts": [
+        "export const ok = 1;", // line 1
+        "", // line 2
+        "export const broken = ;", // line 3: syntax error
+        "", // line 4
+      ].join("\n"),
+    });
+
+    const project = loadTsProject(root);
+
+    const broken = project.problems.find((entry) => entry.file === "src/broken.ts");
+    expect(broken).toMatchObject({ kind: "file-syntax-error", line: 3 });
+    expect(broken?.reason).toContain("cannot parse");
+    expect(namesOf(root, project.files)).toEqual(["src/broken.ts", "src/index.ts"]);
+    expect(project.problems.filter((entry) => entry.kind === "file-syntax-error")).toHaveLength(1);
+  });
+
+  it("does not report a type error as a problem", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ include: ["src"], compilerOptions: { strict: true } }),
+      "src/index.ts": 'export const index: number = "not a number";\n',
+    });
+
+    expect(loadTsProject(root).problems).toEqual([]);
+  });
+});
+
+describe("a config named by the caller", () => {
+  it("loads the config it is pointed at, wherever it sits", () => {
+    const root = app({
+      "tsconfig.app.json": JSON.stringify({
+        compilerOptions: { strict: true, paths: { "@/*": ["./src/*"] } },
+      }),
+      "src/index.ts": "export const index = 1;\n",
+      "src/orders/service.ts": "export const orders = 1;\n",
+    });
+
+    const project = loadTsProject(root, { tsConfigPath: "tsconfig.app.json" });
+
+    expect(project.isTypeScript).toBe(true);
+    expect(project.compilerOptions.strict).toBe(true);
+    expect(project.includedFiles).toEqual(["src/index.ts", "src/orders/service.ts"]);
+    expect(resolveImport(project, "@/orders/service")).toMatchObject({
+      kind: "own-file",
+      file: "src/orders/service.ts",
+    });
+  });
+
+  it("reports a config that is not there", () => {
+    const project = loadTsProject(app(typescriptAppFixture()), {
+      tsConfigPath: "tsconfig.app.json",
+    });
+
+    expect(project.problems).toHaveLength(1);
+    expect(project.problems[0]).toMatchObject({
+      kind: "tsconfig-missing",
+      file: "tsconfig.app.json",
+    });
+  });
+});
+
+function typescriptAppFixture(): Readonly<Record<string, string>> {
+  return { "src/index.ts": "export const index = 1;\n" };
+}

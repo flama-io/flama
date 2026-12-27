@@ -1,0 +1,27 @@
+{
+  "fixtureRoot": "tests/fixtures/real",
+  "pins": {
+    "chalk-4.1.2": "sha256-T3P548Ais0U1nVpRmC2x9dm+JljFZmZbACS1BifwFvs=",
+    "chalk-5.3.0": "sha256-741qVxOpnhlY7U0dN5GIB/GGfRRTaXmbZS+HuEqReqc=",
+    "express-4.21.2": "sha256-EdjAXQ3VKQ/RfozWxe9nGr1oF+x/0xGk6XyvMrCEkZ4=",
+    "express-5.0.1": "sha256-95XcFQ4uC3D2IrMZcBI+FeL7/DQ+e2qo8RUhufuODIY=",
+    "lodash-4.17.20": "sha256-eIXrYFeHyBAddD4RiLBU6VyXXySCDCrYoX0lijQW2k4=",
+    "lodash-4.17.21": "sha256-vC+k0oMHY9tyGkVrZKeWPj5oz7aL417TQyR9C52XjX4=",
+    "minimist-1.2.5": "sha256-8SvZP859ROYpMlZv473iIRoctZ5A3r1sSszO2JcRiEM=",
+    "minimist-1.2.6": "sha256-r6TywUYjpFnxK66GcqqCQTr7k3mOZwTA7FX8imBm23c=",
+    "ms-2.1.2": "sha256-Ym1IkzMk+hF7J88+6otBc8mxvPXc78CeT5iSJBrjP/4=",
+    "ms-2.1.3": "sha256-ZsZB3N3GuKAfPcYQAA/7u0OFHL1tYAZIUmiHWIV19Oc=",
+    "nanoid-3.3.8": "sha256-nUp8fqfs9tkjNu6o0bgiVJmGKXpxMcQx33Nh88EcLRQ=",
+    "nanoid-5.0.9": "sha256-I+bgIZBYtxOC5x3t6gWBfdHXprKpZEqC+ozlr9I8c7A=",
+    "node-fetch-2.7.0": "sha256-BfE27eBysxZgLYHfvUIWWW1FOIO0d9paXHW7JhdR4tM=",
+    "node-fetch-3.3.2": "sha256-3BFasxm5dWldnWkBQoeJA3gyXRN1lAbIp2QcATbX070=",
+    "p-limit-3.1.0": "sha256-oqQvBUlRY1vwIxxZZcUBlQU1mYabdhIMiIhN5VMX/pY=",
+    "p-limit-6.1.0": "sha256-Fd8VcaQrlrx3rAq4uTi9M+9AMZgUuSapJrbRbayNnlI=",
+    "semver-6.3.1": "sha256-fhAgs7BAbQ+QLExicCq6nTBZ/5GHk64UiGJFtaC9MCM=",
+    "semver-7.6.3": "sha256-wvjyst1aWMSg7/6FEUoWKVFZ0py716k/FaSOsqaroFQ=",
+    "strip-ansi-6.0.1": "sha256-+Qt8I9K2P+erZcxh/eOxj6i5x5dHD/e7gTUuHhpLa/Q=",
+    "strip-ansi-7.1.0": "sha256-dEG3DD+2kVy9TYci2WmE1SaITHHaBxTsTKfXBZLIZFw=",
+    "uuid-8.3.2": "sha256-X6Vio4OapuaB1ifO9iPYhtpTxHBYcFJlD+o8/ntCMgI=",
+    "uuid-9.0.1": "sha256-4XKA0bSL6zU19gOsCQ+97LiuiJUX4p3UbFfuHZjecak="
+  }
+}

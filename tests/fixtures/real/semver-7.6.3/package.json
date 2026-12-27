@@ -1,0 +1,11 @@
+{
+  "name": "semver",
+  "version": "7.6.3",
+  "main": "index.js",
+  "browser": "./index.js",
+  "files": ["index.js", "range.js", "classes/", "functions/", "internal/"],
+  "devDependencies": {},
+  "engines": {
+    "node": ">=10"
+  }
+}

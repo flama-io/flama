@@ -1,0 +1,8 @@
+{
+  "name": "fixture-generics",
+  "version": "3.1.0",
+  "description": "Candidate side of the complex-generics fixture pair (additive only)",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT"
+}

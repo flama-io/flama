@@ -1,0 +1,28 @@
+{
+  "name": "uuid",
+  "version": "9.0.1",
+  "main": "./dist/index.js",
+  "module": "./dist/esm-node/index.js",
+  "exports": {
+    ".": {
+      "node": {
+        "import": "./wrapper.mjs",
+        "module": "./dist/esm-node/index.js",
+        "require": "./dist/index.js"
+      },
+      "browser": {
+        "import": "./dist/esm-browser/index.js",
+        "require": "./dist/commonjs-browser/index.js"
+      },
+      "default": "./dist/esm-browser/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "CHANGELOG.md",
+    "LICENSE.md",
+    "README.md",
+    "dist",
+    "wrapper.mjs"
+  ]
+}

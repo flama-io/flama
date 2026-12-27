@@ -1,0 +1,113 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to the same branch/PR supersedes the previous run.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Lint and test (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 22.x is the floor from `engines.node` in package.json; 24.x is the
+        # current LTS the tool is also expected to work on.
+        node: ["22.x", "24.x"]
+    steps:
+      # Pinned to a commit SHA, with the tag kept as a comment: tags move, SHAs
+      # do not. Same reason as in the workflow `flama init` installs.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js ${{ matrix.node }}
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Check formatting
+        run: npm run format:check
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        # The Vitest global setup (src/test-global-setup.ts) builds the CLI
+        # when dist/ is missing, which it is on a fresh checkout, so the
+        # suites that spawn the compiled binary cover the build too.
+        run: npm test
+
+  regression:
+    # The real-world regression suite: every case is a real
+    # upgrade of a real package, run through the real checks against a real
+    # repository. This job is what makes its rule reach CI - an upgrade known to
+    # be bad that still comes back `merge` has to fail the build, and it only does
+    # if something runs the suite.
+    #
+    # It is not in the Node matrix above, and it is not part of `npm test`: one
+    # Node version is enough for a suite this shape, it starts a registry, runs git
+    # and reads the filesystem for every case, and its 11 cases are about what the
+    # checks reach rather than about which runtime they run on. It is hermetic and
+    # offline - the packages come from a loopback registry and the sample apps are
+    # built in temporary directories - so it is safe on a hosted runner (verified by
+    # running the whole suite in a network namespace with only loopback up).
+    name: Real-world regression suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js 22.x
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.x
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck the suite
+        # The suite is test code, so `npm run typecheck` (src/) does not reach it.
+        run: npm run typecheck:tests
+
+      - name: Real-world regression suite
+        run: npm run test:real
+
+  website:
+    name: Website
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js 24.x
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.x
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build

@@ -1,0 +1,13 @@
+{
+  "name": "app-pair-typescript",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "left-pad": "^1.0.0"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "test": "node --test lib/test/app.test.js"
+  }
+}

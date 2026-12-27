@@ -1,0 +1,8 @@
+{
+  "name": "node-fetch",
+  "version": "2.7.0",
+  "main": "./lib/index.js",
+  "module": "./lib/index.mjs",
+  "browser": "./browser.js",
+  "files": ["lib/index.js", "lib/index.mjs", "browser.js", "index.d.ts"]
+}

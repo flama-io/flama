@@ -1,0 +1,88 @@
+{
+  "name": "@flama-io/cli",
+  "version": "0.1.0",
+  "description": "Find out whether a dependency upgrade breaks your project before you merge it.",
+  "keywords": [
+    "dependencies",
+    "upgrade",
+    "breaking-changes",
+    "semver",
+    "typescript",
+    "api-surface",
+    "dependabot",
+    "renovate",
+    "supply-chain",
+    "ci",
+    "cli"
+  ],
+  "license": "MIT",
+  "author": "Flama contributors",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/flama-io/flama.git"
+  },
+  "bugs": {
+    "url": "https://github.com/flama-io/flama/issues"
+  },
+  "homepage": "https://flama.io",
+  "type": "module",
+  "main": "./dist/cli.js",
+  "types": "./dist/cli.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/cli.d.ts",
+      "import": "./dist/cli.js"
+    }
+  },
+  "bin": {
+    "flama": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "typecheck:tests": "tsc -p tests/tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:real": "vitest run --config vitest.real.config.ts",
+    "pin:fixtures": "node tests/real/pin-fixtures.mjs",
+    "test:watch": "vitest",
+    "lint": "eslint src/",
+    "lint:fix": "eslint src/ --fix",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "prepublishOnly": "npm run clean && npm run build && npm run test"
+  },
+  "dependencies": {
+    "better-sqlite3": "^13.2.0",
+    "chalk": "^6.0.1",
+    "cli-table3": "^0.6.5",
+    "commander": "^15.1.0",
+    "tar": "^8.1.12",
+    "ts-morph": "^28.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^26.6.12",
+    "eslint": "^10.17.0",
+    "eslint-config-prettier": "^10.2.0",
+    "prettier": "^3.10.3",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^4.1.12"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.2.0": true
+  }
+}

@@ -1,0 +1,22 @@
+version: 2
+updates:
+  - package-ecosystem: npm
+    directories: ["/", "/website"]
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    # The sample apps are pinned to old versions on purpose: they are what the
+    # regression suite upgrades from.
+    exclude-paths: ["tests/**"]
+    groups:
+      development:
+        dependency-type: development
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: ["*"]

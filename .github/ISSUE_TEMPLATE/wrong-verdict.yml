@@ -1,0 +1,43 @@
+name: Wrong verdict
+description: Flama passed an upgrade that broke your project, or raised a false alarm.
+labels: [wrong-verdict]
+body:
+  - type: input
+    id: upgrade
+    attributes:
+      label: Package and versions
+      placeholder: express 4.21.2 -> 5.0.1
+    validations:
+      required: true
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What went wrong?
+      options:
+        - Flama passed it, and it broke my project
+        - Flama said it was breaking, and it was not
+        - Flama could not tell, and I think it should have
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened in your project?
+      description: The error you saw, or how you know the upgrade is fine.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Flama's report
+      description: The output of the command. Remove anything private first.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Flama and Node.js versions
+      placeholder: flama 0.1.0, node 22.13.0
+    validations:
+      required: true

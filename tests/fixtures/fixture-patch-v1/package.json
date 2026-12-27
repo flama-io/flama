@@ -1,0 +1,8 @@
+{
+  "name": "fixture-patch",
+  "version": "2.0.0",
+  "description": "Installed side of the patch-version fixture pair (type fixes only)",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT"
+}

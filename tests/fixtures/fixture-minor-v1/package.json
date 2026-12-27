@@ -1,0 +1,8 @@
+{
+  "name": "fixture-minor",
+  "version": "1.0.0",
+  "description": "Installed side of the minor-version fixture pair (1.0.0 -> 1.1.0 is additive)",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT"
+}

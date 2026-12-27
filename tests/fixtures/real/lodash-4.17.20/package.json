@@ -1,0 +1,11 @@
+{
+  "name": "lodash",
+  "version": "4.17.20",
+  "main": "lodash.js",
+  "types": "index.d.ts",
+  "files": [
+    "lodash.js",
+    "index.d.ts"
+  ],
+  "keywords": ["modules"]
+}

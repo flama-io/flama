@@ -1,0 +1,75 @@
+---
+import Base from "../layouts/Base.astro";
+import { REPOSITORY } from "../lib/docs";
+
+const report = `left-pad 1.0.0 -> 2.0.0 [node_modules/left-pad]
+  ✗ api-surface: left-pad 2.0.0 breaks 1 export the project may use (trim)
+  ✗ type-compile: the upgrade introduced 1 new TypeScript error in this app
+      ! Module '"left-pad"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15
+  …
+PR verdict: breaking — review (exit 1)`;
+---
+
+<Base
+  title="Flama: find out if a dependency upgrade breaks your project"
+  description="Flama checks each dependency upgrade against your own code, build and tests, and says what breaks and where before you merge. Open source, for JavaScript and TypeScript."
+>
+  <main id="main" class="landing">
+    <h1>Find out if a dependency upgrade breaks your project</h1>
+    <p class="lead">
+      Flama checks each upgrade against your own code, build and tests, and tells you what breaks and
+      where before you merge.
+    </p>
+    <div class="actions">
+      <a class="button primary" href={`${REPOSITORY}#readme`}>Get started</a>
+      <a class="button" href="/docs">Read the docs</a>
+    </div>
+
+    <pre aria-label="Example report, shortened"><code>{report}</code></pre>
+
+    <h2>One command on every pull request</h2>
+    <p>
+      Point Flama at your base branch. It finds the packages that changed in the lockfile and checks
+      each one.
+    </p>
+    <pre><code>npx flama check --base origin/main</code></pre>
+    <p>
+      <code>npx flama init</code> sets it up in GitHub Actions, next to Dependabot, Renovate or Snyk.
+    </p>
+
+    <h2>Four possible answers</h2>
+    <div class="table">
+      <table>
+        <thead><tr><th scope="col">Verdict</th><th scope="col">What it means</th></tr></thead>
+        <tbody>
+          <tr><td><code>proven</code></td><td>Nothing your project runs has changed.</td></tr>
+          <tr><td><code>tested</code></td><td>Every check passed, including your own tests.</td></tr>
+          <tr><td><code>breaking</code></td><td>A check found what breaks, and says where.</td></tr>
+          <tr>
+            <td><code>inconclusive</code></td>
+            <td>Something that matters could not be checked. The reason is listed.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>If Flama did not check something, it says so. It never counts that as a pass.</p>
+
+    <h2>What it looks at</h2>
+    <ul>
+      <li>Exports, signatures and types that changed or disappeared</li>
+      <li>How your code imports the package, compiled against both versions</li>
+      <li>Your build and tests, run before and after the upgrade</li>
+      <li>Whether your app can reach the changed code, and whether your tests ran it</li>
+      <li>Signs of a suspicious release, such as a new install script or lost provenance</li>
+    </ul>
+    <p><a href="/docs/checks">How each check works, and where it stops</a></p>
+
+    <h2>What it supports</h2>
+    <p>
+      JavaScript and TypeScript projects that use npm with a <code>package-lock.json</code>. More
+      package managers and languages are on the
+      <a href={`${REPOSITORY}/blob/main/ROADMAP.md`}>roadmap</a>. Flama is at an early stage: if it gets
+      an upgrade wrong, <a href={`${REPOSITORY}/issues/new/choose`}>tell us</a>.
+    </p>
+  </main>
+</Base>

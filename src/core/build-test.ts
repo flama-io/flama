@@ -1,0 +1,521 @@
+/**
+ * The build-and-test check: does the application still build,
+ * and do its tests still pass, with the new dependency versions?
+ *
+ * The check answers one question per pull request — not per package — and it
+ * does so by running, in throwaway directories under the OS temp dir:
+ *
+ *  1. a clean `npm ci --ignore-scripts` install of the **base** side: the
+ *     working tree's sources with the base ref's `package.json` and lockfile
+ *     written over the copies', and
+ *  2. the same install of the **PR** side: the working tree as it is.
+ *
+ * Your working tree is never the run directory and is never written to: both
+ * sides are copies, and the copies are removed when the check finishes. The
+ * base side uses the base ref's manifests only — nothing is read from the pull
+ * request to decide what the base is.
+ *
+ * The rules the verdict follows (each one fail-closed):
+ *
+ *  - lifecycle scripts are **off** by default (`--ignore-scripts`); a package
+ *    that needs one must be named in `FLAMA_ALLOWED_INSTALL_SCRIPTS`, a
+ *    value from the trusted environment, never from the pull request;
+ *  - the build and test commands come from `FLAMA_BUILD_COMMAND` /
+ *    `FLAMA_TEST_COMMAND`, defaulting to `npm run build` / `npm run test`
+ *    when either manifest defines the script;
+ *  - every command runs under a time limit (`FLAMA_BUILD_TEST_TIMEOUT_MS`,
+ *    default ten minutes) and is killed when it outlives it;
+ *  - a failure that only happens on the PR side is re-run once: failing again
+ *    is `breaking`, passing on the re-run is `inconclusive` (a flaky suite is
+ *    not evidence of a fix, and not evidence of a break);
+ *  - the base side failing, no test script existing anywhere, a test command
+ *    that exits `0` without producing any output (zero tests ran), a run that
+ *    times out or crashes, and an outcome file that cannot be read back are
+ *    all `inconclusive`.
+ *
+ * Test output is **not** evidence: stdout and stderr are counted in bytes and
+ * discarded. The verdict is derived only from exit codes and the JSON outcome
+ * files this check writes itself under the run's temp root (see
+ * `build-test-outcomes.ts`) — a test that prints `verdict: merge` changes
+ * nothing. An outcome that cannot be read back becomes an explicitly
+ * `unreadable` record, never a silently dropped one: the side stops and the
+ * verdict is `unknown`. Child processes receive the allowlisted environment
+ * from `child-env.ts`, so a build or test that needs a secret cannot be
+ * satisfied; that shows up as a failure or a timeout, which is a review, never
+ * a pass.
+ *
+ * The rest of the pieces live in their own modules: the decision logic in
+ * `build-test-classify.ts`, the real child process in `build-test-spawn.ts`,
+ * and the outcome files in `build-test-outcomes.ts`.
+ *
+ * Known limitations:
+ *  - `runChecks` runs this per changed package, so a PR with N changed packages
+ *    installs, builds and tests N times with identical results. Correct, but it
+ *    wants repo-level deduplication.
+ *  - the time limit kills a direct child only, not its grandchildren.
+ */
+
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+
+import {
+  classifyBuildTest,
+  isFailed,
+  isInterrupted,
+  isSideClean,
+  isUnreadable,
+  unreadableRecord,
+  type BuildTestRecords,
+  type BuildTestVerdict,
+  type Side,
+  type StepRecord,
+} from "./build-test-classify.js";
+import { fileOutcomeStore, type OutcomeStore } from "./build-test-outcomes.js";
+import { spawnRunner, type CommandRunner } from "./build-test-spawn.js";
+import { childEnvironment } from "./child-env.js";
+import { unknown, type CheckContext } from "./checks.js";
+import type { CheckResult } from "../types.js";
+import { allowedInstallScripts, buildCommand, buildTestTimeoutMs, testCommand } from "./env.js";
+import type { MergePolicy } from "./policy.js";
+import { gitShowFile, type GitOutcome } from "./git.js";
+
+export {
+  classifyBuildTest,
+  isFailed,
+  isInterrupted,
+  isSilentTest,
+  isSideClean,
+  isUnreadable,
+  unreadableRecord,
+  type BuildTestRecords,
+  type BuildTestVerdict,
+  type RunResult,
+  type Side,
+  type StepRecord,
+} from "./build-test-classify.js";
+export { fileOutcomeStore, outcomePath, type OutcomeStore } from "./build-test-outcomes.js";
+export { spawnRunner, type CommandRunner, type RunRequest } from "./build-test-spawn.js";
+
+/** How long the whole check may take before the registry reports it `unknown`. */
+export const BUILD_TEST_TIMEOUT_MS = 1_800_000;
+
+/** How long one build, install or test command may run before it is killed. */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 600_000;
+
+/** Directory names never copied into the throwaway trees. */
+const COPY_EXCLUSIONS = new Set(["node_modules", ".git"]);
+
+/** A package name the allowlist may contain: plain or `@scope/name`. */
+export const PACKAGE_NAME_PATTERN = /^(@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+/** The commands and limits the check will run, resolved from manifests and env. */
+export interface BuildTestPlan {
+  readonly buildCommand: string | undefined;
+  readonly testCommand: string;
+  readonly allowedInstallScripts: readonly string[];
+  readonly timeoutMs: number;
+}
+
+/** What the commands to run are decided from. */
+export interface PlanInput {
+  readonly baseScripts: Readonly<Record<string, unknown>>;
+  readonly prScripts: Readonly<Record<string, unknown>>;
+  readonly env: NodeJS.ProcessEnv;
+  readonly policy?: MergePolicy;
+}
+
+function hasScript(scripts: Readonly<Record<string, unknown>>, name: string): boolean {
+  const value = scripts[name];
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+/**
+ * The build command, or `undefined` for an application without a build step.
+ *
+ * Shared with the build-output check, so both mean the same build.
+ */
+export function buildCommandFor(input: PlanInput): string | undefined {
+  return (
+    input.policy?.build?.command ??
+    buildCommand(input.env) ??
+    (hasScript(input.baseScripts, "build") || hasScript(input.prScripts, "build")
+      ? "npm run build"
+      : undefined)
+  );
+}
+
+/**
+ * Resolves the plan from the two manifests, the base-ref policy and the env.
+ *
+ * The base-ref policy wins over the environment: it is a reviewed file in the
+ * repository that a pull request cannot change, and `allowedInstallScripts` in
+ * particular decides which packages may run code during install. With no policy,
+ * the environment is the source, and the defaults are the strict ones — no
+ * install script at all, `npm run build` / `npm run test` when a manifest
+ * defines them.
+ */
+export function planFor(input: PlanInput): BuildTestPlan | undefined {
+  const policy = input.policy;
+  const fromPolicyTest = policy === undefined ? undefined : policy.test;
+  const test =
+    fromPolicyTest?.command ??
+    testCommand(input.env) ??
+    (hasScript(input.baseScripts, "test") || hasScript(input.prScripts, "test")
+      ? "npm run test"
+      : undefined);
+  if (test === undefined) {
+    // No test script anywhere: there are no tests to run, and "nothing ran"
+    // is not a pass. The caller turns `undefined` into an `unknown` result.
+    return undefined;
+  }
+  return {
+    buildCommand: buildCommandFor(input),
+    testCommand: test,
+    allowedInstallScripts: policy?.allowedInstallScripts ?? allowedInstallScripts(input.env),
+    timeoutMs:
+      policy?.build?.timeoutMs ??
+      policy?.test?.timeoutMs ??
+      buildTestTimeoutMs(input.env) ??
+      DEFAULT_COMMAND_TIMEOUT_MS,
+  };
+}
+
+/** Everything `runBuildTestCheck` can be pointed somewhere else than defaults. */
+export interface BuildTestOptions {
+  /** Replaces the real child process; used by tests. */
+  readonly runCommand?: CommandRunner;
+  /** Replaces the outcome files; used by tests. Defaults to the disk. */
+  readonly outcomes?: OutcomeStore;
+  /** Replaces `git show <ref>:<path>`; used by tests. */
+  readonly readBaseFile?: (path: string, ref: string, cwd: string) => Promise<GitOutcome<string>>;
+  /** The environment the checks read config from; defaults to `process.env`. */
+  readonly env?: NodeJS.ProcessEnv;
+  /** Parent of the throwaway trees; defaults to the OS temp dir. */
+  readonly workRoot?: string;
+}
+
+/** The `scripts` object of a manifest, or `undefined` when there is none. */
+function scriptsOf(manifestText: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(manifestText);
+    if (typeof parsed !== "object" || parsed === null) {
+      return undefined;
+    }
+    const scripts = (parsed as Record<string, unknown>)["scripts"];
+    return typeof scripts === "object" && scripts !== null
+      ? (scripts as Record<string, unknown>)
+      : {};
+  } catch {
+    return undefined;
+  }
+}
+
+/** One side's run through install, allowed rebuilds, build and test. */
+interface SideRun {
+  readonly records: StepRecord[];
+  /** Why the side stopped before finishing, when it did. */
+  readonly problem: string | undefined;
+}
+
+/** Maps a classified verdict onto the registry's result shape. */
+function toCheckResult(verdict: BuildTestVerdict): CheckResult {
+  return {
+    check: "build-test",
+    category: "build-test",
+    status: verdict.status,
+    evidence: verdict.evidence,
+    ...(verdict.reasons.length === 0 ? {} : { reasons: verdict.reasons }),
+  };
+}
+
+/** A fresh temp root for one check run. */
+function mkdtempSafe(workRoot: string | undefined): string {
+  const parent = workRoot ?? tmpdir();
+  mkdirSync(parent, { recursive: true });
+  return mkdtempSync(join(parent, "flama-build-test-"));
+}
+
+/**
+ * Runs the build-and-test check.
+ *
+ * @param context The registry's context; `cwd` is the app, `baseRef` the baseline.
+ * @param options Injection points for tests.
+ * @returns One `CheckResult`: `pass` only when both sides ran clean.
+ */
+export async function runBuildTestCheck(
+  context: CheckContext,
+  options: BuildTestOptions = {},
+): Promise<CheckResult> {
+  const { cwd, baseRef, log } = context;
+  const env = options.env ?? process.env;
+  const runCommand = options.runCommand ?? spawnRunner;
+  const outcomes = options.outcomes ?? fileOutcomeStore;
+  const readBaseFile = options.readBaseFile ?? gitShowFile;
+
+  // 1. The PR side's manifests, from the working tree.
+  const prManifestPath = join(cwd, "package.json");
+  if (!existsSync(prManifestPath)) {
+    return unknown(
+      "build-test",
+      "the app has no package.json, so there is no build or test to run",
+      [`no package.json in ${cwd}`],
+    );
+  }
+  let prManifestText: string;
+  try {
+    prManifestText = readFileSync(prManifestPath, "utf8");
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return unknown("build-test", "the app's package.json could not be read", [detail]);
+  }
+  const prScripts = scriptsOf(prManifestText);
+  if (prScripts === undefined) {
+    return unknown("build-test", "the app's package.json is not valid JSON", [
+      `${prManifestPath} could not be parsed`,
+    ]);
+  }
+  const lockfileName = ["package-lock.json", "npm-shrinkwrap.json"].find((name) =>
+    existsSync(join(cwd, name)),
+  );
+  if (lockfileName === undefined) {
+    return unknown(
+      "build-test",
+      "there is no package-lock.json or npm-shrinkwrap.json, so `npm ci` has nothing to install from",
+      [`no lockfile in ${cwd}`],
+    );
+  }
+
+  // 2. The base side's manifests, from the base ref only.
+  const baseManifest = await readBaseFile("package.json", baseRef, cwd);
+  if (!baseManifest.ok) {
+    return unknown(
+      "build-test",
+      `the base ref's package.json could not be read: ${baseManifest.detail}`,
+      [`git show ${baseRef}:package.json failed`],
+    );
+  }
+  const baseScripts = scriptsOf(baseManifest.value);
+  if (baseScripts === undefined) {
+    return unknown("build-test", `the base ref's package.json is not valid JSON`, [
+      `package.json at ${baseRef} could not be parsed`,
+    ]);
+  }
+  const baseLockfile = await readBaseFile(lockfileName, baseRef, cwd);
+  if (!baseLockfile.ok) {
+    return unknown(
+      "build-test",
+      `the base ref has no readable ${lockfileName}: ${baseLockfile.detail}`,
+      [`git show ${baseRef}:${lockfileName} failed`],
+    );
+  }
+
+  // 3. The plan: the base-ref policy first, then the environment, then defaults.
+  const plan = planFor({
+    baseScripts,
+    prScripts,
+    env,
+    ...(context.policy === undefined ? {} : { policy: context.policy }),
+  });
+  if (plan === undefined) {
+    return unknown(
+      "build-test",
+      "neither manifest defines a test script and no test command is configured, so there are no tests to run",
+      ["no `test` script in the base or the PR package.json", "FLAMA_TEST_COMMAND is not set"],
+    );
+  }
+  for (const name of plan.allowedInstallScripts) {
+    if (!PACKAGE_NAME_PATTERN.test(name)) {
+      return unknown(
+        "build-test",
+        `FLAMA_ALLOWED_INSTALL_SCRIPTS contains an invalid package name: ${name}`,
+        ["the allowlist is read from the trusted environment and must name real packages"],
+      );
+    }
+  }
+
+  // 4. The throwaway copies. The working tree is only ever read from.
+  const root = mkdtempSafe(options.workRoot);
+  try {
+    const baseDir = join(root, "base");
+    const prDir = join(root, "pr");
+    for (const dir of [baseDir, prDir]) {
+      cpSync(cwd, dir, {
+        recursive: true,
+        filter: (source) => !COPY_EXCLUSIONS.has(basename(source)),
+      });
+    }
+    // The base copy gets the base branch's manifests, so `npm ci` there
+    // installs the versions being upgraded from.
+    writeFileSync(join(baseDir, "package.json"), baseManifest.value);
+    writeFileSync(join(baseDir, lockfileName), baseLockfile.value);
+
+    const childEnv = childEnvironment(env);
+    const offline = env["FLAMA_OFFLINE"] !== undefined;
+
+    /**
+     * Runs one command and returns its record.
+     *
+     * The verdict is read back from the outcome file, not from memory: what
+     * decides is what Flama wrote and can read again. When the file will
+     * not read back, the record is *not* dropped — a dropped record makes the
+     * side look shorter, and a shorter side can classify as a pass. It becomes
+     * an explicitly `unreadable` record, which stops the side and classifies as
+     * `unknown`.
+     */
+    const runStep = async (
+      side: Side,
+      dir: string,
+      step: string,
+      command: string,
+      args: readonly string[] | undefined,
+      attempt: number,
+    ): Promise<StepRecord> => {
+      const label = args === undefined ? command : [command, ...args].join(" ");
+      log(`running ${label} in the ${side} copy (attempt ${String(attempt)})`);
+      const result = await runCommand({
+        command,
+        ...(args === undefined ? {} : { args }),
+        cwd: dir,
+        env: childEnv,
+        timeoutMs: plan.timeoutMs,
+      });
+      const record: StepRecord = {
+        side,
+        step,
+        attempt,
+        command: label,
+        ...result,
+      };
+      try {
+        outcomes.write(root, record);
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        log(`the outcome of the ${side} ${step} run could not be written: ${detail}`);
+        return unreadableRecord(side, step, attempt, label);
+      }
+      const readBack = outcomes.read(root, record);
+      if (readBack === undefined) {
+        log(`the outcome of the ${side} ${step} run could not be read back from its file`);
+        return unreadableRecord(side, step, attempt, label);
+      }
+      return readBack;
+    };
+
+    /** Runs install, the allowed rebuilds, the build and the test, in order. */
+    const runSide = async (side: Side, dir: string, attempt: number): Promise<SideRun> => {
+      const records: StepRecord[] = [];
+      const installArgs = [
+        "ci",
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        ...(offline ? ["--offline"] : []),
+      ];
+      /**
+       * Runs a step and reports whether the side may go on.
+       *
+       * A step whose outcome could not be read back stops the side too: its
+       * record stays in the list, as an explicitly unreadable one, so the
+       * classifier reports a hole instead of an empty side.
+       */
+      const step = async (
+        name: string,
+        command: string,
+        args: readonly string[] | undefined,
+      ): Promise<boolean> => {
+        const record = await runStep(side, dir, name, command, args, attempt);
+        records.push(record);
+        return !isFailed(record);
+      };
+      const finished = await step("install", "npm", installArgs);
+      if (!finished) {
+        return { records, problem: stopped(side, records, `the ${side} side's install`) };
+      }
+      for (const name of plan.allowedInstallScripts) {
+        if (!existsSync(join(dir, "node_modules", name))) {
+          continue;
+        }
+        const rebuilt = await step(`rebuild:${name}`, "npm", ["rebuild", name]);
+        if (!rebuilt) {
+          return {
+            records,
+            problem: stopped(side, records, `the allowed rebuild of ${name}`),
+          };
+        }
+      }
+      if (plan.buildCommand !== undefined) {
+        const built = await step("build", plan.buildCommand, undefined);
+        if (!built) {
+          return { records, problem: stopped(side, records, `the ${side} side's build`) };
+        }
+      }
+      // A failing test step is an ordinary outcome, decided by the classifier
+      // (and by the one re-run). A test step whose outcome was lost is a hole,
+      // and the side says so.
+      const last = await runStep(side, dir, "test", plan.testCommand, undefined, attempt);
+      records.push(last);
+      return {
+        records,
+        problem: isUnreadable(last) ? stopped(side, records, `the ${side} side's test`) : undefined,
+      };
+    };
+
+    // 5. The base side first. A base that is not clean makes the comparison
+    //    meaningless, so the PR side is not run at all.
+    const baseRun = await runSide("base", baseDir, 1);
+    if (!isSideClean(baseRun.records)) {
+      // Whatever the base did, the classifier explains it — a failure, a
+      // timeout, a side that stopped before its test, a lost outcome.
+      return toCheckResult(classifyBuildTest({ base: baseRun.records, pr: [] }));
+    }
+    if (baseRun.problem !== undefined) {
+      return unknown("build-test", `${baseRun.problem}, so the base side was not established`, [
+        baseRun.problem,
+      ]);
+    }
+
+    // 6. The PR side, with exactly one re-run when it fails. A run that
+    //    timed out or crashed is not evidence of a failure, and re-running it
+    //    would only burn another time limit — so only a clean exit-code
+    //    failure on the PR side earns the single re-run.
+    const prRun = await runSide("pr", prDir, 1);
+    const prFailedCleanly = prRun.records.some(
+      (record) => !isInterrupted(record) && record.exitCode !== 0,
+    );
+    const records: BuildTestRecords = prFailedCleanly
+      ? {
+          base: baseRun.records,
+          pr: prRun.records,
+          prRerun: (await runSide("pr", prDir, 2)).records,
+        }
+      : { base: baseRun.records, pr: prRun.records };
+    const prVerdict = classifyBuildTest(records);
+    if (prRun.problem !== undefined && prVerdict.status === "pass") {
+      // A side that stopped for a reason is never reported as a pass, whatever
+      // the classifier made of the records it did get.
+      return unknown("build-test", `${prRun.problem}, so the PR side was not established`, [
+        prRun.problem,
+      ]);
+    }
+    return toCheckResult(prVerdict);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+/** Words for a side that stopped, naming the unreadable steps when any ran. */
+function stopped(side: Side, records: readonly StepRecord[], what: string): string {
+  const unreadable = records.filter(isUnreadable).map((record) => record.step);
+  return unreadable.length > 0
+    ? `${what} did not succeed and its outcome could not be read back (${unreadable.join(", ")})`
+    : `${what} did not succeed`;
+}

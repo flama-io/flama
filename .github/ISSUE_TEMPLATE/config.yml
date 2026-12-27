@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/flama-io/flama/security/advisories/new
+    about: Please report security problems privately.
+  - name: Documentation
+    url: https://flama.io/docs
+    about: How the checks work and how to configure them.

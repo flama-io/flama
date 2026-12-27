@@ -1,0 +1,10 @@
+{
+  "name": "sample-ms-security",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Flama real-world regression fixture: the app that ms 2.1.2 would break.",
+  "main": "app.js",
+  "dependencies": {
+    "ms": "2.1.2"
+  }
+}

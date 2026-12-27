@@ -1,0 +1,106 @@
+# Flama
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+  <img src="assets/logo-light.svg" alt="Flama" width="236">
+</picture>
+
+[![CI](https://github.com/flama-io/flama/actions/workflows/ci.yml/badge.svg)](https://github.com/flama-io/flama/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-94BB1E.svg)](LICENSE)
+
+Flama tells you whether a dependency upgrade breaks **your** project, before you merge it.
+
+It compares the old and new version of each package a pull request changes, looks at how your code
+uses them, builds and tests your project with both, and gives one answer with its evidence. When
+something could not be checked it says so. It never counts that as a pass.
+
+```text
+left-pad 1.0.0 -> 2.0.0 [node_modules/left-pad]
+  ✗ api-surface: left-pad 2.0.0 breaks 1 export the project may use (trim)
+  ✗ type-compile: the upgrade introduced 1 new TypeScript error in this app
+      ! type-compile: the upgrade introduced a new TypeScript error: Module '"left-pad"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15 (src/app.ts:1)
+  …
+PR verdict: breaking — review (exit 1)
+```
+
+> **Status: early.** Flama checks JavaScript and TypeScript projects that use npm with a
+> `package-lock.json`. The first npm release is on its way; until then,
+> [install from source](CONTRIBUTING.md#set-up). Other languages are on the [roadmap](ROADMAP.md).
+
+## Install
+
+```bash
+npm install --save-dev @flama-io/cli
+```
+
+Flama needs Node.js 22.13 or later.
+
+## Use
+
+Check everything the current branch changed in the lockfile:
+
+```bash
+npx flama check --base origin/main
+```
+
+Ask about one upgrade before you make it:
+
+```bash
+npx flama verify express@5.0.1
+```
+
+Run it on every pull request. This writes a GitHub Actions workflow and a starter policy, and shows
+you the changes first:
+
+```bash
+npx flama init
+```
+
+## What the answer means
+
+| Verdict        | Meaning                                                            | Exit code  |
+| -------------- | ------------------------------------------------------------------ | ---------- |
+| `proven`       | Nothing your project runs has changed.                             | `0`        |
+| `tested`       | Every check passed, including your own tests.                      | `0` or `3` |
+| `breaking`     | A check found what breaks, and says where.                         | `1`        |
+| `inconclusive` | Something that matters could not be checked. The reason is listed. | `2`        |
+
+Exit code `3` means the checks passed but a person should still look, for example because your tests
+never ran some of the changed code. Add `--json` for the same report in a form scripts can read.
+
+Flama reports. It never merges, comments or pushes.
+
+## What it checks
+
+- **API surface:** removed exports, changed signatures and types.
+- **Your usage:** your imports, and your TypeScript project compiled against both versions.
+- **Build and tests:** your own commands, run before and after in throwaway copies.
+- **Reachability and build output:** whether the change can reach your running code at all.
+- **Coverage:** whether your tests ran the code that changed.
+- **Release trust:** new install scripts, lost provenance, changed signing keys, very recent releases.
+
+[The checks](docs/checks.md) explains each one and where it stops.
+
+Flama is not a vulnerability scanner, and a pass is evidence, not a guarantee: a package can keep its
+API and still behave differently. `flama check` runs your project's build and tests, so read the
+[security model](docs/security-model.md) before you run it on code you do not trust.
+
+## Documentation
+
+- [The checks](docs/checks.md) and [how TypeScript apps are checked](docs/typescript.md)
+- [Command reference](docs/cli.md), [output](docs/output.md) and [exit codes](docs/exit-codes.md)
+- [Configuration](docs/configuration.md)
+- [GitHub Action](docs/github-action.md) and [auto-merge](docs/auto-merge.md)
+- [Security model](docs/security-model.md)
+- [Architecture](docs/architecture.md) and [adding an ecosystem](docs/adding-an-ecosystem.md)
+- [FAQ](docs/faq.md)
+
+## Contributing
+
+Bug reports, wrong verdicts and pull requests are welcome. Start with
+[CONTRIBUTING.md](CONTRIBUTING.md). Report vulnerabilities privately, as described in
+[SECURITY.md](SECURITY.md).
+
+## License
+
+[MIT](LICENSE)

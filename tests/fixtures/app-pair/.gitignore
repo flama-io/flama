@@ -1,0 +1,9 @@
+# Build output and installs the fixture app creates when it is run.
+#
+# The pair suite copies the fixture to a temporary directory before it runs a
+# check, so nothing here is ever read from the tree. The root .gitignore keeps
+# fixture packages intact on purpose (`tests/fixtures/**`), which is why this
+# has to be its own file: `typescript/` is a TypeScript app, and its `lib/` and
+# `node_modules/` are the two things a build and an install write.
+lib/
+node_modules/

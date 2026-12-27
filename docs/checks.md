@@ -1,0 +1,198 @@
+# The checks
+
+`flama check` runs these checks on every package a pull request changed. Each one answers `pass`,
+`fail` or `unknown`; the two that look for proof can also answer `differs`. A check that cannot
+answer says `unknown` and gives the reason. It never counts as a pass.
+
+| Check          | Question                                                                             |
+| -------------- | ------------------------------------------------------------------------------------ |
+| `api-surface`  | Does the public API of the new version still accept what callers wrote?              |
+| `type-compile` | Does your TypeScript app compile with no new error?                                  |
+| `app-usage`    | Do your own imports of the package still work?                                       |
+| `build-test`   | Does your app still build, and do its tests still pass?                              |
+| `reachability` | Can your app load any of the code that changed?                                      |
+| `build-output` | Is what you deploy identical?                                                        |
+| `coverage`     | Did your tests run the code that changed?                                            |
+| `trust`        | Are the release's scripts, provenance, signatures, dependencies and age as expected? |
+| `pr-contents`  | Does the pull request change only what a dependency update may change?               |
+
+## API surface
+
+1. **Detect the installed version.** Flama reads the version actually installed in your
+   `node_modules`, searching the current directory and its ancestors (the same walk Node's own
+   resolution performs) so monorepo hoisting works, and falling back to the version range declared in
+   the nearest `package.json`.
+2. **Obtain both versions.** Whatever is not installed is downloaded from the registry and verified:
+   the tarball is hashed and compared against the registry's `dist.integrity`, or against the hash
+   pinned in `package-lock.json` when that file pins exactly this version. A version without a hash
+   is an error, not an unchecked download; cached tarballs are re-hashed before they are reused.
+3. **Extract the API surface** of both versions with `ts-morph`. Understood declaration forms:
+   `.d.ts` and `.ts` files, and plain `.js`/`.mjs`/`.cjs` files with JSDoc types. It covers
+   functions (including `async`, and the first overload of an overloaded name), classes
+   (constructor, instance and static members, inherited members, `extends`/`implements`),
+   interfaces, type aliases (resolved through alias chains), enums and constants, `export default`
+   and `export =` (including a function merged with a namespace, as `chalk` and `p-limit` publish),
+   `export declare namespace`, flattened to `Namespace.member` names, and named re-exports
+   followed to their original declaration.
+
+   Which files are read is decided from the manifest, not from a guess: every public subpath of the
+   `exports` map is read with its `import` and `require` branches kept separate, a directory entry
+   point (`"main": "source"`, as chalk 4 uses) is resolved through its own manifest, and a package
+   that ships no types at all falls back to the `@types/*` package matching the installed major
+   version. The files actually read are recorded in the surface, so "no API" is distinguishable from
+   "read the wrong file".
+
+4. **Compare the two surfaces.** Anything an existing caller could trip over is a breaking change:
+
+   | Change                                                          | Verdict  |
+   | --------------------------------------------------------------- | -------- |
+   | an export disappears                                            | breaking |
+   | a parameter is removed, or a new required parameter is added    | breaking |
+   | an optional parameter becomes required                          | breaking |
+   | a parameter type is not a strict widening (`string` → `number`) | breaking |
+   | a return type widens (`string` → `string \| number`)            | breaking |
+   | a required property becomes optional, or a readonly one mutable | breaking |
+   | a property/union type loses members                             | breaking |
+   | an enum member is removed                                       | breaking |
+   | an `extends`/`implements` list changes                          | breaking |
+   | an optional parameter is added                                  | safe     |
+   | a parameter type widens, or a return type narrows               | safe     |
+   | a new export is added                                           | safe     |
+
+   Type comparison is textual over rendered type signatures, with top-level union parsing. It is a
+   heuristic, not a subtyping proof: anything it cannot _prove_ safe is reported as breaking.
+
+5. **Cache and report.** Results are cached in a local SQLite database keyed by
+   (installed version, candidate version), then printed as a terminal report or as JSON.
+
+Out of scope by design (see [docs/architecture.md](architecture.md)): semantic-version interpretation,
+behavioural analysis, and transitive dependency changes.
+
+Extraction is not exhaustive, and the gaps are reported rather than silently read as "no API": the
+CommonJS `module.exports = { … }` object form is reported instead of guessed at, and an overloaded
+default export contributes only its first overload. Both show up in the surface's `skipped` entries,
+which makes the run `inconclusive` — see
+[frequently asked questions](faq.md).
+
+## Type compile
+
+TypeScript apps get one more question in `check`, and it needs no flag and no configuration: the
+**type-compile** check compiles your app against both ends of the upgrade and reports what the
+compiler says on the new side that it did not say on the old one. A new TypeScript error is a
+break; an error that was already in the app is printed as information, not as the upgrade's doing.
+
+```text
+  ✗ type-compile: the upgrade introduced 1 new TypeScript error in this app
+      ! type-compile: the upgrade introduced a new TypeScript error: Module '"left-pad"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15 (src/app.ts:1)
+```
+
+The check reads your own `tsconfig.json` — `include`, `paths`, `extends`, `compilerOptions` — so
+import shortcuts such as `@/orders` resolve the way they do for your app, and it compiles with the
+TypeScript Flama ships rather than the one in your `node_modules`. An app it cannot answer for
+reports `inconclusive` with the reason and how to fix it, never a pass it did not earn.
+
+See [`docs/typescript.md`](typescript.md) for what it checks, every reason it can come back
+`inconclusive`, real output, and the limits (monorepos with linked projects, Vue/Svelte components,
+compiler upgrades).
+
+## Build and test
+
+This check installs the base and the PR sides with `npm ci` in
+separate throwaway copies of the repository — your working tree is never written
+to — and runs the configured build and test commands on both under a time limit,
+with lifecycle scripts off by default (`FLAMA_ALLOWED_INSTALL_SCRIPTS` names
+the packages that may run them). A failure only on the PR side is re-run once: a
+repeat failure is `breaking`, a pass on the re-run is `inconclusive` (a flaky
+suite is not evidence in either direction). A failing base, missing tests or zero
+tests ran are `inconclusive`. The verdict is derived only from exit codes and the
+outcome files Flama writes itself — never from test output text — and child
+processes receive an allowlisted environment with no tokens or credentials
+(`FLAMA_BUILD_COMMAND`, `FLAMA_TEST_COMMAND` and
+`FLAMA_BUILD_TEST_TIMEOUT_MS` configure it).
+
+## Coverage
+
+This check answers whether the application's own tests actually ran
+the code the dependency change touched: it lists every function and top-level
+unit that changed between the two versions, keeps the ones in files the
+application can reach, and runs the tests on both versions in throwaway copies
+with V8 coverage recording on — child processes included. Each changed unit is
+reported as run or not run, with its file and line; a `tested` upgrade merges
+only when every changed, reachable unit ran, and anything else is a review.
+Removed code counts as uncovered unless the _base_ test run executed it, and
+coverage that cannot be mapped — bundled, minified or transpiled builds —
+counts as uncovered too, never as a guess. And running a line is not proof it
+is right: a unit that ran had its code executed, which says nothing about its
+behaviour. A line that executes with the wrong input, or with no assertion
+after it, counts as run.
+
+Two limits worth knowing before trusting a green coverage line:
+
+- A **top-level** change is answered at module granularity. V8 records a module's
+  top level as one range over the whole file and nothing finer, so "this top-level
+  statement ran" can only be said as "this file's top level ran": the file loaded,
+  its top level executed. A function unit is answered exactly, at its own offsets.
+- The check needs both versions installed and tested, so it runs **two `npm ci`
+  installs per changed package** (the PR side, and the base side, which is what
+  shows whether removed code ever executed) plus two test runs. On a lockfile with
+  many changed packages that adds up quickly.
+
+If a package changed but none of its changed code is in a file the application
+can reach, the check answers `unknown`, not a pass: nothing was measured about the
+change. That does not hold back a `proven` upgrade, which claims exactly that.
+
+## Reachability
+
+This check looks for a proof that none of the changed code can run.
+It installs both sides in throwaway copies and follows every import from the
+application's entry points, by Node's resolution rules, through `node_modules`. It
+passes when both installs load the same files and each one is identical or differs
+only in comments and formatting. When the application can load changed code it
+answers `differs`, with the import path. When something cannot be followed it
+answers `unknown` and names the line: a computed `require`, `eval`, a child process,
+a native addon, a changed package with an install script or one that looks up its
+own directory at runtime. Real applications often contain one of these.
+
+## Build output
+
+This check looks for the other proof: that what you deploy is
+identical. It builds the base twice, to know the build reproduces itself, then the
+pull request, all at the same path, and compares every output file by hash. It also
+traces what the output still loads from `node_modules`, because an identical
+`require("express")` says nothing about express. The proof holds for the platform
+and Node version in the report. An application with no build step passes with
+nothing to compare, and reachability decides alone.
+
+### Telling both proofs about your application
+
+Reachability and build output read `.flama.json` at the base ref:
+
+```json
+{
+  "entryPoints": ["src/server.ts", "src/worker.ts"],
+  "deployedOutput": ["dist"]
+}
+```
+
+`entryPoints` must be **complete**: code started from a file it leaves out is never
+looked at. Without it the check uses `main`, `bin` and `start` scripts of the form
+`node file.js`, and answers `unknown` for any other `start` script.
+`deployedOutput` must name **everything** that is deployed, and is never guessed.
+
+`differs` (`≠` in the report) is not a failure. It means the upgrade changes what
+the application runs, as most useful upgrades do, so the tests have to decide.
+
+These two add up to five `npm ci` installs and three builds per changed package.
+
+## Pull-request contents
+
+This check decides whether the pull request itself is
+something a bot may merge. It reads the merge policy from `.flama.json` at
+the **base ref** — the policy a pull request edits is not the policy that judges
+it, and a policy Flama cannot read is an error, not a default — and then looks
+at what the pull request carries: only `package.json`, `package-lock.json` and
+`.snyk` are mergeable; in `package.json` only dependency versions and
+`overrides` may move; and a `.snyk` that gains an `ignore` rule, or one that
+contradicts itself, is a review. `reportOnly: true` in that policy is a launch
+mode: the run reports what it would have decided and never says `merge`, so a
+human merges.

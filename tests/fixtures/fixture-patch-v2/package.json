@@ -1,0 +1,8 @@
+{
+  "name": "fixture-patch",
+  "version": "2.0.1",
+  "description": "Candidate side of the patch-version fixture pair (type-only corrections, must stay safe)",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "license": "MIT"
+}

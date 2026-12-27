@@ -1,0 +1,7 @@
+{
+  "name": "strip-ansi",
+  "version": "7.1.0",
+  "type": "module",
+  "exports": "./index.js",
+  "files": ["index.js", "index.d.ts"]
+}

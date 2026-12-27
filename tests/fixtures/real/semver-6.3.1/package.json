@@ -1,0 +1,7 @@
+{
+  "name": "semver",
+  "version": "6.3.1",
+  "main": "./semver.js",
+  "browser": "./range.bnf",
+  "files": ["index.js", "range.js", "classes/", "functions/", "internal/"]
+}

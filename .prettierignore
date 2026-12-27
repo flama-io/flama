@@ -1,0 +1,10 @@
+dist/
+coverage/
+node_modules/
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+# Pinned byte for byte in tests/real/pins.json: reformatting them breaks the pins.
+tests/fixtures/real/
+.astro/
+.wrangler/
