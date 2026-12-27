@@ -21,18 +21,18 @@ fixtures before CI does.
 
 ## Layout
 
-| Path                       | What it is                                                                                                           |
-| -------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `cases.json`               | The table: one row per upgrade, with the version pair, the expected verdict, the source and the reproduction.        |
-| `cases.ts`                 | The same table as typed data, and the validator that refuses a row whose exit code contradicts its verdict.          |
-| `apps/<id>/`               | One small sample app per case: a `package.json` pinned at the installed version and a few lines of code that use it. |
-| `../fixtures/real/<name>/` | The package itself, at each version of the pair, served by the loopback registry.                                    |
-| `pins.json`                | The content digest of every fixture the table names.                                                                 |
-| `pins.test.ts`             | The pins, and Prettier's exclusion of the fixtures, checked by the fast suite as well as this one.                   |
-| `harness.ts`               | Builds the repository, publishes the fixtures, runs `flama check --base HEAD`.                                       |
-| `merge-gate.ts`            | The CI rule: a known-bad upgrade that comes back `merge` is a violation.                                             |
-| `ci-wiring.test.ts`        | Reads `ci.yml` and the two Vitest configs, so the suite cannot stop being run by anything.                           |
-| `regression.test.ts`       | The suite.                                                                                                           |
+| Path                       | What it is                                                                                                                 |
+| -------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `cases.json`               | The table: one row per upgrade, with the version pair, the expected verdict, the source and the reproduction.              |
+| `cases.ts`                 | The same table as typed data, and the validator that refuses a row whose exit code contradicts its verdict.                |
+| `apps/<id>/`               | One small sample app per case: a few lines of code that use the package. Its `package.json` is written when the case runs. |
+| `../fixtures/real/<name>/` | The package itself, at each version of the pair, served by the loopback registry.                                          |
+| `pins.json`                | The content digest of every fixture the table names.                                                                       |
+| `pins.test.ts`             | The pins, and Prettier's exclusion of the fixtures, checked by the fast suite as well as this one.                         |
+| `harness.ts`               | Builds the repository, publishes the fixtures, runs `flama check --base HEAD`.                                             |
+| `merge-gate.ts`            | The CI rule: a known-bad upgrade that comes back `merge` is a violation.                                                   |
+| `ci-wiring.test.ts`        | Reads `ci.yml` and the two Vitest configs, so the suite cannot stop being run by anything.                                 |
+| `regression.test.ts`       | The suite.                                                                                                                 |
 
 ## What a case does
 
@@ -101,7 +101,7 @@ lockfile carries the hash of the bytes the registry actually serves.
 1. Add a fixture directory per version under `tests/fixtures/real/`, trimmed to what the case needs but
    mirroring the published `package.json` (`main`, `type`, `exports`, `engines`) — the module form is
    what most of these cases turn on.
-2. Add `apps/<id>/` with a `package.json` depending on the installed version and a few lines of code
+2. Add `apps/<id>/app.js` with a few lines of code
    that use the package.
 3. Add a row to `cases.json`: the version pair, `knownBad`, the expected verdict and exit code, and the
    source and reproduction that justify it. A row whose exit code contradicts its verdict is rejected

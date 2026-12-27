@@ -158,13 +158,16 @@ export async function runCase(options: RunOptions): Promise<CaseRun> {
   cpSync(join(APPS_ROOT, testCase.id), dir, { recursive: true });
 
   const appManifestPath = join(dir, "package.json");
-  const appManifest = JSON.parse(readFileSync(appManifestPath, "utf8")) as Record<string, unknown>;
-  const dependencies = appManifest["dependencies"] as Record<string, string>;
-  if (dependencies[testCase.packageName] !== testCase.fromVersion) {
-    throw new Error(
-      `sample app ${testCase.id} does not depend on ${testCase.packageName}@${testCase.fromVersion}`,
-    );
-  }
+  // Written here rather than committed: a manifest pinning old versions on
+  // purpose reads as a vulnerable project to every scanner that sees the repo.
+  const appManifest: Record<string, unknown> = {
+    name: `sample-${testCase.id}`,
+    version: "1.0.0",
+    private: true,
+    main: "app.js",
+    dependencies: { [testCase.packageName]: testCase.fromVersion },
+  };
+  writeFileSync(appManifestPath, `${JSON.stringify(appManifest, null, 2)}\n`);
 
   const baseIntegrity = await integrityFor(registry, testCase.packageName, testCase.fromVersion);
   const headIntegrity = await integrityFor(registry, testCase.packageName, testCase.toVersion);
