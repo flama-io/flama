@@ -333,6 +333,31 @@ describe("hostile archives", () => {
     );
     expect(leakedTempDirs()).toEqual([]);
   });
+
+  it("refuses a hard link entry, so nothing is written through it", async () => {
+    const { registry, options } = await setUp();
+    await registry.addVersion("left-pad", {
+      version: "1.3.0",
+      files: filesFor("1.3.0"),
+      servedBytes: await makeTarballFromEntries([
+        { path: "package/package.json", type: "File", contents: "{}" },
+        { path: "package/twin", type: "File", contents: "innocent" },
+        {
+          path: "package/escape",
+          type: "Link",
+          linkpath: "../../../../outside-hardlink-target",
+        },
+      ]),
+    });
+
+    await expect(fetchPackageTarball("left-pad", "1.3.0", options())).rejects.toBeInstanceOf(
+      UnsafeTarballError,
+    );
+    // The whole archive is refused before anything is written, so neither the
+    // archive's own files nor anything through the link exists afterwards.
+    expect(existsSync(join(tmpdir(), "..", "..", "outside-hardlink-target"))).toBe(false);
+    expect(leakedTempDirs()).toEqual([]);
+  });
 });
 
 describe("registries that are not public", () => {

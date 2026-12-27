@@ -75,12 +75,14 @@ rule the code does not enforce. Do not rely on the second kind.
   schema-version column to detect an old-format cache, and the cache is not authenticated ([Trust assumptions](#trust-assumptions) item
   6), so a cache that an attacker can write is only shape-checked, not provenance-checked.)_
 - **No unsafe writes.** The cache lives in one directory the user controls, created with owner-only
-  permissions, and extraction is contained to a per-run directory. _(Not implemented yet.)_ Today
-  the tool writes only inside its cache directory and per-run temp directories, but it does **not**
-  set owner-only permissions and it adds **no tarball-entry containment check of its own**: entry
-  paths are handled entirely by the `tar` package, and no test in this repo asserts that a malicious
-  entry (absolute path, `..` segment, symlink) cannot escape the extraction directory. Treat that
-  guarantee as unverified until such a test exists.
+  permissions, and extraction is contained to a per-run directory. _(Partly implemented.)_ Before
+  Flama writes anything from an archive, it reads every entry (`assertTarballEntriesAreSafe` in
+  `src/core/tarball-extract.ts`). It refuses the whole archive if an entry has an absolute path or a
+  `..` segment, or is anything but a regular file or a directory, so links are never followed. The
+  check that needed the archive then answers `unknown` and names the entry. The tests are under
+  `hostile archives` in `src/core/resolver-registry.test.ts`. The extraction directory is temporary
+  and removed afterwards. **Not implemented yet:** the cache directory does not get owner-only
+  permissions.
 - **Fail closed.** Any error — unparseable source, network failure, unknown version, corrupt cache —
   exits `2` with "unknown", never `0` with "safe". `0` means _verified safe_, not _we gave up_.
   _(Implemented: `main()` in `src/cli.ts` maps any uncaught error to `2`, every resolver failure
