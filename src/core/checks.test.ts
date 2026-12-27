@@ -371,15 +371,15 @@ describe("the API surface check", () => {
     expect(api?.evidence).toContain("(trim), but none that the project uses");
   });
 
-  it("reports unknown for a removed dependency", async () => {
+  it("has no API to compare for a dependency that came or went", async () => {
     const results = await runChecks(
       contextFor({ kind: "removed", fromVersion: "1.0.0", toVersion: undefined }),
       {},
     );
     const api = results.find((result) => result.check === "api-surface");
 
-    expect(api?.status).toBe("unknown");
-    expect(api?.evidence).toContain("was removed");
+    expect(api?.status).toBe("pass");
+    expect(api?.evidence).toContain("app-usage says whether the project still needs it");
   });
 
   it("reports unknown for a workspace package", async () => {

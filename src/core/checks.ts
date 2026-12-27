@@ -282,6 +282,17 @@ async function withTimeout(
 async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
   const { change, cwd, verbose, registryUrl, cacheDir } = context;
 
+  if (isPresenceChange(change)) {
+    return {
+      check: "api-surface",
+      category: "compatibility",
+      status: "pass",
+      evidence:
+        change.kind === "added"
+          ? `${change.name} is new here, so nothing relied on an earlier version of it`
+          : `${change.name} was removed, so there is no new API; app-usage says whether the project still needs it`,
+    };
+  }
   const guard = unversionedChange("api-surface", change);
   if (guard !== undefined) {
     return guard;
@@ -453,6 +464,14 @@ async function typeOnlySurfaceWithoutNewError(
   }
   const comparison = await typeCompileComparison(context);
   return comparison.status === "compared" && (comparison.diff?.newErrors ?? []).length === 0;
+}
+
+/** Whether a dependency came or went, so that it has one version and not two. */
+export function isPresenceChange(change: PackageChange): boolean {
+  if (change.workspace) return false;
+  return change.kind === "added"
+    ? change.toVersion !== undefined
+    : change.kind === "removed" && change.fromVersion !== undefined;
 }
 
 /**

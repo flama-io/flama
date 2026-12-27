@@ -367,7 +367,9 @@ const READABLE =
 const IGNORED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/;
 
 /** Why something other than an import may use the package, or `undefined`. */
-function mentionOutsideImports(question: ApiUseQuestion): string | undefined {
+export function mentionOutsideImports(
+  question: Pick<ApiUseQuestion, "cwd" | "packageName" | "names" | "files" | "scan">,
+): string | undefined {
   const { cwd, packageName, names, files, scan } = question;
   if (LOADED_BY_CONVENTION.test(packageName)) {
     return `${packageName} looks like a plugin or shared config, which other tools load by name`;

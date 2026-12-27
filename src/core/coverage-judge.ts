@@ -91,8 +91,8 @@ function findFile(scanned: ScannedPackage | undefined, file: string) {
  */
 export function judgeCoverageResult(input: {
   readonly name: string;
-  readonly fromVersion: string;
-  readonly toVersion: string;
+  /** `1.0.0 -> 1.1.0`, with `absent` for a side without the package. */
+  readonly versions: string;
   readonly inScope: readonly ChangedUnit[];
   readonly outOfScope: number;
   /** Changed files the scanner could not parse: nothing inside them is measured. */
@@ -206,7 +206,7 @@ export function judgeCoverageResult(input: {
         ? entry.file
         : `${entry.file}:${String(entry.line)}${entry.name === undefined ? "" : ` ${entry.name}`}`,
     );
-  const versions = `${input.fromVersion} -> ${input.toVersion}`;
+  const { versions } = input;
 
   if (uncovered.length === 0) {
     return {

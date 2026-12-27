@@ -54,7 +54,7 @@
 
 import { existsSync } from "node:fs";
 
-import { unknown, unversionedChange, type CheckContext } from "./checks.js";
+import { isPresenceChange, unknown, unversionedChange, type CheckContext } from "./checks.js";
 import { changedUnparsedFiles, changedUnits } from "./coverage-diff.js";
 import { emptyReport, inReach, judgeCoverageResult, reachabilityOf } from "./coverage-judge.js";
 import { scanPackage, type ScannedPackage } from "./coverage-source.js";
@@ -100,6 +100,9 @@ export interface CoverageOptions extends CoverageRunOptions {
   readonly readBaseFile?: (path: string, ref: string, cwd: string) => Promise<GitFile>;
 }
 
+/** The side a package is not installed on. */
+const NO_CODE: ScannedPackage = { root: "", files: [] };
+
 /** The outcome of reading one file out of a git ref. */
 export interface GitFile {
   readonly ok: boolean;
@@ -130,17 +133,18 @@ export async function runCoverageCheck(
   options: CoverageOptions = {},
 ): Promise<CheckResult> {
   const { change, cwd, baseRef, log } = context;
-  const guard = unversionedChange("coverage", change);
+  const guard = isPresenceChange(change) ? undefined : unversionedChange("coverage", change);
   if (guard !== undefined) return guard;
 
   const fromVersion = change.fromVersion;
   const toVersion = change.toVersion;
-  if (fromVersion === undefined || toVersion === undefined) {
+  if (fromVersion === undefined && toVersion === undefined) {
     return unknown("coverage", `${change.name} has no version pair to compare`, [
       "the lockfile diff did not yield both versions",
     ]);
   }
 
+  const versions = `${fromVersion ?? "absent"} -> ${toVersion ?? "absent"}`;
   const env = options.env ?? process.env;
   const readBaseFile = options.readBaseFile ?? gitShowFile;
   const offline = env["FLAMA_OFFLINE"] !== undefined;
@@ -193,14 +197,18 @@ export async function runCoverageCheck(
   let base;
   let current;
   try {
-    base = await resolvePackage(change.name, fromVersion, "target", sourceOptions);
-    current = await resolvePackage(change.name, toVersion, "current", sourceOptions);
+    if (fromVersion !== undefined) {
+      base = await resolvePackage(change.name, fromVersion, "target", sourceOptions);
+    }
+    if (toVersion !== undefined) {
+      current = await resolvePackage(change.name, toVersion, "current", sourceOptions);
+    }
   } catch (error) {
     releasePackage(base);
     releasePackage(current);
     return unknown(
       "coverage",
-      `the code of ${change.name} at ${fromVersion} and ${toVersion} could not be read: ${describe(error)}`,
+      `the code of ${change.name} (${versions}) could not be read: ${describe(error)}`,
       [describe(error)],
     );
   }
@@ -208,8 +216,10 @@ export async function runCoverageCheck(
   let scannedCurrent: ScannedPackage;
   let scannedBase: ScannedPackage;
   try {
-    scannedCurrent = scanPackage(current.packageDir);
-    scannedBase = scanPackage(base.packageDir);
+    // A package that came or went has no code on the other side, so all of it counts
+    // as changed.
+    scannedCurrent = current === undefined ? NO_CODE : scanPackage(current.packageDir);
+    scannedBase = base === undefined ? NO_CODE : scanPackage(base.packageDir);
   } finally {
     // Both scans read eagerly, so the directories they came from can go now.
     releasePackage(current);
@@ -227,7 +237,7 @@ export async function runCoverageCheck(
       check: "coverage",
       category: "coverage",
       status: "pass",
-      evidence: `${change.name} ${fromVersion} -> ${toVersion} changed no code at all`,
+      evidence: `${change.name} ${versions} changed no code at all`,
       coverage: emptyReport(),
     };
   }
@@ -243,7 +253,7 @@ export async function runCoverageCheck(
     // behind it.
     return unknown(
       "coverage",
-      `${change.name} ${fromVersion} -> ${toVersion} changed ${String(changes.length)} unit(s), ` +
+      `${change.name} ${versions} changed ${String(changes.length)} unit(s), ` +
         "none of them in a file the application can reach, so nothing about the change was measured",
       [
         "the changed code is in files the entry-point walk placed outside the application's reach",
@@ -291,8 +301,7 @@ export async function runCoverageCheck(
     }
     return judgeCoverageResult({
       name: change.name,
-      fromVersion,
-      toVersion,
+      versions,
       inScope,
       outOfScope,
       unparsed,

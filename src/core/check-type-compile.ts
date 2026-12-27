@@ -22,7 +22,7 @@
 
 import type { TsCompileError } from "./ts-compile.js";
 import type { ChangedSymbolType, NewCompileError, TsCompileDiff } from "./ts-compile-diff.js";
-import { unknown, unversionedChange } from "./checks.js";
+import { isPresenceChange, unknown, unversionedChange } from "./checks.js";
 import type { CheckFinding, CheckResult } from "../types.js";
 import type { CheckContext } from "./checks.js";
 import type { TypeCompileComparison, TypeCompileOptions } from "./type-compile-compare.js";
@@ -192,10 +192,11 @@ export async function runTypeCompileCheck(
   context: CheckContext,
   options: TypeCompileOptions = {},
 ): Promise<CheckResult> {
-  // A change with no version pair — a removed dependency, an integrity-only bump,
-  // the workspace package itself — has nothing to install for, and two installs of
-  // the whole tree to answer it.
-  const guard = unversionedChange("type-compile", context.change);
+  // An integrity-only bump and the workspace package itself have nothing to
+  // compare. A package that came or went does: the project with and without it.
+  const guard = isPresenceChange(context.change)
+    ? undefined
+    : unversionedChange("type-compile", context.change);
   if (guard !== undefined) {
     return guard;
   }

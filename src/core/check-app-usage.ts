@@ -3,7 +3,9 @@ import { join } from "node:path";
 
 import { scanAppUsage, type UsageScan } from "./app-usage.js";
 import type { CheckContext } from "./checks.js";
-import { unversionedChange, unknown } from "./checks.js";
+import { isPresenceChange, unversionedChange, unknown } from "./checks.js";
+import { gitWorkingFiles } from "./git.js";
+import { assessRemoval } from "./presence.js";
 import { assessCompatibility, type AppContext, type CompatFinding } from "./compat-assessment.js";
 import {
   comparePackageFacts,
@@ -177,6 +179,30 @@ export async function scanAppUsageForApp(
   return project.isTypeScript ? scanTsAppUsage({ ...options, project }) : scanAppUsage(options);
 }
 
+/** The answer for a package that was added or removed. */
+async function presenceResult({ change, cwd }: CheckContext): Promise<CheckResult> {
+  const answer = (status: "pass" | "fail", evidence: string): CheckResult => ({
+    check: "app-usage",
+    category: "compatibility",
+    status,
+    evidence,
+    findings: [],
+  });
+  if (change.kind === "added") {
+    return answer("pass", `${change.name} is new here, so no use of it can have broken`);
+  }
+  const files = await gitWorkingFiles(cwd);
+  const { status, detail } = assessRemoval({
+    cwd,
+    packageName: change.name,
+    names: namesToScan(change.name, change.alias),
+    lockfilePath: change.lockfilePath,
+    scan: await scanAppUsageForApp(cwd, change.name, change.alias),
+    files: files.ok ? files.value : undefined,
+  });
+  return status === "unknown" ? unknown("app-usage", detail, [detail]) : answer(status, detail);
+}
+
 /**
  * Compares what a package change does to the *application*, not to its exports.
  *
@@ -194,6 +220,9 @@ export async function scanAppUsageForApp(
 export async function runAppUsageCheck(context: CheckContext): Promise<CheckResult> {
   const { change, cwd, log, registryUrl, cacheDir } = context;
 
+  if (isPresenceChange(change)) {
+    return presenceResult(context);
+  }
   const guard = unversionedChange("app-usage", change);
   if (guard !== undefined) {
     return guard;

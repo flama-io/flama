@@ -16,6 +16,17 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 | `trust`        | Are the release's scripts, provenance, signatures, dependencies and age as expected? |
 | `pr-contents`  | Does the pull request change only what a dependency update may change?               |
 
+## Packages that came or went
+
+An upgrade often adds or removes packages that your dependencies need. These have no two versions to
+compare, so the checks ask something else:
+
+- **added:** nothing relied on an earlier version, so `api-surface` and `app-usage` pass;
+- **removed:** `breaking` if your code still imports it, with the file and line.
+
+`type-compile` compiles your project with and without the package, and `coverage` counts all of its
+code as changed. `trust` asks for a review of every new package.
+
 ## Packages for other machines
 
 Tools with native parts publish one package per operating system and processor, and npm installs only
