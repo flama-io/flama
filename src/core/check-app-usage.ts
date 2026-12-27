@@ -141,7 +141,7 @@ function toCheckFindings(findings: readonly CompatFinding[]): CheckFinding[] {
  * declares `express`, and a scan that only knew the lockfile alias would report
  * "the app does not use this package" for a real import.
  */
-function namesToScan(name: string, alias: string | undefined): string[] {
+export function namesToScan(name: string, alias: string | undefined): string[] {
   const names = new Set<string>();
   if (alias !== undefined) {
     names.add(alias);
@@ -162,7 +162,7 @@ function namesToScan(name: string, alias: string | undefined): string[] {
  * package). A JavaScript app has neither, and the general scan is the honest
  * answer there.
  */
-async function scanAppUsageForApp(
+export async function scanAppUsageForApp(
   cwd: string,
   name: string,
   alias: string | undefined,

@@ -1,11 +1,13 @@
 import { verifyUpgrade } from "./analyzer.js";
 import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
-import { runAppUsageCheck } from "./check-app-usage.js";
+import { assessApiUse, type ApiUse } from "./api-usage.js";
+import { namesToScan, runAppUsageCheck, scanAppUsageForApp } from "./check-app-usage.js";
 import { runBuildOutputCheck, BUILD_OUTPUT_TIMEOUT_MS } from "./check-build-output.js";
 import { runReachabilityCheck, REACHABILITY_TIMEOUT_MS } from "./check-reachability.js";
 import { runTypeCompileCheck } from "./check-type-compile.js";
 import { TYPE_COMPILE_TIMEOUT_MS } from "./type-compile-compare.js";
 import { runCoverageCheck, COVERAGE_TIMEOUT_MS } from "./check-coverage.js";
+import { gitWorkingFiles } from "./git.js";
 import { runTrustCheck } from "./check-trust.js";
 import { runPrContentsCheck } from "./check-pr-contents.js";
 import { resolvePackage } from "./package-source.js";
@@ -333,15 +335,34 @@ async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
           `information, not a break`,
       };
     }
-    return {
-      check: "api-surface",
-      category: "compatibility",
-      status: "fail",
-      evidence:
-        `${change.name} ${change.toVersion} breaks ${String(count)} ` +
-        `${count === 1 ? "export" : "exports"} the project may use` +
-        (symbols.length > 0 ? ` (${symbols})` : ""),
-    };
+    const what =
+      `${change.name} ${change.toVersion} breaks ${String(count)} ` +
+      `${count === 1 ? "export" : "exports"}` +
+      (symbols.length > 0 ? ` (${symbols})` : "");
+    const use = await apiUse(context, verification);
+    if (use.status === "used") {
+      return {
+        check: "api-surface",
+        category: "compatibility",
+        status: "fail",
+        evidence:
+          `${what}, and the project uses ${use.symbols.join(", ")} ` +
+          `at ${use.locations.join(", ")}`,
+      };
+    }
+    if (use.status === "unused") {
+      return {
+        check: "api-surface",
+        category: "compatibility",
+        status: "pass",
+        evidence: `${what}, but none that the project uses: ${use.detail}`,
+      };
+    }
+    return unknown(
+      "api-surface",
+      `${what}, and whether that affects the project could not be decided: ${use.detail}`,
+      [use.detail],
+    );
   }
   if (verification.verdict.outcome === "error") {
     return unknown(
@@ -358,6 +379,31 @@ async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
     evidence: `the API of ${change.name} could not be compared: ${verification.verdict.message}`,
     reasons: verification.verdict.reasons.map((reason) => describeInconclusiveReason(reason)),
   };
+}
+
+/** Whether this project uses any of the exports that broke. */
+async function apiUse(context: CheckContext, verification: VerificationResult): Promise<ApiUse> {
+  const { change, cwd } = context;
+  try {
+    const files = await gitWorkingFiles(cwd);
+    return await assessApiUse({
+      cwd,
+      packageName: change.name,
+      names: namesToScan(change.name, change.alias),
+      lockfilePath: change.lockfilePath,
+      changes: verification.breakingChanges,
+      scan: await scanAppUsageForApp(cwd, change.name, change.alias),
+      files: files.ok ? files.value : undefined,
+      compilesClean: async () => {
+        // Without declarations the compiler has nothing to object to.
+        if (verification.basis === "javascript") return false;
+        const comparison = await typeCompileComparison(context);
+        return comparison.status === "compared" && comparison.diff?.newErrors.length === 0;
+      },
+    });
+  } catch (error) {
+    return { status: "unknown", detail: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /**

@@ -324,9 +324,11 @@ export async function typecheckApp(options: UsageTypecheckOptions): Promise<Usag
       `${base.name} is not installed in the app's node_modules, so the old version could not be typechecked against the app`,
     );
   }
-  if (installed !== base.version) {
+  // Both runs put their own copy in place, so either side of the upgrade may be
+  // installed: a pull request's own install holds the new version.
+  if (installed !== base.version && installed !== target.version) {
     return inconclusive(
-      `node_modules holds ${base.name} ${installed}, not the ${base.version} the lockfile records as current; the old-version run would not have typechecked the app against it`,
+      `node_modules holds ${base.name} ${installed}, which is neither ${base.version} nor ${target.version}, so the app's other dependencies are not the ones this upgrade was resolved with`,
     );
   }
 

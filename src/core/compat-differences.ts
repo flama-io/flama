@@ -75,14 +75,24 @@ function moduleFormFindings(
   scan: UsageScan,
   determined: boolean,
 ): readonly CompatFinding[] {
+  if (difference.change === "added") {
+    return [
+      {
+        status: "information",
+        kind: "module-form",
+        message: `${packageName} gained ${difference.form.toUpperCase()} support`,
+        locations: [],
+        reasons: [],
+      },
+    ];
+  }
   const importers = scan.imports.filter((usage) => usage.importerForm === difference.form);
-  const gainedOrDropped = difference.change === "removed" ? "dropped" : "gained";
   if (importers.length > 0) {
     return [
       {
         status: "breaking",
         kind: "module-form",
-        message: `${packageName} ${gainedOrDropped} ${difference.form.toUpperCase()} support and the app loads it as ${difference.form.toUpperCase()} in ${String(importers.length)} place(s): ${locationList(importers)}`,
+        message: `${packageName} dropped ${difference.form.toUpperCase()} support and the app loads it as ${difference.form.toUpperCase()} in ${String(importers.length)} place(s): ${locationList(importers)}`,
         locations: importers,
         reasons: [],
       },
@@ -93,7 +103,7 @@ function moduleFormFindings(
       {
         status: "unknown",
         kind: "module-form",
-        message: `${packageName} ${gainedOrDropped} ${difference.form.toUpperCase()} support; the app's imports could not be read in full`,
+        message: `${packageName} dropped ${difference.form.toUpperCase()} support; the app's imports could not be read in full`,
         locations: [],
         reasons: scan.reasons,
       },
@@ -103,7 +113,7 @@ function moduleFormFindings(
     {
       status: "information",
       kind: "module-form",
-      message: `${packageName} ${gainedOrDropped} ${difference.form.toUpperCase()} support; the app does not load it as ${difference.form.toUpperCase()} anywhere`,
+      message: `${packageName} dropped ${difference.form.toUpperCase()} support; the app does not load it as ${difference.form.toUpperCase()} anywhere`,
       locations: [],
       reasons: [],
     },

@@ -3,7 +3,7 @@ import Base from "../layouts/Base.astro";
 import { REPOSITORY } from "../lib/docs";
 
 const report = `left-pad 1.0.0 -> 2.0.0 [node_modules/left-pad]
-  ✗ api-surface: left-pad 2.0.0 breaks 1 export the project may use (trim)
+  ✗ api-surface: left-pad 2.0.0 breaks 1 export (trim), and the project uses trim at src/app.ts:1
   ✗ type-compile: the upgrade introduced 1 new TypeScript error in this app
       ! Module '"left-pad"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15
   …

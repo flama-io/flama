@@ -106,6 +106,16 @@ describe("module form changes", () => {
     expect(form?.locations[0]).toMatchObject({ file: "src/load.cjs", line: 4 });
   });
 
+  it("does not call gaining CJS support a break", () => {
+    const assessment = assess({
+      from: factsOf(esmOnly),
+      to: factsOf(dual),
+      scan: scanOf([importAt({ form: "require", importerForm: "cjs" })]),
+    });
+
+    expect(assessment.findings.filter((finding) => finding.status === "breaking")).toEqual([]);
+  });
+
   it("shows losing CJS support as information when the app never loads it that way", () => {
     const assessment = assess({
       from: factsOf(dual),

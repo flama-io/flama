@@ -77,7 +77,33 @@ describe("moduleFormsOf", () => {
     const cjsDefault = moduleFormsOf(
       factsOf({ type: "commonjs", exports: { ".": { default: "./index.js" } } }),
     );
-    expect(cjsDefault).toMatchObject({ esm: false, cjs: true });
+    // `import` loads a CommonJS file too.
+    expect(cjsDefault).toMatchObject({ esm: true, cjs: true });
+  });
+
+  it.each([
+    ["a string", { type: "module", exports: "./index.js" }, { esm: true, cjs: false }],
+    ["a string to a CommonJS file", { exports: "./index.js" }, { esm: true, cjs: true }],
+    [
+      "conditions without a subpath",
+      { type: "module", exports: { types: "./index.d.ts", default: "./index.js" } },
+      { esm: true, cjs: false },
+    ],
+    [
+      "files nested under a condition",
+      {
+        type: "module",
+        exports: { ".": { import: { default: "./a.js" }, require: { default: "./a.cjs" } } },
+      },
+      { esm: true, cjs: true },
+    ],
+    ["no entry point, which means index.js", {}, { esm: true, cjs: true }],
+  ])("reads %s", (_what, manifest, forms) => {
+    const facts = factsOf(manifest);
+    expect(moduleFormsOf(facts)).toMatchObject(forms);
+    if ("exports" in manifest) {
+      expect(facts.exports.map((entry) => entry.subpath)).toEqual(["."]);
+    }
   });
 });
 

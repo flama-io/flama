@@ -267,9 +267,9 @@ export function openTsCompileProgram(request: TsCompileRequest): TsCompileProgra
  *
  * So the directory the sources sit in follows the directory being compiled:
  * the same relative directory inside it, or the app directory itself when the
- * config's `rootDir` sits outside the app. `undefined` when the config set no
- * `rootDir` — TypeScript works that one out from the files, which is the same
- * answer here as anywhere — and when the app is compiled where its config is.
+ * config's `rootDir` sits outside the app. A config with an `outDir` and no
+ * `rootDir` gets the app directory: TypeScript 6 stops with TS5011 there, about
+ * where output would go, which says nothing about whether the app type-checks.
  */
 function rootDirOverride(
   project: TsProject,
@@ -277,8 +277,13 @@ function rootDirOverride(
   appDir: string,
 ): { compilerOptions?: { rootDir: string } } {
   const rootDir = project.compilerOptions.rootDir;
-  if (rootDir === undefined) return {};
   const configDirectory = dirname(resolve(tsConfigPath));
+  if (rootDir === undefined) {
+    // Only a config that emits somewhere has to state it. Nothing is emitted here.
+    return project.compilerOptions.outDir === undefined
+      ? {}
+      : { compilerOptions: { rootDir: appDir } };
+  }
   if (appDir === configDirectory) return {};
   const inside = relative(configDirectory, rootDir);
   if (inside === "" || isAbsolute(inside) || inside.startsWith("..")) {

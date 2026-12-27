@@ -61,7 +61,16 @@ answer says `unknown` and gives the reason. It never counts as a pass.
    Type comparison is textual over rendered type signatures, with top-level union parsing. It is a
    heuristic, not a subtyping proof: anything it cannot _prove_ safe is reported as breaking.
 
-5. **Cache and report.** Results are cached in a local SQLite database keyed by
+5. **Ask whether your project uses what broke.** A broken export is only a break for a project that
+   takes it:
+   - your code uses it: `breaking`, with the file and line;
+   - nothing in your project can reach it: a note, not a break. That needs every import to be read,
+     no other installed package that depends on it, and no script or config file that names the
+     package. If your code imports other exports of the package, the project must also compile
+     against the new version;
+   - anything else: `inconclusive`, with the reason.
+
+6. **Cache and report.** Results are cached in a local SQLite database keyed by
    (installed version, candidate version), then printed as a terminal report or as JSON.
 
 Out of scope by design (see [docs/architecture.md](architecture.md)): semantic-version interpretation,

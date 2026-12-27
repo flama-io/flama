@@ -219,7 +219,7 @@ runtime and its declarations, and the app is type-checked against the upgrade:
 1 changed package since HEAD
 
 left-pad 1.0.0 -> 2.0.0 [node_modules/left-pad]
-  ✗ api-surface: left-pad 2.0.0 breaks 1 export the project may use (trim)
+  ✗ api-surface: left-pad 2.0.0 breaks 1 export (trim), and the project uses trim at src/app.ts:1
   ✗ type-compile: the upgrade introduced 1 new TypeScript error in this app
       ! type-compile: the upgrade introduced a new TypeScript error: Module '"left-pad"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15 (src/app.ts:1)
           - left-pad changed pad: (value: string, width: number) => string → (value: string, width: number) => string, declared in node_modules/left-pad/index.d.ts
@@ -251,7 +251,7 @@ is not "did the surface move" but "does the app still compile":
 1 changed package since HEAD
 
 orders-types 1.0.0 -> 2.0.0 [node_modules/orders-types]
-  ✗ api-surface: orders-types 2.0.0 breaks 2 exports the project may use (Order, OrderStatus)
+  ✗ api-surface: orders-types 2.0.0 breaks 2 exports (Order, OrderStatus), and the project uses OrderStatus at src/orders.ts:1
   ✗ type-compile: the upgrade introduced 1 new TypeScript error in this app
       ! type-compile: the upgrade introduced a new TypeScript error: Module '"orders-types"' has no exported member 'OrderStatus'. (TS2305) at src/orders.ts:1:15 (src/orders.ts:1)
           - nothing at src/orders.ts:1:15 resolved to a package — the symbol the error names does not exist any more — and the statement imports "orders-types", a module orders-types declares

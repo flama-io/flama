@@ -14,6 +14,7 @@
  * nothing here depends on the network.
  */
 
+import { execFileSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -317,11 +318,57 @@ describe("the API surface check", () => {
     await publish(registry, "2.0.0");
 
     const context = { ...contextFor({ toVersion: "2.0.0" }), registryUrl: registry.url };
+    writeFileSync(join(context.cwd, "app.js"), 'require("left-pad").trim(" a ");\n');
     const results = await runChecks(context, {});
     const api = results.find((result) => result.check === "api-surface");
 
     expect(api?.status).toBe("fail");
-    expect(api?.evidence).toContain("trim");
+    expect(api?.evidence).toContain("the project uses trim at app.js:1");
+  });
+
+  it("compares the old version when the new one is already installed", async () => {
+    const registry = await startFakeRegistry();
+    openRegistries.push(registry);
+    await publish(registry, "1.0.0");
+    await publish(registry, "2.0.0");
+
+    // What `npm ci` leaves on a pull request: the new version, not the old one.
+    const context = { ...contextFor({ toVersion: "2.0.0" }), registryUrl: registry.url };
+    const installed = join(context.cwd, "node_modules", "left-pad");
+    mkdirSync(installed, { recursive: true });
+    writeFileSync(
+      join(installed, "package.json"),
+      '{"name":"left-pad","version":"2.0.0","main":"index.js","types":"index.d.ts"}',
+    );
+    writeFileSync(join(installed, "index.js"), "");
+    writeFileSync(
+      join(installed, "index.d.ts"),
+      "export declare function pad(value: string): string;\n",
+    );
+    writeFileSync(join(context.cwd, "app.js"), 'require("left-pad").trim(" a ");\n');
+    const results = await runChecks(context, {});
+
+    expect(results.find((result) => result.check === "api-surface")?.status).toBe("fail");
+  });
+
+  it("does not fail for a broken export nothing here uses", async () => {
+    const registry = await startFakeRegistry();
+    openRegistries.push(registry);
+    await publish(registry, "1.0.0");
+    await publish(registry, "2.0.0");
+
+    const change = { toVersion: "2.0.0", lockfilePath: "node_modules/left-pad" };
+    const context = { ...contextFor(change), registryUrl: registry.url };
+    execFileSync("git", ["init", "-q"], { cwd: context.cwd });
+    writeFileSync(
+      join(context.cwd, "package-lock.json"),
+      JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/left-pad": {} } }),
+    );
+    const results = await runChecks(context, {});
+    const api = results.find((result) => result.check === "api-surface");
+
+    expect(api?.status).toBe("pass");
+    expect(api?.evidence).toContain("(trim), but none that the project uses");
   });
 
   it("reports unknown for a removed dependency", async () => {

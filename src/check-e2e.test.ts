@@ -12,6 +12,9 @@
  * command run — lives in `check-e2e-harness.ts`, shared with the suite that
  * runs the same command over a JavaScript and a TypeScript app.
  */
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { main } from "./cli.js";
@@ -98,6 +101,7 @@ describe("flama check in a real repository", () => {
 
   it("exits 1 when the API check proves the change breaking", async () => {
     const { dir, registryUrl } = await publishedRepository("2.0.0");
+    writeFileSync(join(dir, "app.js"), 'require("left-pad").trim(" a ");\n');
 
     const run = await runCheck(dir, ["--registry", registryUrl]);
 
@@ -109,6 +113,7 @@ describe("flama check in a real repository", () => {
 
   it("reports per package and keeps stdout machine-readable with --json", async () => {
     const { dir, registryUrl } = await publishedRepository("2.0.0");
+    writeFileSync(join(dir, "app.js"), 'require("left-pad").trim(" a ");\n');
 
     const run = await runCheck(dir, ["--json", "--registry", registryUrl]);
 

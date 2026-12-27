@@ -16,7 +16,7 @@ something could not be checked it says so. It never counts that as a pass.
 
 ```text
 left-pad 1.0.0 -> 2.0.0 [node_modules/left-pad]
-  ✗ api-surface: left-pad 2.0.0 breaks 1 export the project may use (trim)
+  ✗ api-surface: left-pad 2.0.0 breaks 1 export (trim), and the project uses trim at src/app.ts:1
   ✗ type-compile: the upgrade introduced 1 new TypeScript error in this app
       ! type-compile: the upgrade introduced a new TypeScript error: Module '"left-pad"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15 (src/app.ts:1)
   …

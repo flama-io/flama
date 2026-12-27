@@ -176,11 +176,10 @@ function readLockfileIntegrity(
  * Resolves `name@version` to a directory, downloading it when it is not
  * installed.
  *
- * The `target` phase is strict: a local copy of a *different* version is not
- * the requested package, so it is replaced by a download. The `current` phase
- * accepts what is installed and lets the comparison report a version mismatch
- * — that is how "your lockfile says 4.1.0 but 4.2.0 is on disk" becomes a
- * visible, non-passing verdict instead of a silent substitution.
+ * A local copy of a *different* version is not the requested package, so it is
+ * replaced by a download. That is the normal case on a pull request: once its
+ * dependencies are installed, `node_modules` holds the new version, and the old
+ * one has to come from the registry.
  *
  * @throws ResolverError when the package cannot be obtained at all.
  */
@@ -193,7 +192,10 @@ export async function resolvePackage(
   const cwd = resolve(options.cwd ?? process.cwd());
   const localDir = findInstalledVersion(name, cwd);
 
-  if (localDir !== undefined && (phase === "current" || isSameVersion(localDir, version))) {
+  // A corrupt manifest is handed over as it is, so the comparison reports it.
+  const corrupt =
+    phase === "current" && localDir !== undefined && readDeclaredVersion(localDir) === undefined;
+  if (localDir !== undefined && (corrupt || isSameVersion(localDir, version))) {
     return { packageDir: localDir, origin: "node_modules" };
   }
 

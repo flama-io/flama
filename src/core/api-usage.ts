@@ -1,0 +1,389 @@
+/**
+ * Whether the project uses the part of a package's API that broke.
+ *
+ * A removed export is a fact about the package. It is only a break when this
+ * project uses it, so this module sorts every incompatible change into:
+ *
+ * - `used`: the project's own source takes a name that broke;
+ * - `unused`: nothing here can reach what broke, and everything that could
+ *   say otherwise was read;
+ * - `unknown`: anything else, with the reason.
+ *
+ * `unused` is the dangerous answer, because a wrong one hides a real break. It
+ * therefore needs every other way of reaching the package ruled out: another
+ * installed package that depends on it, a tool or config file that names it as
+ * a string, and types that flow through an export the project does use.
+ */
+
+import { existsSync, readFileSync } from "node:fs";
+import { join, posix } from "node:path";
+
+import { Node, Project, SyntaxKind, type SourceFile } from "ts-morph";
+
+import type { UsageImport, UsageScan } from "./app-usage.js";
+import type { BreakingChange } from "../types.js";
+
+/** The answer for one package's incompatible changes. */
+export type ApiUse =
+  | {
+      readonly status: "used";
+      readonly symbols: readonly string[];
+      readonly locations: readonly string[];
+    }
+  | { readonly status: "unused"; readonly detail: string }
+  | { readonly status: "unknown"; readonly detail: string };
+
+/** What {@link assessApiUse} needs to know. */
+export interface ApiUseQuestion {
+  readonly cwd: string;
+  readonly packageName: string;
+  /** Every name the project may import the package under. */
+  readonly names: readonly string[];
+  /** Where the lockfile installs it, e.g. `node_modules/js-yaml`. */
+  readonly lockfilePath: string;
+  readonly changes: readonly BreakingChange[];
+  readonly scan: UsageScan;
+  /** The project's tracked files, relative to `cwd`; `undefined` when unknown. */
+  readonly files: readonly string[] | undefined;
+  /**
+   * Whether the project's own program compiles against the new version with no
+   * new error, judged on type declarations. Asked only when it can matter.
+   */
+  readonly compilesClean: () => Promise<boolean>;
+}
+
+/** Decides whether the project uses what broke. */
+export async function assessApiUse(question: ApiUseQuestion): Promise<ApiUse> {
+  const { cwd, packageName, changes, scan } = question;
+  const roots = new Set(changes.map(rootNameOf));
+
+  const symbols = new Set<string>();
+  const locations = new Set<string>();
+  let unclear: string | undefined;
+  const files = new Map<string, SourceFile | undefined>();
+  for (const found of scan.imports) {
+    const place = `${found.file}:${String(found.line)}`;
+    const taken = namesTaken(cwd, found, files);
+    const hits = [...roots].filter((root) => taken.names.has(root));
+    for (const hit of hits) {
+      symbols.add(hit);
+      locations.add(place);
+    }
+    if (!taken.complete) {
+      unclear ??= `${place} takes the whole module, so which exports it uses could not be listed`;
+    }
+  }
+  // A use that was seen counts, whatever else could not be read.
+  if (symbols.size > 0) {
+    return { status: "used", symbols: [...symbols].sort(), locations: [...locations] };
+  }
+  if (scan.status !== "determined") {
+    return unknown(`the project's imports could not be read in full: ${scan.reasons[0] ?? ""}`);
+  }
+  if (unclear !== undefined) {
+    return unknown(unclear);
+  }
+
+  const dependents = dependentsOf(cwd, question.lockfilePath);
+  if (dependents === undefined) {
+    return unknown("package-lock.json could not be read, so other packages may use it");
+  }
+  if (dependents.length > 0) {
+    const shown = dependents.slice(0, 3).join(", ");
+    const more = dependents.length > 3 ? ` and ${String(dependents.length - 3)} more` : "";
+    return unknown(`the project does not use what changed, but ${shown}${more} may`);
+  }
+
+  const mention = mentionOutsideImports(question);
+  if (mention !== undefined) {
+    return unknown(mention);
+  }
+
+  if (scan.imports.length === 0) {
+    return { status: "unused", detail: `the project does not import ${packageName}` };
+  }
+  // An export the project does take can still return a type that changed.
+  if (scan.imports.every(isTypedImport) && (await question.compilesClean())) {
+    return {
+      status: "unused",
+      detail: "the project imports other exports and compiles against the new version",
+    };
+  }
+  return unknown(
+    "the project does not name what changed, but an export it does use may depend on it",
+  );
+}
+
+function unknown(detail: string): ApiUse {
+  return { status: "unknown", detail };
+}
+
+/** The export a change belongs to: `Widget` for `Widget.Options`. */
+function rootNameOf(change: BreakingChange): string {
+  const name = change.category === "renamed" ? change.previousName : change.symbol;
+  return name.split(".")[0] ?? name;
+}
+
+/** Whether the compiler checks every use that goes through this import. */
+function isTypedImport(found: UsageImport): boolean {
+  const compiled = /\.[cm]?tsx?$/.test(found.file);
+  return compiled && (found.form === "static-import" || found.form === "re-export");
+}
+
+// ---------------------------------------------------------------------------
+// Names one import takes
+// ---------------------------------------------------------------------------
+
+interface NamesTaken {
+  readonly names: ReadonlySet<string>;
+  /** False when the module went somewhere its use cannot be followed. */
+  readonly complete: boolean;
+}
+
+/** The package's exports one import of the project uses. */
+function namesTaken(
+  cwd: string,
+  found: UsageImport,
+  files: Map<string, SourceFile | undefined>,
+): NamesTaken {
+  const names = new Set(found.named);
+  if (!found.usesWholeModule && !found.usesDefault) {
+    // A bare `import("widget").Widget` type or a side-effect import names nothing.
+    return { names, complete: names.size > 0 };
+  }
+  if (!files.has(found.file)) {
+    files.set(found.file, parse(join(cwd, found.file)));
+  }
+  const source = files.get(found.file);
+  const holders = source === undefined ? undefined : holdersAt(source, found, names);
+  if (source === undefined || holders === undefined) {
+    return { names, complete: false };
+  }
+  let complete = true;
+  for (const holder of holders) {
+    complete = readUses(source, holder, names) && complete;
+  }
+  return { names, complete };
+}
+
+function parse(path: string): SourceFile | undefined {
+  try {
+    return new Project({
+      skipAddingFilesFromTsConfig: true,
+      compilerOptions: { allowJs: true },
+    }).addSourceFileAtPath(path);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The variables that hold the module after this import.
+ *
+ * Names taken on the spot (`require("x").a`, `const { a } = require("x")`) go
+ * straight into `names`. `undefined` when the module is used in another way.
+ */
+function holdersAt(source: SourceFile, found: UsageImport, names: Set<string>): Node[] | undefined {
+  const holders: Node[] = [];
+  let seen = false;
+  const here = (node: Node): boolean =>
+    source.getLineAndColumnAtPos(node.getStart()).line === found.line;
+
+  for (const declaration of source.getImportDeclarations()) {
+    if (!here(declaration) || declaration.getModuleSpecifierValue() !== found.specifier) continue;
+    seen = true;
+    const binding = declaration.getDefaultImport();
+    if (binding !== undefined) {
+      names.add("default");
+      holders.push(binding);
+    }
+    const namespace = declaration.getNamespaceImport();
+    if (namespace !== undefined) holders.push(namespace);
+  }
+
+  for (const call of source.getDescendantsOfKind(SyntaxKind.CallExpression)) {
+    const argument = call.getArguments()[0];
+    if (!here(call) || !Node.isStringLiteral(argument)) continue;
+    if (argument.getLiteralText() !== found.specifier) continue;
+    seen = true;
+    let value: Node = call;
+    let parent = value.getParent();
+    while (Node.isAwaitExpression(parent) || Node.isParenthesizedExpression(parent)) {
+      value = parent;
+      parent = value.getParent();
+    }
+    if (Node.isVariableDeclaration(parent) && Node.isIdentifier(parent.getNameNode())) {
+      holders.push(parent.getNameNode());
+    } else if (!readUse(value, names)) {
+      return undefined;
+    }
+  }
+  return seen ? holders : undefined;
+}
+
+/** Reads every use of a variable that holds the module. */
+function readUses(source: SourceFile, holder: Node, names: Set<string>): boolean {
+  let complete = true;
+  // By name, not by scope: a shadowed name adds uses, and never hides one.
+  for (const identifier of source.getDescendantsOfKind(SyntaxKind.Identifier)) {
+    if (identifier === holder || identifier.getText() !== holder.getText()) continue;
+    const parent = identifier.getParent();
+    const isKey =
+      (Node.isPropertyAccessExpression(parent) && parent.getNameNode() === identifier) ||
+      (Node.isPropertyAssignment(parent) && parent.getNameNode() === identifier);
+    if (!isKey) complete = readUse(identifier, names) && complete;
+  }
+  return complete;
+}
+
+/** Records what one expression takes from the module it holds. */
+function readUse(value: Node, names: Set<string>): boolean {
+  const parent = value.getParent();
+  if (Node.isPropertyAccessExpression(parent) && parent.getExpression() === value) {
+    names.add(parent.getName());
+    return true;
+  }
+  if (Node.isQualifiedName(parent) && parent.getLeft() === value) {
+    names.add(parent.getRight().getText());
+    return true;
+  }
+  if (Node.isVariableDeclaration(parent) && parent.getInitializer() === value) {
+    const pattern = parent.getNameNode();
+    if (!Node.isObjectBindingPattern(pattern)) return false;
+    let complete = true;
+    for (const element of pattern.getElements()) {
+      const property = element.getPropertyNameNode() ?? element.getNameNode();
+      if (element.getDotDotDotToken() !== undefined || !Node.isIdentifier(property)) {
+        complete = false;
+      } else {
+        names.add(property.getText());
+      }
+    }
+    return complete;
+  }
+  if (Node.isCallExpression(parent) && parent.getExpression() === value) {
+    // The package itself is a function. Its declarations may call it by its own
+    // name rather than `default`, so a change elsewhere cannot be ruled out.
+    names.add("default");
+  }
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+// Other ways to reach the package
+// ---------------------------------------------------------------------------
+
+/**
+ * Installed packages that load this copy, or `undefined` without a lockfile.
+ *
+ * Resolved the way Node does it, so a dependent with its own nested copy of
+ * another version is not counted.
+ */
+export function dependentsOf(cwd: string, lockfilePath: string): string[] | undefined {
+  let packages: Record<string, unknown>;
+  try {
+    const lock = JSON.parse(readFileSync(join(cwd, "package-lock.json"), "utf8")) as {
+      packages?: Record<string, unknown>;
+    };
+    if (lock.packages === undefined) return undefined;
+    packages = lock.packages;
+  } catch {
+    return undefined;
+  }
+  const marker = "node_modules/";
+  const name = lockfilePath.slice(lockfilePath.lastIndexOf(marker) + marker.length);
+  const dependents: string[] = [];
+  for (const [path, value] of Object.entries(packages)) {
+    if (path === "" || typeof value !== "object" || value === null) continue;
+    const entry = value as Record<string, unknown>;
+    const declares = ["dependencies", "optionalDependencies", "peerDependencies"].some((field) => {
+      const map = entry[field];
+      return typeof map === "object" && map !== null && Object.hasOwn(map, name);
+    });
+    if (declares && resolveInstalled(packages, path, name) === lockfilePath) {
+      const at = path.lastIndexOf(marker);
+      dependents.push(at === -1 ? path : path.slice(at + marker.length));
+    }
+  }
+  return [...new Set(dependents)].sort();
+}
+
+/** Where `name` is found when the package installed at `from` loads it. */
+function resolveInstalled(
+  packages: Record<string, unknown>,
+  from: string,
+  name: string,
+): string | undefined {
+  for (let directory = from; ; directory = posix.dirname(directory)) {
+    if (posix.basename(directory) !== "node_modules") {
+      const candidate = posix.join(directory === "." ? "" : directory, "node_modules", name);
+      if (Object.hasOwn(packages, candidate)) return candidate;
+    }
+    if (directory === "." || directory === "") return undefined;
+  }
+}
+
+/** Packages that other tools load by a short name nobody writes in full. */
+const LOADED_BY_CONVENTION = /(^|[-/])(plugin|preset|config|loader|reporter|transformer)(-|$)/;
+
+const DEPENDENCY_FIELDS = new Set([
+  "dependencies",
+  "devDependencies",
+  "peerDependencies",
+  "optionalDependencies",
+]);
+
+/** Text that may name a package without importing it. */
+const READABLE =
+  /(^|\/)(\.[\w.-]+|[\w.-]+\.([cm]?[jt]sx?|json[c5]?|ya?ml|toml|sh|vue|svelte|astro|html))$/;
+
+/** Files that mention packages without using them. */
+const IGNORED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/;
+
+/** Why something other than an import may use the package, or `undefined`. */
+function mentionOutsideImports(question: ApiUseQuestion): string | undefined {
+  const { cwd, packageName, names, files, scan } = question;
+  if (LOADED_BY_CONVENTION.test(packageName)) {
+    return `${packageName} looks like a plugin or shared config, which other tools load by name`;
+  }
+  if (files === undefined) {
+    return "the project's files could not be listed, so a config file may name the package";
+  }
+  // The scan listed every import in these files. In any other file an import is
+  // a use the scan did not see, so there it counts as a mention.
+  const scanned = new Set(scan.imports.map((found) => found.file));
+  const spelled = [packageName, ...names].map((name) =>
+    name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
+  );
+  const anywhere = new RegExp(`(?<![\\w@/.-])(?:${spelled.join("|")})(?![\\w-])`);
+  // In code only a string can load a package. A variable is just named after it.
+  const inString = new RegExp(`(["'\`])(?:${spelled.join("|")})(?:\\1|/)`);
+  const importOf = new RegExp(
+    `\\b(?:from|import|require)\\s*\\(?\\s*(["'])(?:${spelled.join("|")})(?:/[^"']*)?\\1`,
+    "g",
+  );
+  for (const file of files) {
+    if (!READABLE.test(file) || IGNORED.test(file)) continue;
+    const path = join(cwd, file);
+    if (!existsSync(path)) continue;
+    let text: string;
+    try {
+      text = readFileSync(path, "utf8");
+      if (posix.basename(file) === "package.json") {
+        const manifest = JSON.parse(text) as Record<string, unknown>;
+        const rest = Object.entries(manifest).filter(([field]) => !DEPENDENCY_FIELDS.has(field));
+        text = JSON.stringify(Object.fromEntries(rest));
+      }
+    } catch {
+      return `${file} could not be read, so it may name the package`;
+    }
+    if (scanned.has(file)) text = text.replace(importOf, "");
+    const pattern = /\.[cm]?[jt]sx?$/.test(file) ? inString : anywhere;
+    const line = text.split("\n").findIndex((row) => pattern.test(row));
+    if (line !== -1) {
+      const place = posix.basename(file) === "package.json" ? file : `${file}:${String(line + 1)}`;
+      return `${place} names ${packageName} outside an import`;
+    }
+  }
+  return undefined;
+}
