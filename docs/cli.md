@@ -136,7 +136,7 @@ Examples:
 | Item                | Description                                                                                                                                                                                                                                  |
 | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `--base <ref>`      | Required. The git ref whose lockfile is the baseline. A ref the repository does not have is `inconclusive`, not `no changes`.                                                                                                                |
-| `--json`            | One JSON object per run on stdout: `status`, `baseRef`, `packages` (each with its `change`, `checks` and `verdict`), the pull request's `verdict`, `decision`, `reasons` and `exitCode`. Progress messages stay on stderr, so stdout parses. |
+| `--json`            | One JSON object per run on stdout: `status`, `baseRef`, `packages` (each with its `change`, `checks` and `verdict`), the pull request's `verdict`, `decision`, `reasons` and `exitCode`. A check that overran its time or memory budget carries an `overrun` field (`"timeout"` or `"memory"`) on its `unknown` result. Progress messages stay on stderr, so stdout parses. |
 | `--verbose`         | Per-step progress on stderr. The reasons behind every verdict are printed without it.                                                                                                                                                        |
 | `--lockfile <path>` | Lockfile to compare, relative to the repository root; defaults to `package-lock.json`. Use it for a workspace package that has its own lockfile.                                                                                             |
 | `--registry <url>`  | Registry the compatibility check downloads missing versions from.                                                                                                                                                                            |
@@ -154,6 +154,11 @@ Exit codes, in the order CI usually tests them:
 
 Only the lockfiles are read: they are the record the pull request carries, while `node_modules` is
 whoever ran `npm install` last.
+
+A run that is cut short — by an error, a kill signal, an exhausted budget — still prints a valid
+report: the checks that finished, and `unknown` with a reason for everything else. Such a run always
+exits `2`, because a half-finished run has proven nothing.
+See [When a run ends early](checks.md#when-a-run-ends-early).
 
 ```bash
 if flama check --base origin/main; then
