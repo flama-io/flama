@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { spawnRunner } from "./build-test-spawn.js";
+import { npmCodeIn, spawnRunner } from "./build-test-spawn.js";
 
 const tempDirs: string[] = [];
 
@@ -49,6 +49,30 @@ describe("spawnRunner", () => {
     });
     expect(result.exitCode).toBe(0);
     expect(result.outputBytes).toBeGreaterThanOrEqual(3000);
+  });
+
+  it("reads npm's error code only when it is asked to, and only from a failure", async () => {
+    const answer = async (exit: number, readNpmCode: boolean): Promise<string | undefined> => {
+      const script = `console.error("npm warn x\\nnpm error code ERESOLVE"); process.exitCode = ${String(exit)};`;
+      const result = await spawnRunner({
+        command: process.execPath,
+        args: ["-e", script],
+        cwd: workspace(),
+        env: {},
+        timeoutMs: 10_000,
+        readNpmCode,
+      });
+      return result.npmCode;
+    };
+    expect(await answer(1, true)).toBe("ERESOLVE");
+    expect(await answer(1, false)).toBeUndefined();
+    expect(await answer(0, true)).toBeUndefined();
+  });
+
+  it("knows how older and newer versions of npm write the code", () => {
+    expect(npmCodeIn("npm ERR! code ETARGET\nnpm ERR! notarget")).toBe("ETARGET");
+    expect(npmCodeIn("npm error code ECONNRESET\r\nnpm error network")).toBe("ECONNRESET");
+    expect(npmCodeIn("npm warn deprecated: error code ERESOLVE")).toBeUndefined();
   });
 
   it("kills a command that outlives its limit", async () => {

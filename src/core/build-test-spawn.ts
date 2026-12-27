@@ -7,8 +7,10 @@
  *
  * Two properties matter here. The child gets exactly the environment it was
  * handed — never the parent's, so no token or credential can ride along into a
- * build script. And the output is counted in bytes and dropped: the text is
- * never parsed, never kept, and never able to influence a verdict.
+ * build script. And the output is counted in bytes and dropped: the text of a
+ * build or a test is never parsed, never kept, and never able to influence a
+ * verdict. The one thing read from any output is npm's own error code, and only
+ * for an install, which runs no code from the project or its packages.
  */
 
 import { spawn } from "node:child_process";
@@ -27,6 +29,16 @@ export interface RunRequest {
   readonly env: Readonly<Record<string, string>>;
   /** Kill the command after this long. */
   readonly timeoutMs: number;
+  /** Read npm's error code when it fails. Only for commands that run no project code. */
+  readonly readNpmCode?: boolean;
+}
+
+/** How much of the end of npm's error output is searched for its code. */
+const NPM_ERROR_CHARS = 65_536;
+
+/** The code npm gives for its failure, such as `ERESOLVE`; npm 9 and older write `ERR!`. */
+export function npmCodeIn(stderr: string): string | undefined {
+  return /^npm (?:error|ERR!) code (E[A-Z0-9_]+)\s*$/m.exec(stderr)?.[1];
 }
 
 /** Runs one command; replaced in tests, real by default. */
@@ -37,7 +49,7 @@ export type CommandRunner = (request: RunRequest) => Promise<RunResult>;
  *
  * With `args` the executable is spawned directly; without them the command is
  * one shell line, which is what a configured build or test command is. Output
- * is counted and discarded — never parsed, never kept.
+ * is counted and discarded; see the module header for the one exception.
  *
  * Known limitation: the time limit kills the direct child only. A grandchild
  * the command spawned survives it, and the caller's temp trees are removed
@@ -61,6 +73,7 @@ export const spawnRunner: CommandRunner = (request) =>
             stdio: ["ignore", "pipe", "pipe"],
           });
     let outputBytes = 0;
+    let npmErrors = "";
     let timedOut = false;
     let failedToStart = false;
     let settled = false;
@@ -73,6 +86,9 @@ export const spawnRunner: CommandRunner = (request) =>
     });
     child.stderr?.on("data", (chunk: Buffer) => {
       outputBytes += chunk.length;
+      if (request.readNpmCode === true) {
+        npmErrors = (npmErrors + chunk.toString("utf8")).slice(-NPM_ERROR_CHARS);
+      }
     });
     child.on("error", () => {
       failedToStart = true;
@@ -83,6 +99,7 @@ export const spawnRunner: CommandRunner = (request) =>
       }
       settled = true;
       clearTimeout(timer);
+      const npmCode = code === 0 ? undefined : npmCodeIn(npmErrors);
       resolve({
         exitCode: code,
         timedOut,
@@ -90,6 +107,7 @@ export const spawnRunner: CommandRunner = (request) =>
         // inconclusive, never a pass and never a break.
         crashed: failedToStart || (code === null && !timedOut),
         outputBytes,
+        ...(npmCode === undefined ? {} : { npmCode }),
       });
     });
   });

@@ -9,7 +9,7 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 | `api-surface`  | Does the public API of the new version still accept what callers wrote?              |
 | `type-compile` | Does your TypeScript app compile with no new error?                                  |
 | `app-usage`    | Do your own imports of the package still work?                                       |
-| `build-test`   | Does your app still build, and do its tests still pass?                              |
+| `build-test`   | Does your app still install, build, lint and type-check, and do its tests pass?      |
 | `reachability` | Can your app load any of the code that changed?                                      |
 | `build-output` | Is what you deploy identical?                                                        |
 | `coverage`     | Did your tests run the code that changed?                                            |
@@ -147,11 +147,26 @@ with lifecycle scripts off by default (`FLAMA_ALLOWED_INSTALL_SCRIPTS` names
 the packages that may run them). A failure only on the PR side is re-run once: a
 repeat failure is `breaking`, a pass on the re-run is `inconclusive` (a flaky
 suite is not evidence in either direction). A failing base, missing tests or zero
-tests ran are `inconclusive`. The verdict is derived only from exit codes and the
-outcome files Flama writes itself — never from test output text — and child
+tests ran are `inconclusive`. The verdict is derived only from exit codes, npm's
+error code for a failed install and the outcome files Flama writes itself — never
+from test output text — and child
 processes receive an allowlisted environment with no tokens or credentials
 (`FLAMA_BUILD_COMMAND`, `FLAMA_TEST_COMMAND` and
 `FLAMA_BUILD_TEST_TIMEOUT_MS` configure it).
+
+An install that fails only on the PR side is `breaking` when npm says that the
+packages are the cause: peer dependencies that do not fit together (`ERESOLVE`), a
+version that does not exist (`ETARGET`) or a lockfile that does not match
+`package.json` (`EUSAGE`). Any other code, such as a lost connection, is
+`inconclusive`.
+
+When both sides install and build, the check also runs the project's own lint and
+type-check scripts on both: `lint`, `eslint`, `lint:js`, `lint:ts`, `typecheck`,
+`type-check`, `check-types`, `check:types`, `types:check`, `tsc` and `check`. One
+that passes on the base and fails twice on the PR is `breaking`. One that already
+fails on the base, keeps watching for changes or does not finish within five
+minutes is left out. This also happens when the project has no tests or its tests
+already fail, but passing scripts never replace tests.
 
 ## Coverage
 

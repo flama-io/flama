@@ -32,6 +32,8 @@ export interface RunResult {
   readonly crashed: boolean;
   /** Bytes written to stdout and stderr; the text itself is never kept. */
   readonly outputBytes: number;
+  /** npm's own code for a failed install, such as `ERESOLVE`, when it gave one. */
+  readonly npmCode?: string;
 }
 
 /** One recorded run: a result plus what ran and when. */
@@ -81,6 +83,18 @@ export const isInterrupted = (record: StepRecord): boolean =>
 /** A test step that exited `0` without producing a single byte: zero tests ran. */
 export const isSilentTest = (record: StepRecord): boolean =>
   record.step === "test" && !isFailed(record) && record.outputBytes === 0;
+
+/**
+ * Why an install failed, for the codes that are about the packages themselves.
+ *
+ * Every other code can come from the network, the registry or this machine, and
+ * then the upgrade is not to blame.
+ */
+const INSTALL_CAUSES: Readonly<Record<string, string>> = {
+  ERESOLVE: "their peer dependencies do not fit together",
+  ETARGET: "a version they ask for does not exist",
+  EUSAGE: "the lockfile does not match package.json",
+};
 
 /** Builds the record for a step that ran but whose outcome cannot be trusted. */
 export function unreadableRecord(
@@ -153,16 +167,47 @@ export function classifyBuildTest(records: BuildTestRecords): BuildTestVerdict {
 
   // Whether the packages install is a question of its own: tests that fail on the
   // base branch have no part in it.
-  const failsToInstall = (side: readonly StepRecord[] | undefined): boolean =>
-    side?.some((run) => run.step === "install" && isFailed(run) && !isInterrupted(run)) === true;
-  const baseInstalls = records.base.some((run) => run.step === "install" && !isFailed(run));
-  if (baseInstalls && failsToInstall(records.pr) && failsToInstall(records.prRerun)) {
+  const failureOf = (
+    side: readonly StepRecord[] | undefined,
+    step: string,
+  ): StepRecord | undefined =>
+    side?.find((run) => run.step === step && isFailed(run) && !isInterrupted(run));
+  const basePasses = (step: string): boolean =>
+    records.base.some((run) => run.step === step && !isFailed(run));
+  const install = failureOf(records.pr, "install");
+  const installAgain = failureOf(records.prRerun, "install");
+  if (basePasses("install") && install !== undefined && installAgain !== undefined) {
+    const code = install.npmCode;
+    const cause = code === undefined ? undefined : INSTALL_CAUSES[code];
+    if (code === undefined || cause === undefined || installAgain.npmCode !== code) {
+      const codes = [...new Set([code, installAgain.npmCode].map((c) => c ?? "no code"))];
+      return unknownVerdict(
+        `the PR's packages did not install here, and npm's answer (${codes.join(", ")}) does not ` +
+          "show that the upgrade is the cause",
+        ["`npm ci` fails on the PR side; run it yourself to see why"],
+      );
+    }
     return {
       status: "fail",
       evidence:
-        "the PR's packages do not install (install) and fail again on the single re-run, " +
-        "while the base branch's do",
+        `the PR's packages do not install: ${cause} (${code}). ` +
+        "It fails again on the single re-run, while the base branch's packages install",
       reasons: ["`npm ci` fails on the PR side only"],
+    };
+  }
+  // A build that only the PR breaks is a break, also without tests to compare.
+  if (
+    !isSideClean(records.base) &&
+    basePasses("build") &&
+    failureOf(records.pr, "build") !== undefined &&
+    failureOf(records.prRerun, "build") !== undefined
+  ) {
+    return {
+      status: "fail",
+      evidence:
+        "the PR side does not build and fails again on the single re-run, " +
+        "while the base branch builds",
+      reasons: ["the build fails on the PR side only"],
     };
   }
 

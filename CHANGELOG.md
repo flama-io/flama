@@ -4,6 +4,15 @@ Notable changes to Flama. The format follows [Keep a Changelog](https://keepacha
 versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version may contain
 breaking changes.
 
+## Unreleased
+
+- `build-test` also runs the project's own lint and type-check scripts on both versions. One that
+  passes on the base branch and fails on the pull request makes the upgrade `breaking`.
+- An install that fails only on the pull request says why, and is `breaking` only when the packages
+  are the cause. A lost connection no longer counts as a break.
+- A project without tests, or with failing ones, still has its install, build, lint and type check
+  compared.
+
 ## 0.1.0 (2026-12-27)
 
 First public version.

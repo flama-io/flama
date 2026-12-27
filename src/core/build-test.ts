@@ -28,6 +28,10 @@
  *  - a failure that only happens on the PR side is re-run once: failing again
  *    is `breaking`, passing on the re-run is `inconclusive` (a flaky suite is
  *    not evidence of a fix, and not evidence of a break);
+ *  - an install that fails on the PR side is `breaking` only when npm's own
+ *    error code says the packages are the cause; a lost connection is not;
+ *  - the project's lint and type-check scripts are run on both sides too, and a
+ *    failure that is new in the PR is `breaking` (`project-scripts.ts`);
  *  - the base side failing, no test script existing anywhere, a test command
  *    that exits `0` without producing any output (zero tests ran), a run that
  *    times out or crashes, and an outcome file that cannot be read back are
@@ -49,9 +53,6 @@
  * and the outcome files in `build-test-outcomes.ts`.
  *
  * Known limitations:
- *  - `runChecks` runs this per changed package, so a PR with N changed packages
- *    installs, builds and tests N times with identical results. Correct, but it
- *    wants repo-level deduplication.
  *  - the time limit kills a direct child only, not its grandchildren.
  */
 
@@ -87,6 +88,7 @@ import type { CheckResult } from "../types.js";
 import { allowedInstallScripts, buildCommand, buildTestTimeoutMs, testCommand } from "./env.js";
 import type { MergePolicy } from "./policy.js";
 import { gitShowFile, type GitOutcome } from "./git.js";
+import { checkScriptsOf, compareScripts } from "./project-scripts.js";
 
 export {
   classifyBuildTest,
@@ -111,6 +113,12 @@ export const BUILD_TEST_TIMEOUT_MS = 1_800_000;
 /** How long one build, install or test command may run before it is killed. */
 export const DEFAULT_COMMAND_TIMEOUT_MS = 600_000;
 
+/** How long one lint or type-check script may run before it is killed. */
+const SCRIPT_TIMEOUT_MS = 300_000;
+
+/** Time kept free at the end, so that a slow script cannot cost the test result. */
+const SCRIPT_MARGIN_MS = 60_000;
+
 /** Directory names never copied into the throwaway trees. */
 const COPY_EXCLUSIONS = new Set(["node_modules", ".git"]);
 
@@ -124,6 +132,9 @@ export interface BuildTestPlan {
   readonly allowedInstallScripts: readonly string[];
   readonly timeoutMs: number;
 }
+
+/** The same for a project that may have no tests. */
+type Commands = Omit<BuildTestPlan, "testCommand"> & { readonly testCommand: string | undefined };
 
 /** What the commands to run are decided from. */
 export interface PlanInput {
@@ -164,6 +175,15 @@ export function buildCommandFor(input: PlanInput): string | undefined {
  * defines them.
  */
 export function planFor(input: PlanInput): BuildTestPlan | undefined {
+  const commands = commandsFor(input);
+  // No test script anywhere: there are no tests to run, and "nothing ran"
+  // is not a pass. The caller turns `undefined` into an `unknown` result.
+  return commands.testCommand === undefined
+    ? undefined
+    : { ...commands, testCommand: commands.testCommand };
+}
+
+function commandsFor(input: PlanInput): Commands {
   const policy = input.policy;
   const fromPolicyTest = policy === undefined ? undefined : policy.test;
   const test =
@@ -172,11 +192,6 @@ export function planFor(input: PlanInput): BuildTestPlan | undefined {
     (hasScript(input.baseScripts, "test") || hasScript(input.prScripts, "test")
       ? "npm run test"
       : undefined);
-  if (test === undefined) {
-    // No test script anywhere: there are no tests to run, and "nothing ran"
-    // is not a pass. The caller turns `undefined` into an `unknown` result.
-    return undefined;
-  }
   return {
     buildCommand: buildCommandFor(input),
     testCommand: test,
@@ -319,19 +334,12 @@ export async function runBuildTestCheck(
   }
 
   // 3. The plan: the base-ref policy first, then the environment, then defaults.
-  const plan = planFor({
+  const plan = commandsFor({
     baseScripts,
     prScripts,
     env,
     ...(context.policy === undefined ? {} : { policy: context.policy }),
   });
-  if (plan === undefined) {
-    return unknown(
-      "build-test",
-      "neither manifest defines a test script and no test command is configured, so there are no tests to run",
-      ["no `test` script in the base or the PR package.json", "FLAMA_TEST_COMMAND is not set"],
-    );
-  }
   for (const name of plan.allowedInstallScripts) {
     if (!PACKAGE_NAME_PATTERN.test(name)) {
       return unknown(
@@ -341,6 +349,11 @@ export async function runBuildTestCheck(
       );
     }
   }
+
+  const scripts = checkScriptsOf(baseScripts, prScripts);
+  const scriptTimeoutMs = Math.min(plan.timeoutMs, SCRIPT_TIMEOUT_MS);
+  const scriptsMustStartBy =
+    Date.now() + BUILD_TEST_TIMEOUT_MS - SCRIPT_MARGIN_MS - scriptTimeoutMs;
 
   // 4. The throwaway copies. The working tree is only ever read from.
   const root = mkdtempSafe(options.workRoot);
@@ -378,6 +391,7 @@ export async function runBuildTestCheck(
       command: string,
       args: readonly string[] | undefined,
       attempt: number,
+      timeoutMs = plan.timeoutMs,
     ): Promise<StepRecord> => {
       const label = args === undefined ? command : [command, ...args].join(" ");
       log(`running ${label} in the ${side} copy (attempt ${String(attempt)})`);
@@ -386,7 +400,8 @@ export async function runBuildTestCheck(
         ...(args === undefined ? {} : { args }),
         cwd: dir,
         env: childEnv,
-        timeoutMs: plan.timeoutMs,
+        timeoutMs,
+        ...(step === "install" ? { readNpmCode: true } : {}),
       });
       const record: StepRecord = {
         side,
@@ -410,12 +425,50 @@ export async function runBuildTestCheck(
       return readBack;
     };
 
+    /**
+     * Adds what the project's own lint and type-check scripts show.
+     *
+     * Only for two copies that installed and built, so that a script never fails
+     * for want of something the build would have made.
+     */
+    const withScripts = async (
+      verdict: BuildTestVerdict,
+      base: readonly StepRecord[],
+      pr: readonly StepRecord[],
+    ): Promise<BuildTestVerdict> => {
+      const ready = [base, pr].every(
+        (side) => side.length > 0 && !side.some((run) => run.step !== "test" && isFailed(run)),
+      );
+      if (verdict.status === "fail" || !ready || scripts.length === 0) return verdict;
+      const { broken, passed } = await compareScripts(scripts, async (side, name, attempt) => {
+        if (Date.now() > scriptsMustStartBy) {
+          log(`there is no time left to run \`npm run ${name}\``);
+          return undefined;
+        }
+        const dir = side === "base" ? baseDir : prDir;
+        const args = ["run", name];
+        return runStep(side, dir, `script:${name}`, "npm", args, attempt, scriptTimeoutMs);
+      });
+      const named = (names: readonly string[]): string =>
+        names.map((name) => `\`npm run ${name}\``).join(" and ");
+      if (broken.length > 0) {
+        return {
+          status: "fail",
+          evidence: `on the PR ${named(broken)} fails, also when run again; on the base branch it passes`,
+          reasons: broken.map((name) => `run \`npm run ${name}\` on the PR to see the error`),
+        };
+      }
+      return verdict.status === "pass" && passed.length > 0
+        ? { ...verdict, evidence: `${verdict.evidence}, and ${named(passed)} too` }
+        : verdict;
+    };
+
     /** Runs install, the allowed rebuilds, the build and the test, in order. */
     const runSide = async (
       side: Side,
       dir: string,
       attempt: number,
-      installOnly = false,
+      until: "install" | "build" | "test" = "test",
     ): Promise<SideRun> => {
       const records: StepRecord[] = [];
       const installArgs = [
@@ -445,7 +498,7 @@ export async function runBuildTestCheck(
       if (!finished) {
         return { records, problem: stopped(side, records, `the ${side} side's install`) };
       }
-      if (installOnly) return { records, problem: undefined };
+      if (until === "install") return { records, problem: undefined };
       for (const name of plan.allowedInstallScripts) {
         if (!existsSync(join(dir, "node_modules", name))) {
           continue;
@@ -464,6 +517,9 @@ export async function runBuildTestCheck(
           return { records, problem: stopped(side, records, `the ${side} side's build`) };
         }
       }
+      if (until === "build" || plan.testCommand === undefined) {
+        return { records, problem: undefined };
+      }
       // A failing test step is an ordinary outcome, decided by the classifier
       // (and by the one re-run). A test step whose outcome was lost is a hole,
       // and the side says so.
@@ -475,26 +531,38 @@ export async function runBuildTestCheck(
       };
     };
 
-    // 5. The base side first. A base that is not clean makes the comparison
-    //    meaningless, so the PR side is not run at all.
+    // 5. The base side first. Tests that fail there, or that do not exist, leave
+    //    nothing to compare the PR's tests with, so those are not run.
     const baseRun = await runSide("base", baseDir, 1);
     if (!isSideClean(baseRun.records)) {
       // Whatever the base did, the classifier explains it — a failure, a
-      // timeout, a side that stopped before its test, a lost outcome. One thing
-      // can still be compared: whether the PR installs, when the base does.
+      // timeout, a side that stopped before its test, a lost outcome. What the
+      // base did finish can still be compared: the install, and the build.
       const [install] = baseRun.records;
       if (install === undefined || isFailed(install)) {
         return toCheckResult(classifyBuildTest({ base: baseRun.records, pr: [] }));
       }
-      const pr = (await runSide("pr", prDir, 1, true)).records;
+      const built = !baseRun.records.some((run) => run.step !== "test" && isFailed(run));
+      const until = built ? "build" : "install";
+      const pr = (await runSide("pr", prDir, 1, until)).records;
       const again = pr.some((record) => isFailed(record) && !isInterrupted(record));
-      return toCheckResult(
+      const verdict = await withScripts(
         classifyBuildTest({
           base: baseRun.records,
           pr,
-          ...(again ? { prRerun: (await runSide("pr", prDir, 2, true)).records } : {}),
+          ...(again ? { prRerun: (await runSide("pr", prDir, 2, until)).records } : {}),
         }),
+        baseRun.records,
+        pr,
       );
+      if (plan.testCommand === undefined && built && verdict.status !== "fail" && !again) {
+        return unknown(
+          "build-test",
+          "neither manifest defines a test script and no test command is configured, so there are no tests to run",
+          ["no `test` script in the base or the PR package.json", "FLAMA_TEST_COMMAND is not set"],
+        );
+      }
+      return toCheckResult(verdict);
     }
     if (baseRun.problem !== undefined) {
       return unknown("build-test", `${baseRun.problem}, so the base side was not established`, [
@@ -517,7 +585,7 @@ export async function runBuildTestCheck(
           prRerun: (await runSide("pr", prDir, 2)).records,
         }
       : { base: baseRun.records, pr: prRun.records };
-    const prVerdict = classifyBuildTest(records);
+    const prVerdict = await withScripts(classifyBuildTest(records), baseRun.records, prRun.records);
     if (prRun.problem !== undefined && prVerdict.status === "pass") {
       // A side that stopped for a reason is never reported as a pass, whatever
       // the classifier made of the records it did get.
