@@ -116,7 +116,7 @@ describe("deriveCheckVerdict — tested", () => {
       coverageOnly({ uncovered: ["src/legacy.ts", "src/other.ts"] }),
     );
 
-    expect(verdict.verdict).toBe("tested");
+    expect(verdict.verdict).toBe("untested");
     expect(verdict.decision).toBe("review");
     expect(checkExitCode(verdict)).toBe(3);
   });
@@ -134,14 +134,15 @@ describe("deriveCheckVerdict — tested", () => {
     expect(deriveCheckVerdict(results, { allowUncoveredMerge: false }).decision).toBe("review");
   });
 
-  it("treats unrun code named by a check other than coverage as tested, not proven", () => {
+  it("treats unrun code named by a check other than coverage as untested, not proven", () => {
     const verdict = deriveCheckVerdict([
+      result("api-surface", "compatibility", "pass"),
       result("reachability", "reachability", "pass", { evidence: "nothing reachable changed" }),
       result("coverage", "coverage", "pass", { evidence: "tests ran the changed code" }),
       result("build-test", "build-test", "pass", { uncovered: ["src/legacy.ts"] }),
     ]);
 
-    expect(verdict.verdict).toBe("tested");
+    expect(verdict.verdict).toBe("untested");
     expect(verdict.decision).toBe("review");
     expect(verdict.reasons.join(" ")).toContain("src/legacy.ts");
   });
@@ -194,8 +195,8 @@ describe("deriveCheckVerdict — breaking", () => {
 describe("deriveCheckVerdict — inconclusive", () => {
   it("is inconclusive when a check that matters answered unknown", () => {
     const verdict = deriveCheckVerdict([
-      result("api-surface", "compatibility", "pass"),
-      result("reachability", "reachability", "unknown", { evidence: "shallow clone" }),
+      result("api-surface", "compatibility", "unknown", { evidence: "shallow clone" }),
+      result("reachability", "reachability", "pass"),
     ]);
 
     expect(verdict.verdict).toBe("inconclusive");
@@ -211,7 +212,7 @@ describe("deriveCheckVerdict — inconclusive", () => {
     ]);
 
     expect(verdict.verdict).toBe("inconclusive");
-    expect(verdict.reasons.join(" ")).toMatch(/reachable|exercised/i);
+    expect(verdict.reasons.join(" ")).toContain("no check compared how the project uses");
   });
 
   it("never merges an inconclusive run", () => {
@@ -349,12 +350,14 @@ describe("UNKNOWN_BLOCKS — every category and verdict it governs", () => {
     expect(Object.keys(UNKNOWN_BLOCKS).sort()).toEqual([...ALL_CATEGORIES].sort());
   });
 
-  it("prevents both merge-capable verdicts, but for the checks one of them does not rest on", () => {
-    expect(UNKNOWN_BLOCKS.coverage).toEqual(["tested"]);
-    expect(UNKNOWN_BLOCKS["build-output"]).toEqual(["proven"]);
-    for (const category of ["compatibility", "build-test", "reachability"] as const) {
-      expect(UNKNOWN_BLOCKS[category]).toEqual(["proven", "tested"]);
-    }
+  it("prevents the verdicts whose claim rests on that check, and no other", () => {
+    expect(UNKNOWN_BLOCKS).toMatchObject({
+      compatibility: ["proven", "tested", "untested"],
+      "build-test": ["proven", "tested"],
+      reachability: ["proven"],
+      "build-output": ["proven"],
+      coverage: ["tested"],
+    });
   });
 
   it("prevents neither verdict for the gates, which never produce a code verdict", () => {
@@ -425,7 +428,7 @@ describe("deriveCheckVerdict — statuses that must not look like a pass", () =>
       result("api-surface", "compatibility", "pass", { uncovered: ["src/x.ts"] }),
     ]);
 
-    expect(verdict.verdict).toBe("inconclusive");
+    expect(verdict).toMatchObject({ verdict: "untested", decision: "review" });
     expect(verdict.reasons.join(" ")).toContain("src/x.ts");
   });
 });
@@ -468,15 +471,15 @@ describe("deriveCheckVerdict — the two proofs", () => {
   it("does not let reachability alone vouch for an app with a build", () => {
     // A changed build tool alters the output without the app ever loading it.
     expect(decide("pass", "differs")).toMatchObject({
-      verdict: "inconclusive",
+      verdict: "untested",
       decision: "review",
     });
     expect(decide("pass", "unknown").decision).toBe("review");
   });
 
   it("never proves an app that can load the changed code", () => {
-    expect(decide("differs", "pass").verdict).toBe("inconclusive");
-    expect(decide("differs", "differs").verdict).toBe("inconclusive");
+    expect(decide("differs", "pass").verdict).toBe("untested");
+    expect(decide("differs", "differs").verdict).toBe("untested");
   });
 
   it("treats `differs` as neither a break nor a gap: the tests decide", () => {
@@ -487,13 +490,17 @@ describe("deriveCheckVerdict — the two proofs", () => {
       });
     }
     expect(decide("differs", "differs", "uncovered")).toMatchObject({
-      verdict: "tested",
+      verdict: "untested",
       decision: "review",
     });
   });
 
-  it("does not call an upgrade tested when what it can reach is unknown", () => {
-    expect(decide("unknown", "differs", "pass").verdict).toBe("inconclusive");
+  it("does not merge a tested upgrade when what the app loads is unknown", () => {
+    // Coverage is about code. A changed data file or binary would not show there.
+    expect(decide("unknown", "differs", "pass")).toMatchObject({
+      verdict: "tested",
+      decision: "review",
+    });
   });
 
   it("reports a break over any proof", () => {
@@ -510,6 +517,50 @@ describe("deriveCheckVerdict — the two proofs", () => {
       result("api-surface", "compatibility", "unknown"),
     ]);
     expect(verdict.verdict).toBe("inconclusive");
+  });
+});
+
+describe("deriveCheckVerdict — untested", () => {
+  const settled = [
+    result("app-usage", "compatibility", "pass", { imported: true }),
+    result("type-compile", "compatibility", "pass"),
+    result("api-surface", "compatibility", "pass"),
+  ];
+
+  it("says nothing used broke when the tests could not show it", () => {
+    for (const evidence of [
+      result("build-test", "build-test", "unknown", { evidence: "the base already fails" }),
+      result("coverage", "coverage", "unknown", { evidence: "no coverage was recorded" }),
+    ]) {
+      const verdict = deriveCheckVerdict([...settled, evidence], { allowUncoveredMerge: true });
+      expect(verdict).toMatchObject({ verdict: "untested", decision: "review" });
+      expect(verdict.reasons[0]).toBe(evidence.evidence);
+      expect(checkExitCode(verdict)).toBe(3);
+    }
+  });
+
+  it("needs an answer about the API only of a package the project imports", () => {
+    const verdictFor = (imported: boolean | undefined, status: CheckStatus = "pass") =>
+      deriveCheckVerdict([
+        result("app-usage", "compatibility", status, imported === undefined ? {} : { imported }),
+        result("api-surface", "compatibility", "unknown", { evidence: "not readable" }),
+        result("type-compile", "compatibility", "unknown"),
+      ]);
+
+    expect(verdictFor(false).verdict).toBe("untested");
+    expect(verdictFor(false).reasons).toContain("not readable");
+    expect(verdictFor(true).verdict).toBe("inconclusive");
+    expect(verdictFor(undefined).verdict).toBe("inconclusive");
+    // Without an answer about the imports, "not imported" is not known either.
+    expect(verdictFor(false, "unknown").verdict).toBe("inconclusive");
+  });
+
+  it("is still breaking when a check of a package nobody imports fails", () => {
+    const verdict = deriveCheckVerdict([
+      result("app-usage", "compatibility", "pass", { imported: false }),
+      result("type-compile", "compatibility", "fail"),
+    ]);
+    expect(verdict.verdict).toBe("breaking");
   });
 });
 

@@ -8,7 +8,8 @@
 [![CI](https://github.com/flama-io/flama/actions/workflows/ci.yml/badge.svg)](https://github.com/flama-io/flama/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-94BB1E.svg)](LICENSE)
 
-Flama tells you whether a dependency upgrade breaks **your** project, before you merge it.
+Does this upgrade break something you use, where, and did your tests run it? Flama answers that for
+every dependency a pull request changes, before you merge it.
 
 It compares the old and new version of each package a pull request changes, looks at how your code
 uses them, builds and tests your project with both, and gives one answer with its evidence. When
@@ -25,7 +26,7 @@ PR verdict: breaking — review (exit 1)
 
 > **Status: early.** Flama checks JavaScript and TypeScript projects that use npm with a
 > `package-lock.json`. For packages without types it compares names and parameters
-> only, and some of their upgrades come out `inconclusive`. Other languages are on the [roadmap](ROADMAP.md).
+> only, and some upgrades of the ones you import come out `inconclusive`. Other languages are on the [roadmap](ROADMAP.md).
 
 ## Install
 
@@ -58,15 +59,15 @@ npx flama init
 
 ## What the answer means
 
-| Verdict        | Meaning                                                            | Exit code  |
-| -------------- | ------------------------------------------------------------------ | ---------- |
-| `proven`       | Nothing your project runs has changed.                             | `0`        |
-| `tested`       | Every check passed, including your own tests.                      | `0` or `3` |
-| `breaking`     | A check found what breaks, and says where.                         | `1`        |
-| `inconclusive` | Something that matters could not be checked. The reason is listed. | `2`        |
+| Verdict        | Meaning                                                                           | Exit code  |
+| -------------- | --------------------------------------------------------------------------------- | ---------- |
+| `proven`       | Nothing your project runs has changed.                                            | `0`        |
+| `tested`       | Nothing you use broke, and your tests ran the changed code.                       | `0` or `3` |
+| `untested`     | Nothing you use broke, but your tests do not show it. What they missed is listed. | `3`        |
+| `breaking`     | Something you use broke. Flama says what and where.                               | `1`        |
+| `inconclusive` | Flama could not tell whether something you use broke. The reason is listed.       | `2`        |
 
-Exit code `3` means the checks passed but a person should still look, for example because your tests
-never ran some of the changed code. Add `--json` for the same report in a form scripts can read.
+Exit code `3` asks a person to look before merging. Add `--json` for the same report in a form scripts can read.
 
 Flama reports. It never merges, comments or pushes.
 

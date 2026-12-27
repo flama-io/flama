@@ -23,8 +23,8 @@ It is defined in `src/ecosystems/ecosystem.ts`:
 2. Implement the interface in `src/ecosystems/<id>.ts` and add it to `ECOSYSTEMS` in `index.ts`.
 3. Start with `detectChanges`. A comparison that cannot be made is `inconclusive` with a reason,
    never an empty list, because an empty list means nothing changed.
-4. Add checks one at a time. Until a check exists, answer `unknown`. The verdict is then
-   `inconclusive`, which is correct.
+4. Add checks one at a time. Until a check exists, answer `unknown`. Without a
+   compatibility check the verdict is then `inconclusive`, which is correct.
 5. Add real upgrades to the regression suite, including one that is known to break.
 
 ## What each check has to establish

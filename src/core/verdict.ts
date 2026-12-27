@@ -47,17 +47,17 @@ export interface DeriveVerdictOptions {
  *
  * - `proven` claims nothing the app runs has changed. Whether the tests ran the
  *   changed code has no bearing on that, so `coverage` does not block it;
- * - `tested` claims the tests ran every changed, reachable line. Whether the
- *   build output is identical has no bearing on that, so `build-output` does not
- *   block it: an upgrade the app uses is expected to change the output;
- * - everything else about the code blocks both.
+ * - `tested` claims nothing the project uses broke and its tests ran the changed
+ *   code. What the app can load and what it deploys are other questions;
+ * - `untested` claims only that nothing the project uses broke, so only the
+ *   compatibility checks block it.
  *
- * The gates prevent neither, because a gate never produces a code verdict.
+ * The gates prevent nothing, because a gate never produces a code verdict.
  */
 export const UNKNOWN_BLOCKS: Readonly<Record<CheckCategory, readonly UpgradeVerdict[]>> = {
-  compatibility: ["proven", "tested"],
+  compatibility: ["proven", "tested", "untested"],
   "build-test": ["proven", "tested"],
-  reachability: ["proven", "tested"],
+  reachability: ["proven"],
   "build-output": ["proven"],
   coverage: ["tested"],
   trust: [],
@@ -67,8 +67,9 @@ export const UNKNOWN_BLOCKS: Readonly<Record<CheckCategory, readonly UpgradeVerd
 const VERDICT_RANK: Readonly<Record<UpgradeVerdict, number>> = {
   breaking: 0,
   inconclusive: 1,
-  tested: 2,
-  proven: 3,
+  untested: 2,
+  tested: 3,
+  proven: 4,
 };
 
 /**
@@ -80,10 +81,14 @@ const VERDICT_RANK: Readonly<Record<UpgradeVerdict, number>> = {
  *   unknown that blocks `proven`, and no check other than coverage naming code
  *   that went unrun. Coverage is expected to: tests cannot run changed code the
  *   app never loads;
- * - otherwise a `tested` verdict needs a passing coverage check and no unknown
- *   that blocks `tested`, and merges when the tests ran all changed reachable
- *   code (or the repository opted in to merging the uncovered case);
- * - anything else is `inconclusive`, and an inconclusive run never merges.
+ * - otherwise an unknown about compatibility is `inconclusive`: whether
+ *   something the project uses broke is the question, and it has no answer. The
+ *   API of a package the project does not import is not part of it;
+ * - otherwise `tested` needs a passing build and tests that ran all the changed
+ *   code. It merges when what the app loads was traced too, because code is not
+ *   all a package can change;
+ * - anything else is `untested`, which is a review (the repository can opt in to
+ *   merging it when the tests passed and only left code unrun).
  *
  * A failed gate (`trust`, `pr-contents`) leaves the verdict alone and forces
  * the decision to `review`. Whatever the mode a run is in, nothing here merges
@@ -122,7 +127,11 @@ export function deriveCheckVerdict(
     };
   }
 
-  const blocked = blockedVerdicts(codeUnknown);
+  const blocked = blockedVerdicts(
+    isImported(results)
+      ? codeUnknown
+      : codeUnknown.filter(({ check }) => check !== "api-surface" && check !== "type-compile"),
+  );
   const coverage = results.find(
     (result) => result.category === "coverage" && result.status === "pass",
   );
@@ -142,39 +151,49 @@ export function deriveCheckVerdict(
       : { verdict: "proven", decision: "merge", reasons };
   }
 
-  if (coverage && !blocked.has("tested")) {
-    const reasons =
-      uncovered.length > 0
-        ? [...evidenceLines(results), ...uncoveredLines(uncovered)]
-        : evidenceLines(results);
-
-    if (gatesForceReview) {
-      return { verdict: "tested", decision: "review", reasons };
-    }
-    if (uncovered.length === 0 || options.allowUncoveredMerge === true) {
-      return { verdict: "tested", decision: "merge", reasons };
-    }
-    return {
-      verdict: "tested",
-      decision: "review",
-      reasons: [
-        ...reasons,
+  const compared = results.some(
+    (result) => result.category === "compatibility" && result.status === "pass",
+  );
+  if (compared && !blocked.has("untested")) {
+    const passed = results.some(
+      (result) => result.category === "build-test" && result.status === "pass",
+    );
+    const ran = passed && coverage !== undefined && !blocked.has("tested");
+    const verdict = ran && uncovered.length === 0 ? "tested" : "untested";
+    const mayMerge = ran && (uncovered.length === 0 || options.allowUncoveredMerge === true);
+    const traced = !codeUnknown.some((result) => result.category === "reachability");
+    const reasons = [
+      ...codeUnknown.map((result) => result.evidence),
+      ...uncoveredLines(uncovered),
+      ...evidenceLines(results.filter((result) => result.status !== "unknown")),
+      ...gateEvidence,
+    ];
+    if (mayMerge && traced && !gatesForceReview) return { verdict, decision: "merge", reasons };
+    if (ran && !mayMerge) {
+      reasons.push(
         `the uncovered case is not merged by default: set ${ALLOW_UNCOVERED_MERGE_ENV}=1 in the environment to allow it`,
-      ],
-    };
+      );
+    }
+    return { verdict, decision: "review", reasons: dedupe(reasons) };
   }
 
   const reasons = [
     ...unknown.map((result) => result.evidence),
-    ...(unknown.length === 0
-      ? ["no check established that the changed code is reachable or exercised by the tests"]
-      : []),
+    ...(unknown.length === 0 ? ["no check compared how the project uses the package"] : []),
     ...evidenceLines(
       results.filter((result) => result.status === "pass" || result.status === "differs"),
     ),
     ...gateEvidence,
   ];
   return inconclusive(dedupe(reasons), "review");
+}
+
+/** Whether the project imports the package, assumed when no check settled it. */
+function isImported(results: readonly CheckResult[]): boolean {
+  return !results.some(
+    ({ check, status, imported }) =>
+      check === "app-usage" && status === "pass" && imported === false,
+  );
 }
 
 /**

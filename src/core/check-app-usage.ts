@@ -205,12 +205,15 @@ export async function scanAppUsageForChange(
 
 /** The answer for a package that was added or removed. */
 async function presenceResult({ change, cwd }: CheckContext): Promise<CheckResult> {
+  const scan = await scanAppUsageForChange(cwd, change);
+  const imported = scan.imports.length > 0 || scan.status !== "determined";
   const answer = (status: "pass" | "fail", evidence: string): CheckResult => ({
     check: "app-usage",
     category: "compatibility",
     status,
     evidence,
     findings: [],
+    imported,
   });
   if (change.kind === "added") {
     return answer("pass", `${change.name} is new here, so no use of it can have broken`);
@@ -221,7 +224,7 @@ async function presenceResult({ change, cwd }: CheckContext): Promise<CheckResul
     packageName: change.name,
     names: namesToScan(change.name, change.alias),
     lockfilePath: change.lockfilePath,
-    scan: await scanAppUsageForApp(cwd, change.name, change.alias),
+    scan,
     files: files.ok ? files.value : undefined,
   });
   return status === "unknown" ? unknown("app-usage", detail, [detail]) : answer(status, detail);
@@ -363,6 +366,7 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
       status: assessment.status,
       evidence,
       findings,
+      imported,
       ...(reasons.length > 0 ? { reasons } : {}),
     };
   } catch (error) {

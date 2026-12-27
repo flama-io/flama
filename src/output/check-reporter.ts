@@ -26,6 +26,7 @@ import type {
 const VERDICT_STYLE: Readonly<Record<UpgradeVerdict, ChalkInstance>> = {
   proven: chalk.green,
   tested: chalk.green,
+  untested: chalk.yellow,
   breaking: chalk.red,
   inconclusive: chalk.yellow,
 };

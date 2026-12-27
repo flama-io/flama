@@ -63,7 +63,7 @@ export interface WorkflowOptions {
  */
 const SUMMARISER = `import { readFileSync } from "node:fs";
 
-const KNOWN_VERDICTS = new Set(["proven", "tested", "breaking", "inconclusive"]);
+const KNOWN_VERDICTS = new Set(["proven", "tested", "untested", "breaking", "inconclusive"]);
 const KNOWN_DECISIONS = new Set(["merge", "review"]);
 
 function known(value, allowed) {
