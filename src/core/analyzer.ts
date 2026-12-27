@@ -50,7 +50,8 @@ import {
 import type { Database } from "../storage/database.js";
 import { buildInconclusiveMessage } from "./inconclusive.js";
 import { compareSurfaces, isBreakingChange } from "./comparator.js";
-import { extractApiSurface } from "./extractor.js";
+import { extractApiSurface, extractJavaScriptSurface } from "./extractor.js";
+import { UNKNOWN_VALUE } from "./js-surface.js";
 import {
   releasePackage,
   resolvePackage,
@@ -281,7 +282,23 @@ function unreadableExports(surface: ApiSurface): readonly SkippedExport[] {
  * not render — leaves the reader knowing less than the package declares.
  */
 function surfaceWasFullyRead(surface: ApiSurface): boolean {
-  return unreadableExports(surface).length === 0;
+  // In JavaScript any gap may hide a name: exports can be added in a loop.
+  return surface.basis === "javascript"
+    ? surface.skipped.length === 0
+    : unreadableExports(surface).length === 0;
+}
+
+/**
+ * Whether a change is only that a value could be read on one side and not on the
+ * other, as when an export starts to come from a dependency.
+ */
+function involvesUnknownValue(change: BreakingChange): boolean {
+  return (
+    change.category === "modified" &&
+    [change.before, change.after].some(
+      (api) => api.kind === "constant" && api.valueType === UNKNOWN_VALUE,
+    )
+  );
 }
 
 /**
@@ -303,10 +320,24 @@ function provenBreakingChanges(
   breaking: readonly BreakingChange[],
   targetSurface: ApiSurface,
 ): readonly BreakingChange[] {
+  const known =
+    targetSurface.basis === "javascript"
+      ? breaking.filter((change) => !involvesUnknownValue(change))
+      : breaking;
   if (surfaceWasFullyRead(targetSurface)) {
-    return breaking;
+    return known;
   }
-  return breaking.filter((change) => change.category !== "removed");
+  return known.filter((change) => change.category !== "removed");
+}
+
+/** Whether the version number announces a breaking change: `1.x -> 2`, `0.1 -> 0.2`. */
+function isBreakingRelease(from: string, to: string): boolean {
+  const significant = (version: string): string => {
+    const [major = "", minor = "", patch = ""] = version.split(/[.+-]/);
+    if (major !== "0") return major;
+    return minor !== "0" ? `0.${minor}` : `0.0.${patch}`;
+  };
+  return significant(from) !== significant(to);
 }
 
 /**
@@ -347,6 +378,17 @@ function collectInconclusiveReasons(context: {
         actual: check.actual,
       });
     }
+  }
+
+  if (
+    context.targetSurface.basis === "javascript" &&
+    isBreakingRelease(context.currentVersion, context.targetVersion)
+  ) {
+    reasons.push({
+      kind: "breaking-release",
+      from: context.currentVersion,
+      to: context.targetVersion,
+    });
   }
 
   const surfaces: ReadonlyArray<{ readonly side: ComparisonSide; readonly surface: ApiSurface }> = [
@@ -458,20 +500,28 @@ export async function verifyUpgrade(
     const targetDir = await resolveTracked(targetVersion, "target");
 
     logger.log("Extracting API surfaces...");
-    const currentSurface = await surfaceFor(
-      db,
-      packageName,
-      currentVersion,
-      currentDir.packageDir,
-      {
-        skipCache,
-        logger,
-      },
-    );
-    const targetSurface = await surfaceFor(db, packageName, targetVersion, targetDir.packageDir, {
+    let currentSurface = await surfaceFor(db, packageName, currentVersion, currentDir.packageDir, {
       skipCache,
       logger,
     });
+    let targetSurface = await surfaceFor(db, packageName, targetVersion, targetDir.packageDir, {
+      skipCache,
+      logger,
+    });
+    // Types on one side only, or types from `@types/*`, which describe neither
+    // version: read the code of both instead. Not cached, because the cache holds
+    // the surface a version is normally read as.
+    if (
+      currentSurface.basis !== targetSurface.basis ||
+      currentSurface.basis === "at-types" ||
+      targetSurface.basis === "at-types"
+    ) {
+      logger.log(
+        `Comparing JavaScript: ${currentSurface.basis} and ${targetSurface.basis} are not comparable`,
+      );
+      currentSurface = extractJavaScriptSurface(currentDir.packageDir);
+      targetSurface = extractJavaScriptSurface(targetDir.packageDir);
+    }
 
     // What the directories actually contain, so a candidate that is not the
     // version we asked for cannot be compared as if it were.
@@ -496,6 +546,15 @@ export async function verifyUpgrade(
       installedVersion,
       candidateVersion,
     });
+    for (const change of breaking) {
+      if (
+        currentSurface.basis === "javascript" &&
+        change.category === "modified" &&
+        involvesUnknownValue(change)
+      ) {
+        reasons.push({ kind: "unreadable-type", side: "candidate", name: change.symbol });
+      }
+    }
     if (reasons.length > 0) {
       for (const reason of reasons) {
         logger.log(
@@ -519,6 +578,7 @@ export async function verifyUpgrade(
       // Only the removals the comparison could actually prove; the ones an
       // unreadable candidate produced are covered by the reasons instead.
       breakingChanges: proven,
+      basis: currentSurface.basis,
     };
 
     if (!skipCache) {

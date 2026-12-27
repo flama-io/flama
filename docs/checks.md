@@ -27,7 +27,7 @@ answer says `unknown` and gives the reason. It never counts as a pass.
    pinned in `package-lock.json` when that file pins exactly this version. A version without a hash
    is an error, not an unchecked download; cached tarballs are re-hashed before they are reused.
 3. **Extract the API surface** of both versions with `ts-morph`. Understood declaration forms:
-   `.d.ts` and `.ts` files, and plain `.js`/`.mjs`/`.cjs` files with JSDoc types. It covers
+   `.d.ts` and `.ts` files, and ES module JavaScript with JSDoc types. It covers
    functions (including `async`, and the first overload of an overloaded name), classes
    (constructor, instance and static members, inherited members, `extends`/`implements`),
    interfaces, type aliases (resolved through alias chains), enums and constants, `export default`
@@ -37,9 +37,8 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 
    Which files are read is decided from the manifest, not from a guess: every public subpath of the
    `exports` map is read with its `import` and `require` branches kept separate, a directory entry
-   point (`"main": "source"`, as chalk 4 uses) is resolved through its own manifest, and a package
-   that ships no types at all falls back to the `@types/*` package matching the installed major
-   version. The files actually read are recorded in the surface, so "no API" is distinguishable from
+   point (`"main": "source"`, as chalk 4 uses) is resolved through its own manifest. The files
+   actually read are recorded in the surface, so "no API" is distinguishable from
    "read the wrong file".
 
 4. **Compare the two surfaces.** Anything an existing caller could trip over is a breaking change:
@@ -68,10 +67,24 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 Out of scope by design (see [docs/architecture.md](architecture.md)): semantic-version interpretation,
 behavioural analysis, and transitive dependency changes.
 
-Extraction is not exhaustive, and the gaps are reported rather than silently read as "no API": the
-CommonJS `module.exports = { … }` object form is reported instead of guessed at, and an overloaded
-default export contributes only its first overload. Both show up in the surface's `skipped` entries,
-which makes the run `inconclusive` — see
+### Packages without types
+
+When a package is CommonJS and ships no types, Flama reads its JavaScript. It does the same for both
+versions when only one of them ships types, or when the types come from `@types/*`, which is a
+separate package and says nothing about what the new version contains.
+
+It compares exported names, function parameters, class methods, and the names one level inside
+exported objects. It does **not** compare types or return values, and the report says so. Names that
+start with `_` are treated as private. Because this is weaker evidence:
+
+- a missing name is still reported as breaking;
+- if nothing is missing but the version number announces a breaking release (`1.x` to `2.0`, or `0.1`
+  to `0.2`), the answer is `inconclusive`;
+- exports that are built while the code runs, such as `exports[name] = …` in a loop, cannot be listed.
+  Flama looks for these patterns and answers `inconclusive`.
+
+Extraction is not exhaustive, and the gaps are reported rather than silently read as "no API". They
+show up in the surface's `skipped` entries, which makes the run `inconclusive` — see
 [frequently asked questions](faq.md).
 
 ## Type compile

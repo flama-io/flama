@@ -264,6 +264,8 @@ function resolveCandidate(
   candidate: EntryPointCandidate,
 ): Resolution | undefined {
   const base = resolve(packageDir, candidate.target);
+  // `main: "./lib/index"` with no declarations anywhere: the code is all there is.
+  const bare = RUNTIME_EXTENSIONS.map((extension) => base + extension).find(isFile);
 
   if (isFile(base)) {
     if (isDeclarationFile(base)) {
@@ -303,7 +305,7 @@ function resolveCandidate(
       return { candidate, path: declaration };
     }
   }
-  return undefined;
+  return bare === undefined ? undefined : { candidate, path: bare };
 }
 
 /** Resolves a directory entry point: its own manifest, then `index.*`. */
@@ -443,6 +445,63 @@ function isShadowedByDeclarations(
     }
   }
   return false;
+}
+
+/**
+ * The JavaScript files behind the public subpaths, ignoring every declaration.
+ *
+ * Used to read two versions the same way when only one of them ships types.
+ */
+export function selectRuntimeEntryPoints(
+  packageDir: string,
+  manifest: EntryManifest,
+): ResolvedEntryPoint[] {
+  const entries = new Map<string, ResolvedEntryPoint>();
+  const { name, version, main } = manifest;
+  const plan = planEntryPoints({
+    name,
+    version,
+    main,
+    exports: withoutTypes(manifest.exports),
+  }).filter((candidate) => candidate.declares === "runtime");
+  // `main` and `index.js` only count when there is no `exports` map to obey.
+  const mapped = plan.some((candidate) => candidate.source === "exports");
+  for (const candidate of plan) {
+    if (mapped && candidate.source !== "exports") continue;
+    const filePath = runtimeFile(resolve(packageDir, candidate.target));
+    if (filePath === undefined || entries.has(filePath)) continue;
+    const path = relative(packageDir, filePath);
+    entries.set(filePath, { ...candidate, path, filePath, relativePath: path });
+    if (!mapped) break;
+  }
+  return [...entries.values()];
+}
+
+/** An `exports` node without its `types` conditions. */
+function withoutTypes(node: unknown): unknown {
+  if (Array.isArray(node)) return node.map(withoutTypes);
+  if (typeof node !== "object" || node === null) return node;
+  return Object.fromEntries(
+    Object.entries(node)
+      .filter(([key]) => key !== "types" && !key.startsWith("types@"))
+      .map(([key, value]) => [key, withoutTypes(value)]),
+  );
+}
+
+/** The script a manifest path names, trying extensions and a directory's index. */
+function runtimeFile(target: string): string | undefined {
+  if (isFile(target)) {
+    return RUNTIME_EXTENSIONS.some((extension) => target.endsWith(extension)) ? target : undefined;
+  }
+  const inner = isDirectory(target) ? readInnerManifest(target)?.["main"] : undefined;
+  const bases = [
+    target,
+    ...(typeof inner === "string" ? [resolve(target, inner), resolve(target, inner, "index")] : []),
+    join(target, "index"),
+  ];
+  return bases
+    .flatMap((base) => [base, ...RUNTIME_EXTENSIONS.map((extension) => base + extension)])
+    .find((path) => isFile(path) && RUNTIME_EXTENSIONS.some((end) => path.endsWith(end)));
 }
 
 /** Whether any of these entry points carries type declarations. */

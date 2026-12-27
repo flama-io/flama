@@ -266,7 +266,20 @@ export interface ApiSurface {
    * incomplete, so no verdict built from it may claim "safe".
    */
   readonly skipped: readonly SkippedExport[];
+  /** What the surface was read from; see {@link SurfaceBasis}. */
+  readonly basis: SurfaceBasis;
 }
+
+/**
+ * What an API surface was read from. Two surfaces are only comparable when
+ * this is the same for both.
+ *
+ * - `declarations`: the package's own type declarations.
+ * - `at-types`: a `@types/*` package, which is not part of the package at all.
+ * - `jsdoc`: ES module JavaScript, with whatever its JSDoc says about types.
+ * - `javascript`: names, parameters and methods only (`core/js-surface.ts`).
+ */
+export type SurfaceBasis = "declarations" | "at-types" | "jsdoc" | "javascript";
 
 /**
  * A difference between two API surfaces that constitutes a breaking change.
@@ -423,6 +436,11 @@ export type InconclusiveReason =
       readonly actual: string;
     }
   | { readonly kind: "empty-surface"; readonly side: ComparisonSide }
+  /**
+   * The new version says it breaks something, and only the names in the
+   * package's JavaScript could be compared. Finding none missing is not an answer.
+   */
+  | { readonly kind: "breaking-release"; readonly from: string; readonly to: string }
   | {
       readonly kind: "skipped-export";
       readonly side: ComparisonSide;
@@ -479,6 +497,8 @@ export interface VerificationResult {
    * for `'error'` verdicts this is empty because comparison did not run.
    */
   readonly breakingChanges: readonly BreakingChange[];
+  /** What was compared; absent when nothing was. */
+  readonly basis?: SurfaceBasis;
 }
 
 /**

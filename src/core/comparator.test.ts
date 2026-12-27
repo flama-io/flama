@@ -111,6 +111,7 @@ function surface(packageName: string, version: string, exports: ApiExport[]): Ap
     exports,
     entryPoints: [],
     skipped: [],
+    basis: "declarations",
   };
 }
 

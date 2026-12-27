@@ -118,7 +118,9 @@ export function compareSurfaces(oldSurface: ApiSurface, newSurface: ApiSurface):
   const removedChanges = changes.filter(
     (change): change is BreakingChange & { category: "removed" } => change.category === "removed",
   );
-  const availableAdditions = new Map(additions.map((change) => [change.symbol, change] as const));
+  // Signatures read from JavaScript carry no types, so most of them are identical.
+  const comparable = oldSurface.basis === "javascript" ? [] : additions;
+  const availableAdditions = new Map(comparable.map((change) => [change.symbol, change] as const));
   for (const removed of removedChanges) {
     for (const [name, added] of availableAdditions) {
       if (
