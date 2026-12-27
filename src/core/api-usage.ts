@@ -366,6 +366,22 @@ const READABLE =
 /** Files that mention packages without using them. */
 const IGNORED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/;
 
+/**
+ * Settles what the import scan could not follow by looking for the name.
+ *
+ * A computed `import()`, a generated file or one that does not parse can hide a
+ * use of the package only if some file of the project names it. When none does,
+ * outside the imports the scan did read, those places are blind spots about
+ * something else.
+ */
+export function settleBlindSpots(
+  question: Pick<ApiUseQuestion, "cwd" | "packageName" | "names" | "files" | "scan">,
+): UsageScan {
+  const { scan } = question;
+  if (scan.status === "determined" || mentionOutsideImports(question) !== undefined) return scan;
+  return { ...scan, status: "determined", reasons: [], blindSpots: scan.reasons };
+}
+
 /** Why something other than an import may use the package, or `undefined`. */
 export function mentionOutsideImports(
   question: Pick<ApiUseQuestion, "cwd" | "packageName" | "names" | "files" | "scan">,

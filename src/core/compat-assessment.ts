@@ -141,6 +141,17 @@ export function assessCompatibility(options: {
     }
   }
 
+  const [blindSpot] = scan.blindSpots ?? [];
+  if (blindSpot !== undefined) {
+    findings.push({
+      status: "information",
+      kind: "exports",
+      message: `${String(scan.blindSpots?.length ?? 0)} place(s) in the app could not be followed, and no file of the project names ${packageName} there`,
+      locations: [],
+      reasons: [blindSpot],
+    });
+  }
+
   findings.push(...findingsForDifferences({ packageName, to, differences, scan, app, usage }));
 
   if (typecheck.status === "inconclusive") {

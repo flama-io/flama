@@ -245,15 +245,18 @@ describe("engines.node changes", () => {
     expect(assessment.status).toBe("pass");
   });
 
-  it("is unknown when the app declares no engines.node", () => {
+  it.each([
+    [">=18", "information", "pass"],
+    [">=999", "unknown", "unknown"],
+  ])("asks the running Node when the app declares none: %s", (node, finding, status) => {
     const assessment = assess({
       from: factsOf({ main: "./index.js" }),
-      to: factsOf({ main: "./index.js", engines: { node: ">=22" } }),
+      to: factsOf({ main: "./index.js", engines: { node } }),
       app: { enginesNode: undefined, declaredRanges: {} },
     });
 
-    expect(assessment.findings.find((f) => f.kind === "engines")?.status).toBe("unknown");
-    expect(assessment.status).toBe("unknown");
+    expect(assessment.findings.find((f) => f.kind === "engines")?.status).toBe(finding);
+    expect(assessment.status).toBe(status);
   });
 });
 
@@ -283,15 +286,17 @@ describe("peer dependency changes", () => {
     expect(assessment.status).toBe("pass");
   });
 
-  it("is unknown when the app does not declare the peer at all", () => {
+  it("leaves a peer the app does not declare to npm", () => {
     const assessment = assess({
       from: factsOf({ main: "./index.js" }),
       to: factsOf({ main: "./index.js", peerDependencies: { react: "^18" } }),
       app: { enginesNode: undefined, declaredRanges: {} },
     });
 
-    expect(assessment.findings.find((f) => f.kind === "peer-dependency")?.status).toBe("unknown");
-    expect(assessment.status).toBe("unknown");
+    expect(assessment.findings.find((f) => f.kind === "peer-dependency")?.status).toBe(
+      "information",
+    );
+    expect(assessment.status).toBe("pass");
   });
 });
 

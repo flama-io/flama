@@ -18,7 +18,7 @@
 
 import { type PackageDifference, type PackageFacts } from "./package-facts.js";
 import { type UsageScan } from "./app-usage.js";
-import { rangesOverlap } from "./semver-range.js";
+import { rangesOverlap, satisfies } from "./semver-range.js";
 import { type AppContext } from "./compat-assessment.js";
 import { type CompatFinding, type UsageOfSubpath, locationList } from "./compat-findings.js";
 
@@ -192,6 +192,18 @@ function enginesFindings(
     ];
   }
   if (app.enginesNode === undefined) {
+    // The Node running this check is the one the project is known to use.
+    if (satisfies(process.versions.node, required) === true) {
+      return [
+        {
+          status: "information",
+          kind: "engines",
+          message: `${packageName} now asks for Node ${required}, which Node ${process.versions.node} running this check satisfies; the app declares no engines.node`,
+          locations: [],
+          reasons: [],
+        },
+      ];
+    }
     return [
       {
         status: "unknown",
@@ -272,13 +284,12 @@ function peerFindings(
   if (declared === undefined) {
     return [
       {
-        status: "unknown",
+        // npm installs a peer nobody declares, and refuses an install that conflicts.
+        status: "information",
         kind: "peer-dependency",
-        message: `${packageName} now ${difference.change === "added" ? "peer-depends on" : "peers"} ${difference.name}${difference.to === undefined ? "" : ` ${difference.to}`}; the app does not declare it, so whether it can satisfy that requirement is unknown`,
+        message: `${packageName} now ${difference.change === "added" ? "peer-depends on" : "peers"} ${difference.name}${difference.to === undefined ? "" : ` ${difference.to}`}; the app does not declare it, so npm chooses the version`,
         locations: [],
-        reasons: [
-          `the app's package.json declares no range for ${difference.name}, so the new peer requirement could not be compared against anything`,
-        ],
+        reasons: [],
       },
     ];
   }

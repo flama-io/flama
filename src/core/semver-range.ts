@@ -206,26 +206,21 @@ function comparatorInterval(text: string): VersionInterval | undefined {
 
   if (operator === "^" || operator === "~") {
     const floor = floorOf(major, minor, patch);
-    const upper =
-      operator === "^"
-        ? caretUpperBound(major, minor)
-        : { major, minor: (minor ?? 0) + 1, patch: 0, prerelease: undefined };
+    const upper = operator === "^" ? caretUpperBound(major, minor, patch) : nextAfter(major, minor);
     return {
       lower: { version: floor, inclusive: true },
       upper: { version: upper, inclusive: false },
     };
   }
   if (operator === ">" || operator === ">=") {
-    const floor = floorOf(major, minor, patch);
-    return operator === ">"
-      ? { lower: { version: floor, inclusive: false }, upper: undefined }
-      : { lower: { version: floor, inclusive: true }, upper: undefined };
+    // `>18` leaves out all of 18, so it starts at 19.
+    const version = operator === ">" ? nextAfter(major, minor) : floorOf(major, minor, patch);
+    return { lower: { version, inclusive: true }, upper: undefined };
   }
   if (operator === "<" || operator === "<=") {
-    const ceiling = floorOf(major, minor, patch);
-    return operator === "<"
-      ? { lower: undefined, upper: { version: ceiling, inclusive: false } }
-      : { lower: undefined, upper: { version: ceiling, inclusive: true } };
+    // `<=18` takes in all of 18, so it ends before 19.
+    const version = operator === "<=" ? nextAfter(major, minor) : floorOf(major, minor, patch);
+    return { lower: undefined, upper: { version, inclusive: false } };
   }
 
   // A bare partial is an `x`-range: `18` means `>=18.0.0 <19.0.0`.
@@ -252,22 +247,33 @@ function comparatorInterval(text: string): VersionInterval | undefined {
   return { lower: { version: exact, inclusive: true }, upper: { version: exact, inclusive: true } };
 }
 
-/** The exclusive upper bound `^major` allows. */
-function caretUpperBound(major: number, minor: number | undefined): ParsedVersion {
+/** The first version after every one a partial stands for: `18` ends at 19.0.0. */
+function nextAfter(major: number, minor: number | undefined): ParsedVersion {
+  return minor === undefined ? floorOf(major + 1, 0, 0) : floorOf(major, minor + 1, 0);
+}
+
+/** The exclusive upper bound a caret allows: the leftmost non-zero part is fixed. */
+function caretUpperBound(
+  major: number,
+  minor: number | undefined,
+  patch: number | undefined,
+): ParsedVersion {
   if (major !== 0) {
     return { major: major + 1, minor: 0, patch: 0, prerelease: undefined };
   }
-  if (minor === undefined) {
-    return { major: 0, minor: 1, patch: 0, prerelease: undefined };
-  }
-  return { major: 0, minor, patch: 1, prerelease: undefined };
+  if (minor === undefined) return floorOf(1, 0, 0);
+  if (minor !== 0 || patch === undefined) return floorOf(0, minor + 1, 0);
+  return floorOf(0, 0, patch + 1);
 }
 
 /** `^1.2.3` — the floor, and the exclusive upper bound for that leading zero. */
 function caretInterval(version: ParsedVersion): VersionInterval {
   return {
     lower: { version, inclusive: true },
-    upper: { version: caretUpperBound(version.major, version.minor), inclusive: false },
+    upper: {
+      version: caretUpperBound(version.major, version.minor, version.patch),
+      inclusive: false,
+    },
   };
 }
 
@@ -309,8 +315,8 @@ function laterBound(
   if (order !== 0) {
     return order > 0 ? a : b;
   }
-  // Same version: the inclusive bound wins, so the version stays reachable.
-  return a.inclusive ? a : b;
+  // Same version: both bounds apply, so it is out when either leaves it out.
+  return a.inclusive ? b : a;
 }
 
 function earlierBound(
@@ -327,13 +333,15 @@ function earlierBound(
   if (order !== 0) {
     return order < 0 ? a : b;
   }
-  return a.inclusive ? a : b;
+  return a.inclusive ? b : a;
 }
 
 /** One `||` term: comparators separated by whitespace, all of which apply. */
 function parseTerm(term: string): VersionInterval | undefined {
   const comparators = term
     .trim()
+    // npm allows a space after the operator: `>= 18`.
+    .replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1")
     .split(/\s+/)
     .filter((part) => part !== "");
   if (comparators.length === 0) {

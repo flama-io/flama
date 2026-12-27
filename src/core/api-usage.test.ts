@@ -5,6 +5,7 @@
  * unused" is a way a real break could be hidden.
  */
 
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { ApiExport, BreakingChange } from "../types.js";
 import { assessApiUse, dependentsOf, type ApiUse } from "./api-usage.js";
+import type { UsageScan } from "./app-usage.js";
 import { scanAppUsageForApp } from "./check-app-usage.js";
 
 let cwd: string;
@@ -203,6 +205,38 @@ describe("tells a change in types from a change at run time", () => {
   it("takes every change read from JavaScript as real", async () => {
     const options = { changes: typesOnly, readFromTypes: false };
     expect((await assess(js, options)).status).toBe("used");
+  });
+});
+
+describe("places the scan cannot follow", () => {
+  const LOST = 'import "./generated.js"; const name = process.argv[2]; await import(name);';
+
+  /** Only tracked files are searched, so the project has to be a repository. */
+  async function scanOf(files: Record<string, string>): Promise<UsageScan> {
+    for (const [path, text] of Object.entries({ "package.json": "{}", ...files })) {
+      writeFileSync(join(cwd, path), text);
+    }
+    execFileSync("git", ["init", "-q"], { cwd });
+    execFileSync("git", ["add", "."], { cwd });
+    return scanAppUsageForApp(cwd, "dep", undefined);
+  }
+
+  it("do not matter to a package that no file names", async () => {
+    const scan = await scanOf({ "index.mjs": LOST, "broken.js": "f(" });
+    expect(scan.status).toBe("determined");
+    expect(scan.blindSpots?.length).toBeGreaterThan(0);
+  });
+
+  it("still find an import in a file that does not parse", async () => {
+    const scan = await scanOf({ "index.mjs": LOST, "bad.js": 'f( require("dep")' });
+    expect(scan.imports.map((found) => found.file)).toEqual(["bad.js"]);
+  });
+
+  it.each([
+    ["a string names it", { "index.mjs": `${LOST}\nconst tools = ["dep"];` }],
+    ["a config file names it", { "index.mjs": LOST, "tool.yml": "use: dep" }],
+  ])("matter when %s", async (_what, files) => {
+    expect((await scanOf(files as unknown as Record<string, string>)).status).toBe("undetermined");
   });
 });
 

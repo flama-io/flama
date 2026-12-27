@@ -6,6 +6,7 @@ import type { CheckContext } from "./checks.js";
 import { isPresenceChange, unversionedChange, unknown } from "./checks.js";
 import { gitWorkingFiles } from "./git.js";
 import { assessRemoval } from "./presence.js";
+import { settleBlindSpots } from "./api-usage.js";
 import { assessCompatibility, type AppContext, type CompatFinding } from "./compat-assessment.js";
 import {
   comparePackageFacts,
@@ -176,7 +177,18 @@ export async function scanAppUsageForApp(
     packageName: name,
     ...(names.length === 0 ? {} : { aliases: names }),
   };
-  return project.isTypeScript ? scanTsAppUsage({ ...options, project }) : scanAppUsage(options);
+  const scan = await (project.isTypeScript
+    ? scanTsAppUsage({ ...options, project })
+    : scanAppUsage(options));
+  if (scan.status === "determined") return scan;
+  const files = await gitWorkingFiles(cwd);
+  return settleBlindSpots({
+    cwd,
+    packageName: name,
+    names,
+    files: files.ok ? files.value : undefined,
+    scan,
+  });
 }
 
 /** The answer for a package that was added or removed. */
