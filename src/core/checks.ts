@@ -2,7 +2,7 @@ import { verifyUpgrade } from "./analyzer.js";
 import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
 import type { SharedWork } from "./shared-work.js";
 import { assessApiUse, type ApiUse } from "./api-usage.js";
-import { namesToScan, runAppUsageCheck, scanAppUsageForApp } from "./check-app-usage.js";
+import { namesToScan, runAppUsageCheck, scanAppUsageForChange } from "./check-app-usage.js";
 import { runBuildOutputCheck, BUILD_OUTPUT_TIMEOUT_MS } from "./check-build-output.js";
 import { runReachabilityCheck, REACHABILITY_TIMEOUT_MS } from "./check-reachability.js";
 import { runTypeCompileCheck } from "./check-type-compile.js";
@@ -412,7 +412,7 @@ async function apiUse(context: CheckContext, verification: VerificationResult): 
       lockfilePath: change.lockfilePath,
       changes: verification.breakingChanges,
       readFromTypes: verification.basis !== "javascript",
-      scan: await scanAppUsageForApp(cwd, change.name, change.alias),
+      scan: await scanAppUsageForChange(cwd, change),
       files: files.ok ? files.value : undefined,
       compilesClean: async () => {
         // Without declarations the compiler has nothing to object to.

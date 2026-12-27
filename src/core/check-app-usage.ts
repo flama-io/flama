@@ -5,6 +5,8 @@ import { scanAppUsage, type UsageScan } from "./app-usage.js";
 import type { CheckContext } from "./checks.js";
 import { isPresenceChange, unversionedChange, unknown } from "./checks.js";
 import { gitWorkingFiles } from "./git.js";
+import type { PackageChange } from "./lockfile-diff.js";
+import { isPrivateCopy } from "./lockfile-snapshot.js";
 import { assessRemoval } from "./presence.js";
 import { settleBlindSpots } from "./api-usage.js";
 import { assessCompatibility, type AppContext, type CompatFinding } from "./compat-assessment.js";
@@ -191,6 +193,16 @@ export async function scanAppUsageForApp(
   });
 }
 
+/** The project's use of one changed instance: none, when it cannot import that copy. */
+export async function scanAppUsageForChange(
+  cwd: string,
+  change: PackageChange,
+): Promise<UsageScan> {
+  return isPrivateCopy(change.lockfilePath)
+    ? { status: "determined", imports: [], filesRead: 0, reasons: [] }
+    : scanAppUsageForApp(cwd, change.name, change.alias);
+}
+
 /** The answer for a package that was added or removed. */
 async function presenceResult({ change, cwd }: CheckContext): Promise<CheckResult> {
   const answer = (status: "pass" | "fail", evidence: string): CheckResult => ({
@@ -253,7 +265,7 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
     return unknown("app-usage", `the app's own manifest could not be read`, [app.reason]);
   }
 
-  const scan = await scanAppUsageForApp(cwd, change.name, change.alias);
+  const scan = await scanAppUsageForChange(cwd, change);
   log(
     `read ${String(scan.filesRead)} source file(s) and found ${String(scan.imports.length)} import(s) of ${change.name}`,
   );
@@ -308,7 +320,10 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
       differences: comparePackageFacts(from, to),
       scan,
       typecheck,
-      app: app.context,
+      // A private copy gets its peers next to it, not the versions the app declares.
+      app: isPrivateCopy(change.lockfilePath)
+        ? { ...app.context, declaredRanges: {} }
+        : app.context,
       // The compile check over the app's real project, when it has
       // run for this pull request already. Its "no new error" is what lets an
       // error this isolated typecheck invented be shown as information instead of

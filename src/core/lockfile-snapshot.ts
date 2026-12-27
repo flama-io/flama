@@ -157,6 +157,14 @@ export function ownerManifestPath(path: string): string {
 }
 
 /**
+ * Whether an instance is a private copy inside another package, which no file of
+ * the project can import: `node_modules/a/node_modules/b`.
+ */
+export function isPrivateCopy(path: string): boolean {
+  return path.split("node_modules/").length > 2;
+}
+
+/**
  * The package name a `packages` path installs, or `undefined`.
  *
  * The path is the identity of an installed *instance*; the entry's `name` is

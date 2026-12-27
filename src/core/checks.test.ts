@@ -351,6 +351,23 @@ describe("the API surface check", () => {
     expect(results.find((result) => result.check === "api-surface")?.status).toBe("fail");
   });
 
+  it("does not blame the project's imports on another package's private copy", async () => {
+    const registry = await startFakeRegistry();
+    openRegistries.push(registry);
+    await publish(registry, "1.0.0");
+    await publish(registry, "2.0.0");
+
+    const lockfilePath = "node_modules/tool/node_modules/left-pad";
+    const context = {
+      ...contextFor({ toVersion: "2.0.0", lockfilePath }),
+      registryUrl: registry.url,
+    };
+    writeFileSync(join(context.cwd, "app.js"), 'require("left-pad").trim(" a ");\n');
+    const results = await runChecks(context, {});
+
+    expect(results.find((result) => result.check === "api-surface")?.status).not.toBe("fail");
+  });
+
   it("does not fail for a broken export nothing here uses", async () => {
     const registry = await startFakeRegistry();
     openRegistries.push(registry);

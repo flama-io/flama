@@ -13,6 +13,7 @@ import { join } from "node:path";
 
 import { mentionOutsideImports } from "./api-usage.js";
 import type { UsageScan } from "./app-usage.js";
+import { isPrivateCopy } from "./lockfile-snapshot.js";
 
 export interface Removal {
   readonly cwd: string;
@@ -35,7 +36,7 @@ export interface RemovalAnswer {
 /** Whether the project still needs a package that is gone. */
 export function assessRemoval(removal: Removal): RemovalAnswer {
   const { cwd, packageName, lockfilePath, scan } = removal;
-  if (!visibleToProject(lockfilePath)) {
+  if (isPrivateCopy(lockfilePath)) {
     return {
       status: "pass",
       detail: `${packageName} was a private copy of another package, which the project cannot import`,
@@ -49,7 +50,7 @@ export function assessRemoval(removal: Removal): RemovalAnswer {
     };
   }
   const folder = lockfilePath.slice(lockfilePath.lastIndexOf("node_modules/"));
-  const remains = installed.some((path) => path.endsWith(folder) && visibleToProject(path));
+  const remains = installed.some((path) => path.endsWith(folder) && !isPrivateCopy(path));
 
   const [first] = scan.imports;
   if (first !== undefined) {
@@ -84,11 +85,6 @@ export function assessRemoval(removal: Removal): RemovalAnswer {
     status: "pass",
     detail: `${packageName} is no longer installed, and the project does not import it`,
   };
-}
-
-/** Whether a file of the project, or of a workspace, can resolve this copy. */
-function visibleToProject(lockfilePath: string): boolean {
-  return lockfilePath.split("node_modules/").length === 2;
 }
 
 function installedPaths(cwd: string): readonly string[] | undefined {
