@@ -4,7 +4,7 @@ Notable changes to Flama. The format follows [Keep a Changelog](https://keepacha
 versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version may contain
 breaking changes.
 
-## Unreleased
+## 0.1.0 (2026-12-27)
 
 First public version.
 
