@@ -1,7 +1,7 @@
 <h1>
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-    <img src="assets/logo-light.svg" alt="Flama" width="236">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/flama-io/flama/main/assets/logo-dark.svg">
+    <img src="https://raw.githubusercontent.com/flama-io/flama/main/assets/logo-light.svg" alt="Flama" width="236">
   </picture>
 </h1>
 
@@ -24,8 +24,8 @@ PR verdict: breaking — review (exit 1)
 ```
 
 > **Status: early.** Flama checks JavaScript and TypeScript projects that use npm with a
-> `package-lock.json`. The first npm release is on its way; until then,
-> [install from source](CONTRIBUTING.md#set-up). Other languages are on the [roadmap](ROADMAP.md).
+> `package-lock.json`. It cannot yet read the API of packages that export with `module.exports =`, so
+> their upgrades often come out `inconclusive`. Other languages are on the [roadmap](ROADMAP.md).
 
 ## Install
 
