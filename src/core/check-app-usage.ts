@@ -8,7 +8,12 @@ import { gitWorkingFiles } from "./git.js";
 import type { PackageChange } from "./lockfile-diff.js";
 import { isPrivateCopy } from "./lockfile-snapshot.js";
 import { assessRemoval } from "./presence.js";
-import { settleBlindSpots } from "./api-usage.js";
+import {
+  commandRun,
+  mentionInFiles,
+  mentionOutsideImports,
+  settleBlindSpots,
+} from "./api-usage.js";
 import { assessCompatibility, type AppContext, type CompatFinding } from "./compat-assessment.js";
 import {
   comparePackageFacts,
@@ -203,6 +208,45 @@ export async function scanAppUsageForChange(
     : scanAppUsageForApp(cwd, change.name, change.alias);
 }
 
+/** The answer when a command went away that the project still runs. */
+async function lostCommandResult({ change, cwd }: CheckContext): Promise<CheckResult | undefined> {
+  const lost = change.lostCommands ?? [];
+  if (lost.length === 0) return undefined;
+  const files = await gitWorkingFiles(cwd);
+  const run = files.ok ? commandRun(cwd, files.value, lost) : undefined;
+  if (run === undefined) return undefined;
+  const gone =
+    change.toVersion === undefined
+      ? `${change.name} is no longer installed`
+      : `${change.name} ${change.toVersion} has no \`${run.command}\` command any more`;
+  // A script of the project's own dependency has nowhere else to get it from. Any
+  // other use may mean a program of the machine that happens to share the name.
+  const certain = run.script && change.scope === "direct";
+  const evidence = `${gone}, and ${run.place} runs \`${run.command}\``;
+  return certain
+    ? { check: "app-usage", category: "compatibility", status: "fail", evidence, findings: [] }
+    : unknown("app-usage", evidence, [evidence]);
+}
+
+/** Where the project names a package that none of its files import. */
+async function namedElsewhere(
+  { change, cwd }: CheckContext,
+  scan: UsageScan,
+): Promise<string | undefined> {
+  if (isPrivateCopy(change.lockfilePath)) return undefined;
+  const files = await gitWorkingFiles(cwd);
+  // A plugin another package brought in is that package's to load.
+  const find = change.scope === "direct" ? mentionOutsideImports : mentionInFiles;
+  return find({
+    cwd,
+    packageName: change.name,
+    names: namesToScan(change.name, change.alias),
+    files: files.ok ? files.value : undefined,
+    scan,
+    commands: change.commands,
+  });
+}
+
 /** The answer for a package that was added or removed. */
 async function presenceResult({ change, cwd }: CheckContext): Promise<CheckResult> {
   const scan = await scanAppUsageForChange(cwd, change);
@@ -247,6 +291,8 @@ async function presenceResult({ change, cwd }: CheckContext): Promise<CheckResul
 export async function runAppUsageCheck(context: CheckContext): Promise<CheckResult> {
   const { change, cwd, log, registryUrl, cacheDir } = context;
 
+  const lost = await lostCommandResult(context);
+  if (lost !== undefined) return lost;
   if (isPresenceChange(change)) {
     return presenceResult(context);
   }
@@ -359,6 +405,7 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
           : `${summary} changes nothing about how the app uses it. ${usage}.${typecheckNote}`;
 
     const reasons = unknownFindings.flatMap((finding) => finding.reasons);
+    const named = imported ? undefined : await namedElsewhere(context, scan);
 
     return {
       check: "app-usage",
@@ -367,6 +414,7 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
       evidence,
       findings,
       imported,
+      ...(named === undefined ? {} : { named }),
       ...(reasons.length > 0 ? { reasons } : {}),
     };
   } catch (error) {

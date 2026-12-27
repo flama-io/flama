@@ -15,14 +15,14 @@
  * a string, and types that flow through an export the project does use.
  */
 
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 
 import { Node, Project, SyntaxKind, type SourceFile } from "ts-morph";
 
 import type { UsageImport, UsageScan } from "./app-usage.js";
 import { changesRuntime } from "./runtime-shape.js";
-import type { BreakingChange } from "../types.js";
+import type { BreakingChange, FunctionSignature } from "../types.js";
 
 /** The answer for one package's incompatible changes. */
 export type ApiUse =
@@ -94,6 +94,15 @@ export async function assessApiUse(question: ApiUseQuestion): Promise<ApiUse> {
     const locations = [...new Set(symbols.flatMap((symbol) => [...(hits.get(symbol) ?? [])]))];
     return { status: "used", symbols, locations };
   }
+  // `${pad(x)}` compiles with a promise in it, so here a clean compile says little.
+  const nowAsync = taken.find(becameAsync);
+  if (nowAsync !== undefined) {
+    const symbol = rootNameOf(nowAsync);
+    const places = [...(hits.get(symbol) ?? [])].join(", ");
+    return unknown(
+      `${symbol} now returns a promise, and the compiler does not notice every use that needs its value: ${places}`,
+    );
+  }
   if (scan.status !== "determined") {
     return unknown(`the project's imports could not be read in full: ${scan.reasons[0] ?? ""}`);
   }
@@ -149,6 +158,17 @@ function rootNameOf(change: BreakingChange): string {
   const name = change.category === "renamed" ? change.previousName : change.symbol;
   return name.split(".")[0] ?? name;
 }
+
+/** Whether a function that returned its value now returns a promise of it. */
+function becameAsync(change: BreakingChange): boolean {
+  if (change.category !== "modified") return false;
+  const { before, after } = change;
+  if (before.kind !== "function" || after.kind !== "function") return false;
+  return !returnsPromise(before) && returnsPromise(after);
+}
+
+const returnsPromise = (api: FunctionSignature): boolean =>
+  api.isAsync || /^Promise(Like)?</.test(api.returnType);
 
 /** Whether the compiler checks every use that goes through this import. */
 function isTypedImport(found: UsageImport): boolean {
@@ -357,14 +377,18 @@ const DEPENDENCY_FIELDS = new Set([
   "devDependencies",
   "peerDependencies",
   "optionalDependencies",
+  // These pin a version for whoever uses the package.
+  "overrides",
+  "resolutions",
 ]);
 
-/** Text that may name a package without importing it. */
+/** Text that may name a package without importing it. Hooks and Makefiles have no extension. */
 const READABLE =
-  /(^|\/)(\.[\w.-]+|[\w.-]+\.([cm]?[jt]sx?|json[c5]?|ya?ml|toml|sh|vue|svelte|astro|html))$/;
+  /(^|\/)(\.[\w.-]+|[\w-]+|(Docker|Container|Make)file\.[\w.-]+|[\w.-]+\.([cm]?[jt]sx?|json[c5]?|ya?ml|toml|sh|mk|vue|svelte|astro|html))$/;
 
 /** Files that mention packages without using them. */
-const IGNORED = /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml)$/;
+const IGNORED =
+  /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|[\w-]*(LICEN[CS]ES?|NOTICES?)|AUTHORS|CONTRIBUTORS|CHANGELOG|README)$/;
 
 /**
  * Settles what the import scan could not follow by looking for the name.
@@ -379,17 +403,56 @@ export function settleBlindSpots(
 ): UsageScan {
   const { scan } = question;
   if (scan.status === "determined" || mentionOutsideImports(question) !== undefined) return scan;
+  if (scan.reasons.some((reason) => mayBuildName(question, reason))) return scan;
   return { ...scan, status: "determined", reasons: [], blindSpots: scan.reasons };
 }
 
+/**
+ * Whether a computed import is written with a piece of the package's name, as in
+ * `import(side + "-pad")`. The whole name is then nowhere to be found.
+ */
+function mayBuildName(
+  { cwd, packageName, names }: Pick<ApiUseQuestion, "cwd" | "packageName" | "names">,
+  reason: string,
+): boolean {
+  const [, file, line] = /^(.+?):(\d+): a .*computed specifier/.exec(reason) ?? [];
+  if (file === undefined || line === undefined) return false;
+  let rows: string[];
+  try {
+    rows = readFileSync(join(cwd, file), "utf8").split("\n");
+  } catch {
+    return true;
+  }
+  // The call starts on this line; a formatter may put its argument on the next ones.
+  const text = rows.slice(Number(line) - 1, Number(line) + 2).join("\n");
+  const pieces = [...text.matchAll(/(["'`])(.*?)\1/g)].flatMap(([, , inside = ""]) =>
+    inside.split(/\$\{[^}]*\}/),
+  );
+  return pieces.some(
+    (piece) =>
+      piece.length > 2 &&
+      !/^[./]/.test(piece) &&
+      [packageName, ...names].some((name) => name.includes(piece)),
+  );
+}
+
+type MentionQuestion = Pick<ApiUseQuestion, "cwd" | "packageName" | "names" | "files" | "scan"> & {
+  /** The commands the package installs, which rarely carry its name. */
+  readonly commands?: readonly string[] | undefined;
+};
+
 /** Why something other than an import may use the package, or `undefined`. */
-export function mentionOutsideImports(
-  question: Pick<ApiUseQuestion, "cwd" | "packageName" | "names" | "files" | "scan">,
-): string | undefined {
-  const { cwd, packageName, names, files, scan } = question;
+export function mentionOutsideImports(question: MentionQuestion): string | undefined {
+  const { packageName } = question;
   if (LOADED_BY_CONVENTION.test(packageName)) {
     return `${packageName} looks like a plugin or shared config, which other tools load by name`;
   }
+  return mentionInFiles(question);
+}
+
+/** Where a file of the project names the package or runs one of its commands. */
+export function mentionInFiles(question: MentionQuestion): string | undefined {
+  const { cwd, packageName, names, files, scan, commands = [] } = question;
   if (files === undefined) {
     return "the project's files could not be listed, so a config file may name the package";
   }
@@ -409,7 +472,8 @@ export function mentionOutsideImports(
   for (const file of files) {
     if (!READABLE.test(file) || IGNORED.test(file)) continue;
     const path = join(cwd, file);
-    if (!existsSync(path)) continue;
+    // Git also lists submodules and links to directories, which have no text.
+    if (!existsSync(path) || statSync(path).isDirectory()) continue;
     let text: string;
     try {
       text = readFileSync(path, "utf8");
@@ -429,5 +493,68 @@ export function mentionOutsideImports(
       return `${place} names ${packageName} outside an import`;
     }
   }
+  const run = commandRun(cwd, files, commands);
+  return run && `${run.place} runs \`${run.command}\`, a command of ${packageName}`;
+}
+
+/** Files whose text is commands, or holds some. */
+const SHELL =
+  /(^|\/)(\.[\w-]+|[\w-]+|(Docker|Container|Make)file\.[\w.-]+|[\w.-]+\.(ya?ml|sh|mk|toml))$/;
+
+/** Fields of `package.json` that hold commands. */
+const COMMAND_FIELDS = ["scripts", "lint-staged", "husky", "simple-git-hooks", "gitHooks"];
+
+/** Where the project runs one of these commands. */
+export function commandRun(
+  cwd: string,
+  files: readonly string[],
+  commands: readonly string[],
+): { readonly command: string; readonly place: string; readonly script: boolean } | undefined {
+  for (const command of commands) {
+    const name = command.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const end = "(?=$|[\\s;&|\"'`)])";
+    // At the start of a command, after what may come before one: a separator,
+    // variables, or a program that runs another. Not `npm run <name>`: that is a script.
+    const asCommand = new RegExp(
+      "(?:^|[;&|(\"'`]|\\s--|^\\s*-|\\b(?:run|entry|command|script|cmd):\\s*[|>]?|\\b(?:RUN|CMD|npx|exec|dlx|bunx|yarn|pnpm|(?:yarn|pnpm|bun) run|time|env|cross-env|dotenv|c8|nyc)(?:\\s+-\\S+)*)" +
+        `\\s*(?:[A-Za-z_]\\w*=\\S*\\s+)*${name}${end}` +
+        `|node_modules/\\.bin/${name}${end}`,
+    );
+    const inCall = new RegExp(
+      `\\b(?:exec|spawn|fork)\\w*\\(\\s*["'\`](?:npx\\s+)?${name}${end}|node_modules/\\.bin/${name}${end}`,
+    );
+    for (const file of files) {
+      if (IGNORED.test(file)) continue;
+      const manifest = posix.basename(file) === "package.json";
+      const code = /\.[cm]?[jt]sx?$/.test(file);
+      if (!manifest && !code && !SHELL.test(file)) continue;
+      let text: string;
+      try {
+        text = readFileSync(join(cwd, file), "utf8");
+        if (manifest) {
+          const fields = JSON.parse(text) as Record<string, unknown>;
+          text = COMMAND_FIELDS.flatMap((field) => stringsIn(fields[field])).join("\n");
+        }
+      } catch {
+        continue;
+      }
+      const line = text
+        .split("\n")
+        .findIndex((row) => !(/^\s*#/.test(row) && !code) && (code ? inCall : asCommand).test(row));
+      if (line === -1) continue;
+      return {
+        command,
+        place: manifest ? `a script in ${file}` : `${file}:${String(line + 1)}`,
+        script: manifest,
+      };
+    }
+  }
   return undefined;
+}
+
+/** Every string inside a JSON value. */
+function stringsIn(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.values(value).flatMap(stringsIn);
 }

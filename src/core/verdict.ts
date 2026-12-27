@@ -82,8 +82,9 @@ const VERDICT_RANK: Readonly<Record<UpgradeVerdict, number>> = {
  *   that went unrun. Coverage is expected to: tests cannot run changed code the
  *   app never loads;
  * - otherwise an unknown about compatibility is `inconclusive`: whether
- *   something the project uses broke is the question, and it has no answer. The
- *   API of a package the project does not import is not part of it;
+ *   something the project uses broke is the question, and it has no answer. An
+ *   API that could not be read is not part of it when the project neither imports
+ *   nor names the package, though it still rules out `tested`;
  * - otherwise `tested` needs a passing build and tests that ran all the changed
  *   code. It merges when what the app loads was traced too, because code is not
  *   all a package can change;
@@ -127,11 +128,10 @@ export function deriveCheckVerdict(
     };
   }
 
-  const blocked = blockedVerdicts(
-    isImported(results)
-      ? codeUnknown
-      : codeUnknown.filter(({ check }) => check !== "api-surface" && check !== "type-compile"),
-  );
+  const open = codeUnknown.filter((result) => !isBesideThePoint(result, results));
+  const blocked = blockedVerdicts(open);
+  // Not a reason to doubt what the project uses, but no basis for a merge.
+  if (open.length < codeUnknown.length) blocked.add("tested");
   const coverage = results.find(
     (result) => result.category === "coverage" && result.status === "pass",
   );
@@ -158,7 +158,10 @@ export function deriveCheckVerdict(
     const passed = results.some(
       (result) => result.category === "build-test" && result.status === "pass",
     );
-    const ran = passed && coverage !== undefined && !blocked.has("tested");
+    // Tests cannot have run changed code when there was none to run: what changed
+    // may be a binary, a data file or a type.
+    const measured = coverage !== undefined && coverage.coverage?.entries.length !== 0;
+    const ran = passed && measured && !blocked.has("tested");
     const verdict = ran && uncovered.length === 0 ? "tested" : "untested";
     const mayMerge = ran && (uncovered.length === 0 || options.allowUncoveredMerge === true);
     const traced = !codeUnknown.some((result) => result.category === "reachability");
@@ -188,11 +191,19 @@ export function deriveCheckVerdict(
   return inconclusive(dedupe(reasons), "review");
 }
 
-/** Whether the project imports the package, assumed when no check settled it. */
-function isImported(results: readonly CheckResult[]): boolean {
-  return !results.some(
-    ({ check, status, imported }) =>
-      check === "app-usage" && status === "pass" && imported === false,
+/**
+ * Whether an unknown about a package's API says nothing about this project.
+ *
+ * That takes a package the project neither imports nor names anywhere, and a
+ * comparison that found no break. A known break that something else may use is
+ * an open question, whoever imports the package.
+ */
+function isBesideThePoint(unknown: CheckResult, results: readonly CheckResult[]): boolean {
+  if (unknown.check !== "api-surface" && unknown.check !== "type-compile") return false;
+  if (unknown.knownBreak === true) return false;
+  return results.some(
+    ({ check, status, imported, named }) =>
+      check === "app-usage" && status === "pass" && imported === false && named === undefined,
   );
 }
 

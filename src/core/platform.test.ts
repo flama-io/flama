@@ -42,6 +42,19 @@ it.each([
   expect(isElsewhere(entry)).toBe(expected);
 });
 
+it("knows a removed package was made for another machine", () => {
+  writeFileSync(join(root, "package-lock.json"), JSON.stringify({ packages: {} }));
+  const removed = (os: string): boolean => {
+    const lockfilePath = "node_modules/native";
+    const change = { name: "native", lockfilePath, madeFor: { os: [os], cpu: undefined } };
+    return packagesForOtherMachines(root, [change as unknown as PackageChange], LINUX).has(
+      lockfilePath,
+    );
+  };
+  expect(removed("darwin")).toBe(true);
+  expect(removed("linux")).toBe(false);
+});
+
 it("leaves nothing out when the lockfile cannot be read", () => {
   const change = { name: "native", lockfilePath: "node_modules/native" } as PackageChange;
   expect(packagesForOtherMachines(root, [change], LINUX).size).toBe(0);

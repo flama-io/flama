@@ -175,13 +175,17 @@ The verdict says what the checks found, and only two can `merge`:
   It is a review when Flama could not trace what your application loads, because a package can also
   change files that are not code.
 - `untested`: nothing you use broke, but the tests do not show it. Your base branch may already
-  fail, no test may load the package, or some changed code did not run. Always a review, with what
+  fail, no test may load the package, some changed code did not run, or no code changed at all (only a
+  binary or a data file did). Always a review, with what
   was missed, unless you [opt in](configuration.md) to merging unrun code.
-- `breaking`: something you use broke, or your build or tests fail only with the upgrade.
+- `breaking`: something you use broke, a script runs a command the new version dropped, or your
+  install, build or tests fail only with the upgrade.
 - `inconclusive`: Flama could not tell whether something you use broke.
 
 A package your project never imports, such as a dependency of a dependency, does not make the answer
-`inconclusive` when its API cannot be read. Your build and tests are what speak for it.
+`inconclusive` when its API cannot be read, though it cannot be `tested` either. It does when Flama
+found that the package broke something and another installed package may use it, or when your project
+names the package outside an import: in a config file, or in a script that runs its command.
 
 Flama never merges anything. A `merge` decision means "nothing in the checks asks for a
 review", which is not the same as "this is safe".

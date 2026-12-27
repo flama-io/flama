@@ -8,6 +8,8 @@
  * them apart, so that the compiler can settle the first kind.
  */
 
+import { ts } from "ts-morph";
+
 import type { ApiExport, BreakingChange, FunctionSignature, Parameter } from "../types.js";
 
 /** Whether a change can be seen by code that is already compiled. */
@@ -43,9 +45,47 @@ export function changesRuntime(change: BreakingChange): boolean {
     if (before.declaration !== "enum" || after.declaration !== "enum") return true;
     return before.members.some((member) => !after.members.includes(member));
   }
-  // A value of another type, or of the same type spelled another way: the text
-  // does not say which.
+  if (before.kind === "constant" && after.kind === "constant") {
+    return valueChanged(before.valueType, after.valueType);
+  }
   return false;
+}
+
+/**
+ * Whether a constant's type says its value is another one.
+ *
+ * Most differences are the same type spelled another way, and the text does not
+ * say which. A member that is gone and a string that became a number are clear.
+ */
+function valueChanged(before: string, after: string): boolean {
+  const [had, has] = [membersOf(before), membersOf(after)];
+  if (had !== undefined && has !== undefined) return [...had].some((name) => !has.has(name));
+  const [was, is] = [primitiveOf(before), primitiveOf(after)];
+  return was !== undefined && is !== undefined && was !== is;
+}
+
+/** The names in an object type written out in full, such as `{ a: string }`. */
+function membersOf(type: string): ReadonlySet<string> | undefined {
+  const source = ts.createSourceFile("type.ts", `type T = ${type};`, ts.ScriptTarget.Latest);
+  const [statement] = source.statements;
+  if (statement === undefined || !ts.isTypeAliasDeclaration(statement)) return undefined;
+  if (!ts.isTypeLiteralNode(statement.type)) return undefined;
+  const names = new Set<string>();
+  for (const member of statement.type.members) {
+    // An index signature or a computed name may stand for any member.
+    if (member.name === undefined || ts.isComputedPropertyName(member.name)) return undefined;
+    names.add(member.name.getText(source).replace(/^["']|["']$/g, ""));
+  }
+  return names;
+}
+
+/** The primitive a type is, or is a literal of. */
+function primitiveOf(type: string): string | undefined {
+  const text = type.trim();
+  if (/^(string|number|boolean|bigint|symbol)$/.test(text)) return text;
+  if (/^("[^"]*"|'[^']*')$/.test(text)) return "string";
+  if (/^-?\d[\d.e+-]*$/i.test(text)) return "number";
+  return /^(true|false)$/.test(text) ? "boolean" : undefined;
 }
 
 /** Interfaces and aliases leave nothing behind when compiled. */

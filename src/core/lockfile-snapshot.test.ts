@@ -26,6 +26,9 @@ function entry(fields: Partial<LockfileEntry>): LockfileEntry {
     dev: fields.dev ?? false,
     optional: fields.optional ?? false,
     dependencies: fields.dependencies ?? new Set<string>(),
+    commands: fields.commands ?? new Set<string>(),
+    os: fields.os,
+    cpu: fields.cpu,
   };
 }
 

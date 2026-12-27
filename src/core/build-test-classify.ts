@@ -151,6 +151,21 @@ export function classifyBuildTest(records: BuildTestRecords): BuildTestVerdict {
     reasons,
   });
 
+  // Whether the packages install is a question of its own: tests that fail on the
+  // base branch have no part in it.
+  const failsToInstall = (side: readonly StepRecord[] | undefined): boolean =>
+    side?.some((run) => run.step === "install" && isFailed(run) && !isInterrupted(run)) === true;
+  const baseInstalls = records.base.some((run) => run.step === "install" && !isFailed(run));
+  if (baseInstalls && failsToInstall(records.pr) && failsToInstall(records.prRerun)) {
+    return {
+      status: "fail",
+      evidence:
+        "the PR's packages do not install (install) and fail again on the single re-run, " +
+        "while the base branch's do",
+      reasons: ["`npm ci` fails on the PR side only"],
+    };
+  }
+
   // The base side first: an upgrade cannot be blamed for what already fails
   // there, and a base that cannot be installed, built or tested cleanly says
   // nothing about the PR either way.

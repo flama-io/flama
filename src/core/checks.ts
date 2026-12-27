@@ -377,11 +377,14 @@ async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
         evidence: `${what}, but none that the project uses: ${use.detail}`,
       };
     }
-    return unknown(
-      "api-surface",
-      `${what}, and whether that affects the project could not be decided: ${use.detail}`,
-      [use.detail],
-    );
+    return {
+      ...unknown(
+        "api-surface",
+        `${what}, and whether that affects the project could not be decided: ${use.detail}`,
+        [use.detail],
+      ),
+      knownBreak: true,
+    };
   }
   if (verification.verdict.outcome === "error") {
     return unknown(

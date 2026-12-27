@@ -203,7 +203,8 @@ function toCompilerOptions(parsed: ts.ParsedCommandLine, configDir: string): TsC
   }
   return {
     strict: options.strict === true,
-    allowJs: options.allowJs === true,
+    // TypeScript turns `allowJs` on with `checkJs`, unless it is set to false.
+    allowJs: options.allowJs ?? options.checkJs === true,
     checkJs: options.checkJs === true,
     target: enumName(ts.ScriptTarget, options.target),
     module: enumName(ts.ModuleKind, options.module),

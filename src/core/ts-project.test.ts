@@ -495,6 +495,18 @@ describe("resolving an import", () => {
     });
   });
 
+  it.each([
+    [{ checkJs: true }, true],
+    [{ checkJs: true, allowJs: false }, false],
+    [{ checkJs: false }, false],
+  ])("reads whether JavaScript is part of the project from %j", (compilerOptions, expected) => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ compilerOptions }),
+      "src/index.ts": "export {};\n",
+    });
+    expect(loadTsProject(root).compilerOptions.allowJs).toBe(expected);
+  });
+
   it("never maps an unmapped `@/...` shortcut onto a package", () => {
     const root = app({
       "tsconfig.json": JSON.stringify({}),

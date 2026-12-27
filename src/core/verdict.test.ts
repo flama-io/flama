@@ -20,6 +20,7 @@ import type {
   CheckResult,
   CheckStatus,
   CheckVerdict,
+  CoverageReport,
   UpgradeVerdict,
 } from "../types.js";
 
@@ -553,6 +554,48 @@ describe("deriveCheckVerdict — untested", () => {
     expect(verdictFor(undefined).verdict).toBe("inconclusive");
     // Without an answer about the imports, "not imported" is not known either.
     expect(verdictFor(false, "unknown").verdict).toBe("inconclusive");
+  });
+
+  it("keeps the question open when something may use what broke", () => {
+    const verdictFor = (usage: Partial<CheckResult>, api: Partial<CheckResult>) =>
+      deriveCheckVerdict([
+        result("app-usage", "compatibility", "pass", { imported: false, ...usage }),
+        result("api-surface", "compatibility", "unknown", api),
+      ]).verdict;
+
+    expect(verdictFor({}, {})).toBe("untested");
+    expect(verdictFor({}, { knownBreak: true })).toBe("inconclusive");
+    expect(verdictFor({ named: "a script in package.json runs `tool`" }, {})).toBe("inconclusive");
+  });
+
+  it("does not call an upgrade tested when its API could not be read", () => {
+    const verdict = deriveCheckVerdict([
+      result("app-usage", "compatibility", "pass", { imported: false }),
+      result("api-surface", "compatibility", "unknown"),
+      result("build-test", "build-test", "pass"),
+      result("coverage", "coverage", "pass"),
+    ]);
+    expect(verdict).toMatchObject({ verdict: "untested", decision: "review" });
+  });
+
+  it("does not call an upgrade tested when there was no changed code to run", () => {
+    const verdictFor = (entries: CoverageReport["entries"]) =>
+      deriveCheckVerdict([
+        ...settled,
+        result("build-test", "build-test", "pass"),
+        result("coverage", "coverage", "pass", {
+          coverage: {
+            entries,
+            run: entries.length,
+            notRun: 0,
+            unknown: 0,
+            reachabilityNarrowed: false,
+            dumps: 1,
+          },
+        }),
+      ]);
+    expect(verdictFor([])).toMatchObject({ verdict: "untested", decision: "review" });
+    expect(verdictFor([{} as CoverageReport["entries"][number]]).verdict).toBe("tested");
   });
 
   it("is still breaking when a check of a package nobody imports fails", () => {

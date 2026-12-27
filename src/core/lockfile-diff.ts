@@ -76,6 +76,12 @@ export interface PackageChange {
   readonly alias: string | undefined;
   /** True when the version held still but the pinned bytes moved. */
   readonly integrityChanged: boolean;
+  /** Commands the project can run from this instance, in either version. */
+  readonly commands?: readonly string[];
+  /** The ones no installed package provides any more. */
+  readonly lostCommands?: readonly string[];
+  /** For a removed optional package: the `os` and `cpu` it was made for. */
+  readonly madeFor?: { readonly os: unknown; readonly cpu: unknown };
 }
 
 /** The comparison: a list of changes, or why there is no list. */
@@ -215,6 +221,9 @@ export function diffLockfiles(
     paths.add(path);
   }
 
+  const provided = new Set(
+    [...head.entries].flatMap(([path, entry]) => (isLinkedPath(path) ? [...entry.commands] : [])),
+  );
   const changes: PackageChange[] = [];
   // Head first: an instance that only the base has is looked up there instead.
   const sides: readonly ReadonlyMap<string, LockfileEntry>[] = [head.entries, base.entries];
@@ -228,7 +237,7 @@ export function diffLockfiles(
     if (before !== undefined && after !== undefined) {
       const change = changedInstance(path, before, after, sides, rootManifestKeys);
       if (change !== undefined) {
-        changes.push(change);
+        changes.push({ ...change, ...commandsOf(path, before, after, provided) });
       }
       continue;
     }
@@ -247,6 +256,10 @@ export function diffLockfiles(
       lockfilePath: path,
       alias: aliasOf(path, entry),
       integrityChanged: false,
+      ...commandsOf(path, before, after, provided),
+      ...(after === undefined && entry.optional && (entry.os ?? entry.cpu) !== undefined
+        ? { madeFor: { os: entry.os, cpu: entry.cpu } }
+        : {}),
     });
   }
 
@@ -254,6 +267,27 @@ export function diffLockfiles(
     (left, right) =>
       left.lockfilePath.localeCompare(right.lockfilePath) || left.name.localeCompare(right.name),
   );
+}
+
+/** Whether npm links the instance's commands where the project's scripts find them. */
+function isLinkedPath(path: string): boolean {
+  return path.startsWith("node_modules/") && !path.includes("/node_modules/");
+}
+
+/** The commands an instance provides, and the ones that went with the change. */
+function commandsOf(
+  path: string,
+  before: LockfileEntry | undefined,
+  after: LockfileEntry | undefined,
+  provided: ReadonlySet<string>,
+): Pick<PackageChange, "commands" | "lostCommands"> {
+  if (!isLinkedPath(path)) return {};
+  const commands = [...new Set([...(before?.commands ?? []), ...(after?.commands ?? [])])];
+  const lostCommands = [...(before?.commands ?? [])].filter((command) => !provided.has(command));
+  return {
+    ...(commands.length > 0 ? { commands } : {}),
+    ...(lostCommands.length > 0 ? { lostCommands } : {}),
+  };
 }
 
 /** The change to one instance present on both sides, or nothing if identical. */

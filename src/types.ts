@@ -618,6 +618,17 @@ export interface CheckResult {
    */
   readonly imported?: boolean;
   /**
+   * For an `app-usage` check of a package no file imports: where the project
+   * names it all the same, such as an npm script that runs its command.
+   */
+  readonly named?: string;
+  /**
+   * For an unknown `api-surface` check: the package did break something, and
+   * what may use it could not be ruled out. Without it, nothing is known to
+   * have broken.
+   */
+  readonly knownBreak?: boolean;
+  /**
    * What the change does to the application, one entry per effect found.
    *
    * Present even on a passing check: a change in an export the app provably

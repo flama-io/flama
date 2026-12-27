@@ -411,7 +411,12 @@ export async function runBuildTestCheck(
     };
 
     /** Runs install, the allowed rebuilds, the build and the test, in order. */
-    const runSide = async (side: Side, dir: string, attempt: number): Promise<SideRun> => {
+    const runSide = async (
+      side: Side,
+      dir: string,
+      attempt: number,
+      installOnly = false,
+    ): Promise<SideRun> => {
       const records: StepRecord[] = [];
       const installArgs = [
         "ci",
@@ -440,6 +445,7 @@ export async function runBuildTestCheck(
       if (!finished) {
         return { records, problem: stopped(side, records, `the ${side} side's install`) };
       }
+      if (installOnly) return { records, problem: undefined };
       for (const name of plan.allowedInstallScripts) {
         if (!existsSync(join(dir, "node_modules", name))) {
           continue;
@@ -474,8 +480,21 @@ export async function runBuildTestCheck(
     const baseRun = await runSide("base", baseDir, 1);
     if (!isSideClean(baseRun.records)) {
       // Whatever the base did, the classifier explains it — a failure, a
-      // timeout, a side that stopped before its test, a lost outcome.
-      return toCheckResult(classifyBuildTest({ base: baseRun.records, pr: [] }));
+      // timeout, a side that stopped before its test, a lost outcome. One thing
+      // can still be compared: whether the PR installs, when the base does.
+      const [install] = baseRun.records;
+      if (install === undefined || isFailed(install)) {
+        return toCheckResult(classifyBuildTest({ base: baseRun.records, pr: [] }));
+      }
+      const pr = (await runSide("pr", prDir, 1, true)).records;
+      const again = pr.some((record) => isFailed(record) && !isInterrupted(record));
+      return toCheckResult(
+        classifyBuildTest({
+          base: baseRun.records,
+          pr,
+          ...(again ? { prRerun: (await runSide("pr", prDir, 2, true)).records } : {}),
+        }),
+      );
     }
     if (baseRun.problem !== undefined) {
       return unknown("build-test", `${baseRun.problem}, so the base side was not established`, [
