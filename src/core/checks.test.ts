@@ -43,7 +43,7 @@ import {
   type CheckRunner,
 } from "./checks.js";
 import { deriveCheckVerdict } from "./verdict.js";
-import { startFakeRegistry, type FakeRegistry } from "./fake-registry.js";
+import { makeTarballFromEntries, startFakeRegistry, type FakeRegistry } from "./fake-registry.js";
 import { resetTypeCompileCache, typeCompileComparison } from "./type-compile-cache.js";
 import type { ChangedPackagesResult } from "./lockfile-diff.js";
 import type { GitOutcome } from "./git.js";
@@ -297,6 +297,30 @@ describe("a check that cannot answer", () => {
 });
 
 describe("the API surface check", () => {
+  it("answers unknown with the refusal reason when the new tarball has a hostile entry", async () => {
+    const registry = await startFakeRegistry();
+    openRegistries.push(registry);
+    await publish(registry, "1.0.0");
+    await registry.addVersion("left-pad", {
+      version: "1.3.0",
+      files: { "package.json": "{}" },
+      servedBytes: await makeTarballFromEntries([
+        { path: "package/package.json", type: "File", contents: "{}" },
+        { path: "package/escape", type: "SymbolicLink", linkpath: "../../../../etc/passwd" },
+      ]),
+    });
+
+    const context = { ...contextFor(), registryUrl: registry.url };
+    const results = await runChecks(context, {});
+    const api = results.find((result) => result.check === "api-surface");
+
+    // The archive is refused, and the check that needed it says so: `unknown`
+    // naming the entry, never a pass and never a crash.
+    expect(api?.status).toBe("unknown");
+    expect(api?.evidence).toContain("unsafe");
+    expect(api?.reasons?.join(" ")).toContain("package/escape");
+  });
+
   it("passes and names the versions it compared", async () => {
     const registry = await startFakeRegistry();
     openRegistries.push(registry);
