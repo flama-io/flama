@@ -1,11 +1,14 @@
 import { verifyUpgrade } from "./analyzer.js";
 import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
-import { runAppUsageCheck } from "./check-app-usage.js";
+import type { SharedWork } from "./shared-work.js";
+import { assessApiUse, type ApiUse } from "./api-usage.js";
+import { namesToScan, runAppUsageCheck, scanAppUsageForChange } from "./check-app-usage.js";
 import { runBuildOutputCheck, BUILD_OUTPUT_TIMEOUT_MS } from "./check-build-output.js";
 import { runReachabilityCheck, REACHABILITY_TIMEOUT_MS } from "./check-reachability.js";
 import { runTypeCompileCheck } from "./check-type-compile.js";
 import { TYPE_COMPILE_TIMEOUT_MS } from "./type-compile-compare.js";
 import { runCoverageCheck, COVERAGE_TIMEOUT_MS } from "./check-coverage.js";
+import { gitWorkingFiles } from "./git.js";
 import { runTrustCheck } from "./check-trust.js";
 import { runPrContentsCheck } from "./check-pr-contents.js";
 import { resolvePackage } from "./package-source.js";
@@ -59,6 +62,8 @@ export interface CheckContext {
   readonly checkTimeoutMs?: number;
   /** Emit per-step detail on stderr. */
   readonly verbose?: boolean;
+  /** Work shared by every package of the run; without it each check does its own. */
+  readonly shared?: SharedWork;
   /**
    * The merge policy read from the base ref (`core/policy.ts`), or `undefined`
    * when the caller has not read one.
@@ -116,7 +121,10 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
   {
     id: "build-test",
     summary: "the application still builds and its tests still pass",
-    run: runBuildTestCheck,
+    // Its answer is about the project, so every package gets the same one.
+    run: (context) =>
+      context.shared?.once("build-test", () => runBuildTestCheck(context)) ??
+      runBuildTestCheck(context),
     timeoutMs: BUILD_TEST_TIMEOUT_MS,
   },
   {
@@ -163,9 +171,11 @@ export type CheckOverrides = Partial<Record<CheckId, CheckRunner>>;
 export async function runChecks(
   context: CheckContext,
   overrides: CheckOverrides = {},
+  only?: (definition: CheckDefinition) => boolean,
 ): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
   for (const definition of CHECK_DEFINITIONS) {
+    if (only !== undefined && !only(definition)) continue;
     const runner = overrides[definition.id] ?? definition.run;
     context.log(`checking ${definition.id}: ${definition.summary}`);
     results.push(
@@ -272,6 +282,17 @@ async function withTimeout(
 async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
   const { change, cwd, verbose, registryUrl, cacheDir } = context;
 
+  if (isPresenceChange(change)) {
+    return {
+      check: "api-surface",
+      category: "compatibility",
+      status: "pass",
+      evidence:
+        change.kind === "added"
+          ? `${change.name} is new here, so nothing relied on an earlier version of it`
+          : `${change.name} was removed, so there is no new API; app-usage says whether the project still needs it`,
+    };
+  }
   const guard = unversionedChange("api-surface", change);
   if (guard !== undefined) {
     return guard;
@@ -333,15 +354,34 @@ async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
           `information, not a break`,
       };
     }
-    return {
-      check: "api-surface",
-      category: "compatibility",
-      status: "fail",
-      evidence:
-        `${change.name} ${change.toVersion} breaks ${String(count)} ` +
-        `${count === 1 ? "export" : "exports"} the project may use` +
-        (symbols.length > 0 ? ` (${symbols})` : ""),
-    };
+    const what =
+      `${change.name} ${change.toVersion} breaks ${String(count)} ` +
+      `${count === 1 ? "export" : "exports"}` +
+      (symbols.length > 0 ? ` (${symbols})` : "");
+    const use = await apiUse(context, verification);
+    if (use.status === "used") {
+      return {
+        check: "api-surface",
+        category: "compatibility",
+        status: "fail",
+        evidence:
+          `${what}, and the project uses ${use.symbols.join(", ")} ` +
+          `at ${use.locations.join(", ")}`,
+      };
+    }
+    if (use.status === "unused") {
+      return {
+        check: "api-surface",
+        category: "compatibility",
+        status: "pass",
+        evidence: `${what}, but none that the project uses: ${use.detail}`,
+      };
+    }
+    return unknown(
+      "api-surface",
+      `${what}, and whether that affects the project could not be decided: ${use.detail}`,
+      [use.detail],
+    );
   }
   if (verification.verdict.outcome === "error") {
     return unknown(
@@ -358,6 +398,32 @@ async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
     evidence: `the API of ${change.name} could not be compared: ${verification.verdict.message}`,
     reasons: verification.verdict.reasons.map((reason) => describeInconclusiveReason(reason)),
   };
+}
+
+/** Whether this project uses any of the exports that broke. */
+async function apiUse(context: CheckContext, verification: VerificationResult): Promise<ApiUse> {
+  const { change, cwd } = context;
+  try {
+    const files = await gitWorkingFiles(cwd);
+    return await assessApiUse({
+      cwd,
+      packageName: change.name,
+      names: namesToScan(change.name, change.alias),
+      lockfilePath: change.lockfilePath,
+      changes: verification.breakingChanges,
+      readFromTypes: verification.basis !== "javascript",
+      scan: await scanAppUsageForChange(cwd, change),
+      files: files.ok ? files.value : undefined,
+      compilesClean: async () => {
+        // Without declarations the compiler has nothing to object to.
+        if (verification.basis === "javascript") return false;
+        const comparison = await typeCompileComparison(context);
+        return comparison.status === "compared" && comparison.diff?.newErrors.length === 0;
+      },
+    });
+  } catch (error) {
+    return { status: "unknown", detail: error instanceof Error ? error.message : String(error) };
+  }
 }
 
 /**
@@ -398,6 +464,14 @@ async function typeOnlySurfaceWithoutNewError(
   }
   const comparison = await typeCompileComparison(context);
   return comparison.status === "compared" && (comparison.diff?.newErrors ?? []).length === 0;
+}
+
+/** Whether a dependency came or went, so that it has one version and not two. */
+export function isPresenceChange(change: PackageChange): boolean {
+  if (change.workspace) return false;
+  return change.kind === "added"
+    ? change.toVersion !== undefined
+    : change.kind === "removed" && change.fromVersion !== undefined;
 }
 
 /**

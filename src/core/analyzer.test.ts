@@ -76,6 +76,7 @@ function storeVerification(
 ): void {
   setCachedVerification(database, packageName, fromVersion, toVersion, {
     analyzerVersion: ANALYZER_VERSION,
+    surroundings: "none",
     value,
   } as unknown as JsonValue);
 }
@@ -396,6 +397,7 @@ describe("verifyUpgrade — caching", () => {
     expect(result.verdict.outcome).toBe("unsafe");
     expect(getCachedSurface(db, "fixture-upgrade", "2.0.0")?.surface).toMatchObject({
       analyzerVersion: ANALYZER_VERSION,
+      surroundings: "none",
     });
   });
 
@@ -435,7 +437,10 @@ describe("verifyUpgrade — caching", () => {
 
     const cached = getCachedVerification(db, "fixture-upgrade", "1.0.0", "2.0.0");
     expect(cached).not.toBeNull();
-    expect(cached?.result).toMatchObject({ analyzerVersion: ANALYZER_VERSION });
+    expect(cached?.result).toMatchObject({
+      analyzerVersion: ANALYZER_VERSION,
+      surroundings: "none",
+    });
     expect(storedValue(db, "fixture-upgrade", "1.0.0", "2.0.0")).toMatchObject({
       packageName: "fixture-upgrade",
       candidateVersion: "2.0.0",
@@ -444,7 +449,10 @@ describe("verifyUpgrade — caching", () => {
 
     const currentSurface = getCachedSurface(db, "fixture-upgrade", "1.0.0");
     expect(currentSurface).not.toBeNull();
-    expect(currentSurface?.surface).toMatchObject({ analyzerVersion: ANALYZER_VERSION });
+    expect(currentSurface?.surface).toMatchObject({
+      analyzerVersion: ANALYZER_VERSION,
+      surroundings: "none",
+    });
     expect(surfaceValue(currentSurface?.surface)).toMatchObject({ version: "1.0.0" });
     const targetSurface = getCachedSurface(db, "fixture-upgrade", "2.0.0");
     expect(targetSurface).not.toBeNull();
@@ -725,7 +733,7 @@ function setCachedSurfaceStub(
     .run(
       packageName,
       version,
-      JSON.stringify({ analyzerVersion: ANALYZER_VERSION, value: surface }),
+      JSON.stringify({ analyzerVersion: ANALYZER_VERSION, surroundings: "none", value: surface }),
       new Date().toISOString(),
     );
 }

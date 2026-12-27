@@ -381,9 +381,8 @@ function collectExports(
     context.log.add(skip);
   }
 
-  const defaultExport = collectDefaultExport(sourceFile, checker, context);
-  if (defaultExport !== undefined) {
-    push(defaultExport);
+  for (const api of collectDefaultExport(sourceFile, checker, context)) {
+    push(api);
   }
 
   /** Interface name -> merged declarations, recorded at first occurrence. */

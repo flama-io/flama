@@ -141,6 +141,17 @@ export function assessCompatibility(options: {
     }
   }
 
+  const [blindSpot] = scan.blindSpots ?? [];
+  if (blindSpot !== undefined) {
+    findings.push({
+      status: "information",
+      kind: "exports",
+      message: `${String(scan.blindSpots?.length ?? 0)} place(s) in the app could not be followed, and no file of the project names ${packageName} there`,
+      locations: [],
+      reasons: [blindSpot],
+    });
+  }
+
   findings.push(...findingsForDifferences({ packageName, to, differences, scan, app, usage }));
 
   if (typecheck.status === "inconclusive") {
@@ -230,7 +241,7 @@ export function assessCompatibility(options: {
   usageLines.push(
     `module forms: ${from.name} ${moduleFormsOf(from).note} -> ${to.name} ${moduleFormsOf(to).note}`,
   );
-  if (typecheck.status === "not-applicable") {
+  if (typecheck.status === "not-applicable" && scan.imports.length > 0) {
     usageLines.push("the app has no TypeScript program, so no typecheck was run");
   }
 

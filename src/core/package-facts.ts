@@ -158,19 +158,28 @@ function collectExports(
   }
   if (isRecord(value)) {
     for (const [key, nested] of Object.entries(value)) {
-      collectExports(nested, subpath, key, targets);
+      // `{"require": {"default": "./a.cjs"}}`: the file is reached through
+      // `require`, which `default` alone would not say.
+      const inherited = LOADER_CONDITIONS.has(condition) && GENERIC_CONDITIONS.has(key);
+      collectExports(nested, subpath, inherited ? condition : key, targets);
     }
   }
 }
 
-/** Reads the `exports` field into one record per public subpath. */
+/**
+ * Reads the `exports` field into one record per public subpath.
+ *
+ * `"exports": "./index.js"` and `"exports": {"import": "./index.js"}` are short
+ * for the same thing under `"."`.
+ */
 function readExports(value: unknown): ExportsSubpath[] {
-  if (!isRecord(value)) {
+  if (value === undefined || value === null) {
     return [];
   }
+  const short = !isRecord(value) || Object.keys(value).every((key) => !key.startsWith("."));
+  const map: Record<string, unknown> = short ? { ".": value } : value;
   const subpaths: ExportsSubpath[] = [];
-  for (const [key, nested] of Object.entries(value)) {
-    const subpath = key.startsWith(".") ? key : `./${key}`;
+  for (const [subpath, nested] of Object.entries(map)) {
     const targets: ExportsTarget[] = [];
     collectExports(nested, subpath, "default", targets);
     if (targets.length > 0) {
@@ -181,8 +190,19 @@ function readExports(value: unknown): ExportsSubpath[] {
 }
 
 /** The condition names that mean "this file is CommonJS" / "this file is ESM". */
-const CJS_CONDITIONS = new Set(["require", "module", "node-require"]);
-const ESM_CONDITIONS = new Set(["import", "node-import"]);
+const CJS_CONDITIONS = new Set(["require", "node-require"]);
+const ESM_CONDITIONS = new Set(["import", "node-import", "module"]);
+/** Conditions that say how a file is loaded, whatever is nested under them. */
+const LOADER_CONDITIONS = new Set([...CJS_CONDITIONS, ...ESM_CONDITIONS]);
+/** Conditions Node follows for both `import` and `require`. */
+const GENERIC_CONDITIONS = new Set(["default", "node"]);
+
+/** Whether a file is ES module code, by the rules Node applies to its name. */
+function isEsmFile(target: string, facts: PackageFacts): boolean {
+  if (target.endsWith(".mjs")) return true;
+  if (target.endsWith(".cjs")) return false;
+  return facts.moduleType === "module";
+}
 
 /**
  * Which module forms the manifest can be loaded through.
@@ -200,16 +220,14 @@ export function moduleFormsOf(facts: PackageFacts): ModuleForms {
     const targets = subpath?.targets ?? [];
     const cjs = targets.some(
       (target) =>
-        !target.target.endsWith(".mjs") &&
-        (CJS_CONDITIONS.has(target.condition) ||
-          (target.condition === "default" && facts.moduleType !== "module")),
+        (CJS_CONDITIONS.has(target.condition) && !target.target.endsWith(".mjs")) ||
+        (GENERIC_CONDITIONS.has(target.condition) && !isEsmFile(target.target, facts)),
     );
     const esm =
       targets.some(
         (target) =>
-          !target.target.endsWith(".cjs") &&
-          (ESM_CONDITIONS.has(target.condition) ||
-            (target.condition === "default" && facts.moduleType === "module")),
+          // `import` loads CommonJS files too.
+          ESM_CONDITIONS.has(target.condition) || GENERIC_CONDITIONS.has(target.condition),
       ) ||
       (facts.moduleType === "module" && cjs === false && targets.length > 0);
     return {
@@ -228,7 +246,11 @@ export function moduleFormsOf(facts: PackageFacts): ModuleForms {
     return { esm: true, cjs: false, note: 'type is "module"' };
   }
   if (facts.main === undefined && facts.module === undefined) {
-    return { esm: false, cjs: false, note: "the manifest declares no entry point" };
+    // Node then loads `index.js`. A package that only names its types may have
+    // nothing to load at all, so nothing is claimed about it.
+    return facts.types !== undefined || facts.name.startsWith("@types/")
+      ? { esm: false, cjs: false, note: "the manifest declares no entry point" }
+      : { esm: true, cjs: true, note: "loaded through index.js" };
   }
   return {
     esm: true,

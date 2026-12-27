@@ -170,6 +170,7 @@ function checkLines(checks: readonly CheckResult[]): string[] {
 
 /** The verdict line of one package block. */
 function packageVerdictLine(report: CheckRunReport["packages"][number]): string {
+  if (report.notInstallable !== undefined) return chalk.dim("  not compared on this machine");
   const { verdict } = report.verdict;
   const style = VERDICT_STYLE[verdict];
   return `${style.bold(`  ${verdict} — ${report.verdict.decision}`)}`;

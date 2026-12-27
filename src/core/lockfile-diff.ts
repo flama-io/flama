@@ -397,12 +397,26 @@ function parseLockfileOrBlocker(
     : { ok: false, blocker: { kind: "lockfile-unsupported", path, detail: parsed.detail } };
 }
 
-/** Names of entries that come from a git repository or a file on disk. */
+/**
+ * Names of entries that come from a git repository or a file on disk and that
+ * this change touches. One pinned to the same source on both sides is not part of
+ * the upgrade, so it does not stop the rest from being checked.
+ */
 function unpublishableNames(base: LockfileSnapshot, head: LockfileSnapshot): string[] {
   const names = new Set<string>();
+  const same = (path: string): boolean => {
+    const [before, after] = [base.entries.get(path), head.entries.get(path)];
+    return (
+      before !== undefined &&
+      after !== undefined &&
+      before.version === after.version &&
+      before.resolved === after.resolved &&
+      before.integrity === after.integrity
+    );
+  };
   for (const snapshot of [base, head]) {
     for (const [path, entry] of snapshot.entries) {
-      if (isRemoteDependency(entry)) {
+      if (isRemoteDependency(entry) && !same(path)) {
         names.add(nameOf(path, entry));
       }
     }

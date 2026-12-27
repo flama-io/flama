@@ -16,6 +16,25 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 | `trust`        | Are the release's scripts, provenance, signatures, dependencies and age as expected? |
 | `pr-contents`  | Does the pull request change only what a dependency update may change?               |
 
+## Packages that came or went
+
+An upgrade often adds or removes packages that your dependencies need. These have no two versions to
+compare, so the checks ask something else:
+
+- **added:** nothing relied on an earlier version, so `api-surface` and `app-usage` pass;
+- **removed:** `breaking` if your code still imports it, with the file and line.
+
+`type-compile` compiles your project with and without the package, and `coverage` counts all of its
+code as changed. `trust` asks for a review of every new package.
+
+## Packages for other machines
+
+Tools with native parts publish one package per operating system and processor, and npm installs only
+the one that fits. The others are in your lockfile but cannot be loaded or compared here. For those,
+Flama checks only where they come from (trust), marks them `not compared on this machine` and lists
+them by name. The verdict is about the packages that can be compared. If you ship to another system
+than the one your CI runs on, run Flama there too.
+
 ## API surface
 
 1. **Detect the installed version.** Flama reads the version actually installed in your
@@ -61,7 +80,18 @@ answer says `unknown` and gives the reason. It never counts as a pass.
    Type comparison is textual over rendered type signatures, with top-level union parsing. It is a
    heuristic, not a subtyping proof: anything it cannot _prove_ safe is reported as breaking.
 
-5. **Cache and report.** Results are cached in a local SQLite database keyed by
+5. **Ask whether your project uses what broke.** A broken export is only a break for a project that
+   takes it:
+   - your code uses it: `breaking`, with the file and line. When only types changed, a TypeScript
+     project that still compiles is not broken by them, and a JavaScript project gets
+     `inconclusive`;
+   - nothing in your project can reach it: a note, not a break. That needs every import to be read,
+     no other installed package that depends on it, and no script or config file that names the
+     package. If your code imports other exports of the package, the project must also compile
+     against the new version;
+   - anything else: `inconclusive`, with the reason.
+
+6. **Cache and report.** Results are cached in a local SQLite database keyed by
    (installed version, candidate version), then printed as a terminal report or as JSON.
 
 Out of scope by design (see [docs/architecture.md](architecture.md)): semantic-version interpretation,

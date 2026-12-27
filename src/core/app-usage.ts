@@ -100,6 +100,11 @@ export interface UsageScan {
   readonly filesRead: number;
   /** Why the scan is undetermined, one entry per cause. */
   readonly reasons: readonly string[];
+  /**
+   * What the scan could not follow, once a search of every project file showed
+   * that nothing there names the package. The scan is `determined` then.
+   */
+  readonly blindSpots?: readonly string[];
 }
 
 /** Options for {@link scanAppUsage}. */

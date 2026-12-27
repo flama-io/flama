@@ -171,8 +171,7 @@ type JudgeInput = Parameters<typeof judgeCoverageResult>[0];
 function judgeInput(overrides: Partial<JudgeInput> = {}): JudgeInput {
   return {
     name: "dep",
-    fromVersion: "1.0.0",
-    toVersion: "1.1.0",
+    versions: "1.0.0 -> 1.1.0",
     inScope: [addedUnit()],
     outOfScope: 0,
     unparsed: [],

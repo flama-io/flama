@@ -38,7 +38,7 @@ import {
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "./build-test.js";
 import { spawnRunner } from "./build-test-spawn.js";
 import { unknown, type CheckContext } from "./checks.js";
-import { compareGraphs, packageFiles, traceModules } from "./module-graph.js";
+import { compareGraphs, packageFiles, traceModules, type ModuleGraph } from "./module-graph.js";
 import { readManifest } from "./node-resolve.js";
 import type { CheckResult } from "../types.js";
 
@@ -47,6 +47,16 @@ export const REACHABILITY_TIMEOUT_MS = 2 * DEFAULT_COMMAND_TIMEOUT_MS + 300_000;
 
 /** How many lines of detail a report carries. */
 export const DETAIL_LIMIT = 20;
+
+/** Both sides installed, and what the application loads on each. */
+interface TracedSides {
+  readonly baseDir: string;
+  readonly prDir: string;
+  /** Changed packages that run a script when they are installed. */
+  readonly scripted: readonly string[];
+  /** Missing when such a script means the trees cannot be trusted as they are. */
+  readonly graphs?: { readonly base: ModuleGraph; readonly pr: ModuleGraph };
+}
 
 /** The first {@link DETAIL_LIMIT} lines, and how many were left out. */
 export function limited(lines: readonly string[]): string[] {
@@ -135,27 +145,37 @@ export async function runReachabilityCheck(
 
     const parent = options.workRoot ?? tmpdir();
     mkdirSync(parent, { recursive: true });
-    root = mkdtempSync(join(parent, "flama-reachability-"));
-    const baseDir = join(root, "base");
-    const prDir = join(root, "pr");
-    for (const [side, directory] of [
-      ["base", baseDir],
-      ["pr", prDir],
-    ] as const) {
-      log(`installing the ${side} side to trace what the application loads`);
-      copyApp(source, side, directory);
-      await installApp(directory, side, runCommand, env, commandTimeoutMs(policy, env));
-    }
-
-    const scripted = installScriptPackages(source, [baseDir, prDir]);
-    if (scripted.length > 0) {
+    const { shared } = context;
+    // What the application loads is the same whichever package asks, and so are
+    // the two installs it takes to find out.
+    const traceBoth = async (): Promise<TracedSides> => {
+      const workspace = mkdtempSync(join(parent, "flama-reachability-"));
+      if (shared === undefined) root = workspace;
+      else shared.whenDone(() => rmSync(workspace, { recursive: true, force: true }));
+      const baseDir = join(workspace, "base");
+      const prDir = join(workspace, "pr");
+      for (const [side, directory] of [
+        ["base", baseDir],
+        ["pr", prDir],
+      ] as const) {
+        log(`installing the ${side} side to trace what the application loads`);
+        copyApp(source, side, directory);
+        await installApp(directory, side, runCommand, env, commandTimeoutMs(policy, env));
+      }
+      const scripted = installScriptPackages(source, [baseDir, prDir]);
+      if (scripted.length > 0) return { baseDir, prDir, scripted };
+      const graphs = { base: traceModules(baseDir, entries), pr: traceModules(prDir, entries) };
+      return { baseDir, prDir, scripted, graphs };
+    };
+    const { baseDir, prDir, scripted, graphs } = await (shared?.once("reachability", traceBoth) ??
+      traceBoth());
+    if (graphs === undefined) {
       return unknown("reachability", "a changed package runs a script when it is installed", [
         ...limited(scripted.map((path) => `${path} has an install script`)),
       ]);
     }
 
-    const baseGraph = traceModules(baseDir, entries);
-    const prGraph = traceModules(prDir, entries);
+    const { base: baseGraph, pr: prGraph } = graphs;
     const compared = compareGraphs(baseGraph, prGraph, {
       subject: change.lockfilePath,
       changed: source.changedPaths,

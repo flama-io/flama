@@ -306,6 +306,8 @@ export function scanPackage(root: string): ScannedPackage {
  * unreachable code safe is the one mistake this check must not make.
  */
 export function reachableFiles(scanned: ScannedPackage): readonly string[] | undefined {
+  // Without code there may be no package on disk at all, and nothing to read.
+  if (scanned.files.length === 0) return undefined;
   const manifestPath = join(scanned.root, "package.json");
   if (!existsSync(manifestPath)) return undefined;
 

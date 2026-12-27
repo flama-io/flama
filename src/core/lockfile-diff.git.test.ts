@@ -317,6 +317,27 @@ describe("detectChangedPackages", () => {
     expect(result.message).toContain("npm install");
   });
 
+  it("compares the rest when a git dependency did not change", async () => {
+    const dir = freshDir("git-dep-same");
+    const lock = (version: string): string =>
+      lockfile({
+        "": rootEntry({ tool: "some/tool", dep: "^1.0.0" }),
+        "node_modules/tool": {
+          version: "1.0.0",
+          resolved: "git+https://github.com/some/tool.git#abc123",
+        },
+        "node_modules/dep": { version, integrity: `sha512-${version}` },
+      });
+    const baseRef = initRepository(dir, {
+      "package.json": JSON.stringify({ name: "app" }),
+      "package-lock.json": lock("1.0.0"),
+    });
+    edit(dir, "package-lock.json", lock("1.1.0"));
+
+    const result = await detectChangedPackages({ baseRef, cwd: dir });
+    expect(result.outcome === "compared" && result.changes.map((one) => one.name)).toEqual(["dep"]);
+  });
+
   it("is inconclusive for a dependency that comes from git", async () => {
     const dir = freshDir("git-dep");
     const baseRef = initRepository(dir, {

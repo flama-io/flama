@@ -193,7 +193,11 @@ function copyAppTree(appDir: string, destination: string): void {
  *   in the store and rewrite a package the app really depends on. The installed
  *   entry is therefore left unlinked and the candidate copied in its place.
  */
-function linkEntries(sourceDir: string, destinationDir: string, candidate: TypecheckPackage): void {
+export function linkEntries(
+  sourceDir: string,
+  destinationDir: string,
+  candidate: TypecheckPackage,
+): void {
   mkdirSync(destinationDir, { recursive: true });
   const separator = candidate.name.indexOf("/");
   const scope = separator === -1 ? undefined : candidate.name.slice(0, separator);
@@ -236,7 +240,7 @@ function linkEntries(sourceDir: string, destinationDir: string, candidate: Typec
  * through that link is fine. Only *writing* through it is not, which is why the
  * candidate is copied out into a directory of the overlay's own.
  */
-function installCandidate(destination: string, candidate: TypecheckPackage): void {
+export function installCandidate(destination: string, candidate: TypecheckPackage): void {
   const manifest = join(candidate.packageDir, "package.json");
   if (!existsSync(manifest)) {
     throw new Error(
@@ -324,9 +328,11 @@ export async function typecheckApp(options: UsageTypecheckOptions): Promise<Usag
       `${base.name} is not installed in the app's node_modules, so the old version could not be typechecked against the app`,
     );
   }
-  if (installed !== base.version) {
+  // Both runs put their own copy in place, so either side of the upgrade may be
+  // installed: a pull request's own install holds the new version.
+  if (installed !== base.version && installed !== target.version) {
     return inconclusive(
-      `node_modules holds ${base.name} ${installed}, not the ${base.version} the lockfile records as current; the old-version run would not have typechecked the app against it`,
+      `node_modules holds ${base.name} ${installed}, which is neither ${base.version} nor ${target.version}, so the app's other dependencies are not the ones this upgrade was resolved with`,
     );
   }
 

@@ -2,7 +2,7 @@
   "fixtureRoot": "tests/fixtures/real",
   "pins": {
     "chalk-4.1.2": "sha256-T3P548Ais0U1nVpRmC2x9dm+JljFZmZbACS1BifwFvs=",
-    "chalk-5.3.0": "sha256-741qVxOpnhlY7U0dN5GIB/GGfRRTaXmbZS+HuEqReqc=",
+    "chalk-5.3.0": "sha256-JdHNZi08YQQJw7k+4aQarqk8Jpx7H0KJ6s665gCvDRk=",
     "express-4.21.2": "sha256-EdjAXQ3VKQ/RfozWxe9nGr1oF+x/0xGk6XyvMrCEkZ4=",
     "express-5.0.1": "sha256-95XcFQ4uC3D2IrMZcBI+FeL7/DQ+e2qo8RUhufuODIY=",
     "lodash-4.17.20": "sha256-eIXrYFeHyBAddD4RiLBU6VyXXySCDCrYoX0lijQW2k4=",

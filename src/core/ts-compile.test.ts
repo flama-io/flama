@@ -97,13 +97,16 @@ describe("compileApp", () => {
     expect(existsSync(join(appDir, "tsconfig.tsbuildinfo"))).toBe(false);
   });
 
-  it("answers the same for a copy of the app as for the app itself", () => {
+  it.each([
+    ["with a rootDir", { rootDir: "src" }],
+    ["with an outDir and no rootDir", { rootDir: undefined, outDir: "lib", noEmit: false }],
+  ])("answers the same for a copy of the app as for the app itself, %s", (_what, options) => {
     const appDir = installedApp();
     // `rootDir` is the option a copy trips over: the config is read from where
     // the app lives, so it resolves `rootDir` there, and a copy sitting
     // somewhere else holds none of its files.
     const config = readConfig(appDir);
-    config.compilerOptions["rootDir"] = "src";
+    Object.assign(config.compilerOptions, options);
     writeFileSync(join(appDir, "tsconfig.json"), `${JSON.stringify(config, null, 2)}\n`);
     const project = loadTsProject(appDir);
     const fromTheApp = compileApp({ appDir, project });

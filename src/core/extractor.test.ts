@@ -493,6 +493,42 @@ describe("extractApiSurface: reporting what was skipped", () => {
     expect(surface.skipped).toEqual([]);
   });
 
+  it("reads a namespace exported as the default", async () => {
+    const surface = await extract(
+      manifest,
+      "index.d.ts",
+      [
+        "declare namespace Undici { const limit: number; function fetch(url: string): void; }",
+        "export default Undici;",
+        "",
+      ].join("\n"),
+    );
+    expect(surface.exports.map((api) => `${api.kind}:${api.name}`).sort()).toEqual([
+      "constant:default.limit",
+      "function:default.fetch",
+    ]);
+    expect(surface.skipped).toEqual([]);
+  });
+
+  it("reads what a namespace lists in `export { }`, and says when it cannot", async () => {
+    const surface = await extract(
+      manifest,
+      "index.d.ts",
+      [
+        "declare function parse(text: string): void;",
+        "declare namespace inner { function deep(): void; }",
+        "export declare namespace api { export { parse as read, inner, missing }; }",
+        "export {};",
+        "",
+      ].join("\n"),
+    );
+    expect(surface.exports.map((api) => `${api.kind}:${api.name}`).sort()).toEqual([
+      "function:api.inner.deep",
+      "function:api.read",
+    ]);
+    expect(surface.skipped.map((skip) => skip.name)).toEqual(["api.missing"]);
+  });
+
   it("reads CommonJS module.exports assignments", async () => {
     const surface = await extract(
       manifest,

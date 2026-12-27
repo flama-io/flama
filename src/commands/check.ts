@@ -59,7 +59,9 @@ import type {
   ChangedPackagesResult,
   PackageChange,
 } from "../core/lockfile-diff.js";
-import type { CheckContext, CheckOverrides } from "../core/checks.js";
+import { categoryOf, type CheckContext, type CheckOverrides } from "../core/checks.js";
+import { packagesForOtherMachines } from "../core/platform.js";
+import { SharedWork } from "../core/shared-work.js";
 import { ecosystemFor } from "../ecosystems/index.js";
 import { allowUncoveredMerge, autoMergeDisabled } from "../core/env.js";
 import { readMergePolicy, type PolicyReadOutcome } from "../core/policy-read.js";
@@ -75,11 +77,14 @@ import {
 import { describePolicy } from "../core/policy-read.js";
 import { renderCheckJson } from "../output/json.js";
 import { renderCheckReport } from "../output/check-reporter.js";
+import { isGateCategory } from "../types.js";
 import type {
   AutoMergeSummary,
   DecisionRecord,
+  CheckId,
   CheckResult,
   CheckRunReport,
+  CheckVerdict,
   DecisionPackage,
   EcosystemId,
   MergeDecision,
@@ -136,7 +141,11 @@ export interface CheckDeps {
   /** Reads the changed packages; defaults to the ecosystem's own reader. */
   readonly detect?: (options: ChangedPackagesOptions) => Promise<ChangedPackagesResult>;
   /** Runs the checks; defaults to the ecosystem's own checks. */
-  readonly check?: (context: CheckContext, overrides?: CheckOverrides) => Promise<CheckResult[]>;
+  readonly check?: (
+    context: CheckContext,
+    overrides?: CheckOverrides,
+    only?: (check: { readonly id: CheckId }) => boolean,
+  ) => Promise<CheckResult[]>;
   /** Per-check runner replacements; used by tests to answer with known data. */
   readonly checkOverrides?: CheckOverrides;
   /** Where report/JSON output and progress messages go. */
@@ -206,6 +215,9 @@ function inconclusiveReport(
 
 /** Everything {@link checkPackage} needs beyond the change itself. */
 interface PackageCheckDeps {
+  readonly shared: SharedWork;
+  /** False for a package made for another operating system or processor. */
+  readonly installable: boolean;
   readonly check: NonNullable<CheckDeps["check"]>;
   readonly checkOverrides: CheckOverrides;
   readonly io: CheckIo;
@@ -216,6 +228,34 @@ interface PackageCheckDeps {
 }
 
 /** Runs every check on one changed package and derives its verdict. */
+/** The check categories that ask about a package's origin, not about its code. */
+const isGate = (check: { readonly id: CheckId }): boolean => isGateCategory(categoryOf(check.id));
+
+/**
+ * The run's verdict: about the packages this machine can install, with a review
+ * whenever the origin of any other one raised a question.
+ */
+function pullRequestVerdict(packages: readonly PackageCheckReport[]): CheckVerdict {
+  const here = packages.filter((entry) => entry.notInstallable === undefined);
+  const elsewhere = packages.filter((entry) => entry.notInstallable !== undefined);
+  const verdict = derivePullRequestVerdict(here.map((entry) => entry.verdict));
+  if (elsewhere.length === 0) return verdict;
+  const suspicious = elsewhere.flatMap((entry) =>
+    entry.checks.filter((check) => check.status !== "pass").map((check) => check.evidence),
+  );
+  return {
+    verdict: verdict.verdict,
+    decision: suspicious.length > 0 ? "review" : verdict.decision,
+    reasons: [
+      ...verdict.reasons,
+      ...suspicious,
+      `not compared, because they are made for another operating system or processor: ${elsewhere
+        .map((entry) => entry.change.name)
+        .join(", ")}`,
+    ],
+  };
+}
+
 async function checkPackage(
   change: PackageChange,
   baseRef: string,
@@ -228,6 +268,7 @@ async function checkPackage(
     cwd,
     policy: deps.policy,
     verbose: deps.verbose,
+    shared: deps.shared,
     ...(deps.registryUrl === undefined ? {} : { registryUrl: deps.registryUrl }),
     log: (message) => {
       if (deps.verbose) {
@@ -235,6 +276,21 @@ async function checkPackage(
       }
     },
   };
+  if (!deps.installable) {
+    const gates = await deps.check(context, deps.checkOverrides, isGate);
+    const open = gates.filter((check) => check.status !== "pass");
+    const reason = `made for another machine than this one (${process.platform}-${process.arch}), so its code was not compared`;
+    return {
+      change,
+      checks: gates,
+      verdict: {
+        verdict: "inconclusive",
+        decision: "review",
+        reasons: [reason, ...open.map((check) => check.evidence)],
+      },
+      notInstallable: reason,
+    };
+  }
   const checks = await deps.check(context, deps.checkOverrides);
   return {
     change,
@@ -484,22 +540,30 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   );
 
   const packages: PackageCheckReport[] = [];
-  for (const change of detected.changes) {
-    io.stderr(`checking ${change.name} (${change.kind})...\n`);
-    packages.push(
-      await checkPackage(change, flags.base, cwd, {
-        check: runChecksFor,
-        checkOverrides,
-        io,
-        verbose: flags.verbose ?? false,
-        allowUncoveredMerge,
-        policy,
-        ...(flags.registry === undefined ? {} : { registryUrl: flags.registry }),
-      }),
-    );
+  const otherMachines = packagesForOtherMachines(cwd, detected.changes);
+  const shared = new SharedWork();
+  try {
+    for (const change of detected.changes) {
+      io.stderr(`checking ${change.name} (${change.kind})...\n`);
+      packages.push(
+        await checkPackage(change, flags.base, cwd, {
+          check: runChecksFor,
+          checkOverrides,
+          io,
+          verbose: flags.verbose ?? false,
+          allowUncoveredMerge,
+          policy,
+          shared,
+          installable: !otherMachines.has(change.lockfilePath),
+          ...(flags.registry === undefined ? {} : { registryUrl: flags.registry }),
+        }),
+      );
+    }
+  } finally {
+    shared.dispose();
   }
 
-  const pullRequest = derivePullRequestVerdict(packages.map((entry) => entry.verdict));
+  const pullRequest = pullRequestVerdict(packages);
   // The contents gate is about the pull request as a whole rather than about one
   // package, so it is applied here and not in the per-package verdict. The worst
   // of the two decides: a pull request that ships source code with its dependency

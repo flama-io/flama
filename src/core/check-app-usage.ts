@@ -3,7 +3,12 @@ import { join } from "node:path";
 
 import { scanAppUsage, type UsageScan } from "./app-usage.js";
 import type { CheckContext } from "./checks.js";
-import { unversionedChange, unknown } from "./checks.js";
+import { isPresenceChange, unversionedChange, unknown } from "./checks.js";
+import { gitWorkingFiles } from "./git.js";
+import type { PackageChange } from "./lockfile-diff.js";
+import { isPrivateCopy } from "./lockfile-snapshot.js";
+import { assessRemoval } from "./presence.js";
+import { settleBlindSpots } from "./api-usage.js";
 import { assessCompatibility, type AppContext, type CompatFinding } from "./compat-assessment.js";
 import {
   comparePackageFacts,
@@ -15,7 +20,7 @@ import { releasePackage, resolvePackage, type PackageResolution } from "./packag
 import { scanTsAppUsage } from "./ts-app-usage.js";
 import { loadTsProject } from "./ts-project.js";
 import { usageAliasesFor } from "./type-only-package.js";
-import { typecheckApp } from "./usage-typecheck.js";
+import { typecheckApp, type UsageTypecheck } from "./usage-typecheck.js";
 import { settledTypeCompileComparison } from "./type-compile-cache.js";
 import type { CheckFinding, CheckResult } from "../types.js";
 
@@ -141,7 +146,7 @@ function toCheckFindings(findings: readonly CompatFinding[]): CheckFinding[] {
  * declares `express`, and a scan that only knew the lockfile alias would report
  * "the app does not use this package" for a real import.
  */
-function namesToScan(name: string, alias: string | undefined): string[] {
+export function namesToScan(name: string, alias: string | undefined): string[] {
   const names = new Set<string>();
   if (alias !== undefined) {
     names.add(alias);
@@ -162,7 +167,7 @@ function namesToScan(name: string, alias: string | undefined): string[] {
  * package). A JavaScript app has neither, and the general scan is the honest
  * answer there.
  */
-async function scanAppUsageForApp(
+export async function scanAppUsageForApp(
   cwd: string,
   name: string,
   alias: string | undefined,
@@ -174,7 +179,52 @@ async function scanAppUsageForApp(
     packageName: name,
     ...(names.length === 0 ? {} : { aliases: names }),
   };
-  return project.isTypeScript ? scanTsAppUsage({ ...options, project }) : scanAppUsage(options);
+  const scan = await (project.isTypeScript
+    ? scanTsAppUsage({ ...options, project })
+    : scanAppUsage(options));
+  if (scan.status === "determined") return scan;
+  const files = await gitWorkingFiles(cwd);
+  return settleBlindSpots({
+    cwd,
+    packageName: name,
+    names,
+    files: files.ok ? files.value : undefined,
+    scan,
+  });
+}
+
+/** The project's use of one changed instance: none, when it cannot import that copy. */
+export async function scanAppUsageForChange(
+  cwd: string,
+  change: PackageChange,
+): Promise<UsageScan> {
+  return isPrivateCopy(change.lockfilePath)
+    ? { status: "determined", imports: [], filesRead: 0, reasons: [] }
+    : scanAppUsageForApp(cwd, change.name, change.alias);
+}
+
+/** The answer for a package that was added or removed. */
+async function presenceResult({ change, cwd }: CheckContext): Promise<CheckResult> {
+  const answer = (status: "pass" | "fail", evidence: string): CheckResult => ({
+    check: "app-usage",
+    category: "compatibility",
+    status,
+    evidence,
+    findings: [],
+  });
+  if (change.kind === "added") {
+    return answer("pass", `${change.name} is new here, so no use of it can have broken`);
+  }
+  const files = await gitWorkingFiles(cwd);
+  const { status, detail } = assessRemoval({
+    cwd,
+    packageName: change.name,
+    names: namesToScan(change.name, change.alias),
+    lockfilePath: change.lockfilePath,
+    scan: await scanAppUsageForApp(cwd, change.name, change.alias),
+    files: files.ok ? files.value : undefined,
+  });
+  return status === "unknown" ? unknown("app-usage", detail, [detail]) : answer(status, detail);
 }
 
 /**
@@ -194,6 +244,9 @@ async function scanAppUsageForApp(
 export async function runAppUsageCheck(context: CheckContext): Promise<CheckResult> {
   const { change, cwd, log, registryUrl, cacheDir } = context;
 
+  if (isPresenceChange(change)) {
+    return presenceResult(context);
+  }
   const guard = unversionedChange("app-usage", change);
   if (guard !== undefined) {
     return guard;
@@ -212,7 +265,7 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
     return unknown("app-usage", `the app's own manifest could not be read`, [app.reason]);
   }
 
-  const scan = await scanAppUsageForApp(cwd, change.name, change.alias);
+  const scan = await scanAppUsageForChange(cwd, change);
   log(
     `read ${String(scan.filesRead)} source file(s) and found ${String(scan.imports.length)} import(s) of ${change.name}`,
   );
@@ -243,17 +296,22 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
       );
     }
 
-    const typecheck = await typecheckApp({
-      appDir: cwd,
-      packages: [
-        { name: change.name, version: fromVersion, packageDir: base.packageDir },
-        { name: change.name, version: toVersion, packageDir: target.packageDir },
-      ],
-      timeoutMs: APP_USAGE_TYPECHECK_TIMEOUT_MS,
-      // Progress goes to `log` like every other progress message here; `verbose`
-      // adds detail, it does not silence the steps that ran.
-      log,
-    });
+    // A project that does not import the package has no use of it to check here.
+    // The type-compile check covers what reaches it through other packages.
+    const imported = scan.imports.length > 0 || scan.status !== "determined";
+    const typecheck: UsageTypecheck = !imported
+      ? { status: "not-applicable", newErrors: [], totals: { base: 0, target: 0 }, reasons: [] }
+      : await typecheckApp({
+          appDir: cwd,
+          packages: [
+            { name: change.name, version: fromVersion, packageDir: base.packageDir },
+            { name: change.name, version: toVersion, packageDir: target.packageDir },
+          ],
+          timeoutMs: APP_USAGE_TYPECHECK_TIMEOUT_MS,
+          // Progress goes to `log` like every other progress message here; `verbose`
+          // adds detail, it does not silence the steps that ran.
+          log,
+        });
 
     const assessment = assessCompatibility({
       packageName: change.name,
@@ -262,7 +320,10 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
       differences: comparePackageFacts(from, to),
       scan,
       typecheck,
-      app: app.context,
+      // A private copy gets its peers next to it, not the versions the app declares.
+      app: isPrivateCopy(change.lockfilePath)
+        ? { ...app.context, declaredRanges: {} }
+        : app.context,
       // The compile check over the app's real project, when it has
       // run for this pull request already. Its "no new error" is what lets an
       // error this isolated typecheck invented be shown as information instead of
@@ -282,7 +343,7 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
     // A JS-only app legitimately passes on the manifest half alone, and the
     // evidence has to say which half ran.
     const typecheckNote =
-      typecheck.status === "compared"
+      typecheck.status === "compared" || !imported
         ? ""
         : ` The typecheck of the app did not run (${typecheck.status}${
             typecheck.reasons.length > 0 ? `: ${typecheck.reasons.join("; ")}` : ""
