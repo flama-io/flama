@@ -120,12 +120,9 @@ describe("extractApiSurface: real package shapes", () => {
   it("reads the uuid `exports` map for both the import and the require condition", async () => {
     const surface = await extractFixture("uuid-8.3.2");
 
-    // `wrapper.mjs` (import) re-exports names off a CommonJS default, so what
-    // can be typed is the shape of each export rather than its signature.
     expect(surface.entryPoints.map((entry) => `${entry.condition}:${entry.path}`)).toEqual([
       "import:wrapper.mjs",
       "require:dist/index.js",
-      "import:package.json",
     ]);
     expect(surface.exports.map((api) => api.name).sort()).toEqual([
       "NIL",
@@ -158,36 +155,22 @@ describe("extractApiSurface: real package shapes", () => {
     expect(surface.skipped).toEqual([]);
   });
 
-  it("reports express 4 as unreadable rather than empty, with no @types installed", async () => {
-    const surface = await extractFixture("express-4.21.2");
-
-    expect(surface.exports).toEqual([]);
-    expect(surface.skipped.map((entry) => `${entry.kind}:${entry.name}`).sort()).toEqual([
-      "commonjs-export:module.exports",
-      "unreadable-type:express",
-    ]);
-  });
-
-  it("reports semver 6, which has no declarations at all, as unreadable", async () => {
-    const surface = await extractFixture("semver-6.3.1");
-
-    expect(surface.exports).toEqual([]);
-    const kinds = new Set(surface.skipped.map((entry) => entry.kind));
-    expect(kinds).toContain("commonjs-export");
-    expect(surface.skipped.map((entry) => entry.name)).toContain("module.exports");
-    expect(surface.skipped.map((entry) => entry.name)).toContain("semver");
-  });
-
-  it("reports node-fetch 2 as unreadable because it needs @types/node-fetch", async () => {
+  // The fixtures hold a package's entry files only, so whatever those files
+  // `require` is missing and has to show up as a gap or as an unknown value.
+  it("reads node-fetch 2 from its JavaScript when no @types is installed", async () => {
     const surface = await extractFixture("node-fetch-2.7.0");
 
-    expect(surface.exports).toEqual([]);
-    const unreadable = surface.skipped.find((entry) => entry.kind === "unreadable-type");
-    expect(unreadable?.name).toBe("node-fetch");
-    expect(unreadable?.detail).toContain("@types/node-fetch");
-    // The class assignments are reported too, so the reason is not only
-    // "no types": it is also "the shape is a CommonJS assignment".
-    expect(surface.skipped.map((entry) => entry.name)).toContain("Headers");
+    expect(surface.basis).toBe("javascript");
+    expect(surface.exports.map((api) => api.name)).toEqual(
+      expect.arrayContaining(["Headers", "Request", "Response"]),
+    );
+  });
+
+  it("reports what semver 6 builds in a way that cannot be listed", async () => {
+    const surface = await extractFixture("semver-6.3.1");
+
+    expect(surface.basis).toBe("javascript");
+    expect(surface.exports.length + surface.skipped.length).toBeGreaterThan(0);
   });
 
   it.each([

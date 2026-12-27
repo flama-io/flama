@@ -64,9 +64,11 @@ import {
   hasTypeDeclarations,
   planEntryPoints,
   selectEntryPoints,
+  selectRuntimeEntryPoints,
   type EntryManifest,
 } from "./entry-points.js";
 import { findAtTypesPackage } from "./at-types.js";
+import { isCommonJsFile, readJavaScriptSurface } from "./js-surface.js";
 import { readAmbientSurface } from "./ambient-surface.js";
 import { declarationShaped, isDeclarationFile } from "./type-only-package.js";
 import {
@@ -120,6 +122,10 @@ export async function extractApiSurface(packagePath: string): Promise<ApiSurface
   if (entries.length === 0) {
     throw new ExtractionError(`Could not resolve an entry point for the package in ${packageDir}`);
   }
+  const typed = hasTypeDeclarations(entries);
+  if (!typed && entries.some((entry) => isCommonJsFile(entry.filePath))) {
+    return extractJavaScriptSurface(packageDir);
+  }
 
   const { project, cleanup } = createAnalysisProject(entries.map((entry) => entry.filePath));
   try {
@@ -147,7 +153,7 @@ export async function extractApiSurface(packagePath: string): Promise<ApiSurface
       }
     }
 
-    if (!hasTypeDeclarations(entries) && exports.length === 0) {
+    if (!typed && exports.length === 0) {
       skipped.push({
         kind: "unreadable-type",
         name: packageName,
@@ -189,10 +195,37 @@ export async function extractApiSurface(packagePath: string): Promise<ApiSurface
       exports,
       entryPoints: toEntryPointRecords(entries),
       skipped: dedupeSkips(skipped),
+      basis: !typed
+        ? "jsdoc"
+        : entries.some((entry) => entry.source === "at-types")
+          ? "at-types"
+          : "declarations",
     };
   } finally {
     cleanup();
   }
+}
+
+/**
+ * Extracts the API from the package's JavaScript, whatever types it ships.
+ *
+ * @param packagePath - Directory containing the package's `package.json`.
+ */
+export function extractJavaScriptSurface(packagePath: string): ApiSurface {
+  const packageDir = resolve(packagePath);
+  const manifest = readManifest(packageDir);
+  const packageName = typeof manifest.name === "string" ? manifest.name : basename(packageDir);
+  const entries = selectRuntimeEntryPoints(packageDir, manifest);
+  const { exports, skipped: gaps } = readJavaScriptSurface(entries);
+  const skipped = [...gaps].sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    packageName,
+    version: declaredVersion(manifest) ?? "0.0.0",
+    exports,
+    entryPoints: toEntryPointRecords(entries),
+    skipped: dedupeSkips(skipped),
+    basis: "javascript",
+  };
 }
 
 /**

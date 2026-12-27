@@ -11,4 +11,4 @@
  * a way that could turn a previous "safe" into something else. Entries cached
  * under a different value are treated as a cache miss.
  */
-export const ANALYZER_VERSION = "4";
+export const ANALYZER_VERSION = "5";

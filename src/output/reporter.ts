@@ -75,6 +75,11 @@ export function renderResult(result: VerificationResult): string {
     case "safe": {
       lines.push(chalk.green.bold("✓ No API breakage found: ") + header);
       lines.push(chalk.green("  No breaking changes were detected in the public API surface."));
+      if (result.basis === "javascript") {
+        lines.push(
+          "  Read from its JavaScript: names, parameters and methods, not types or return values.",
+        );
+      }
       break;
     }
     case "unsafe": {

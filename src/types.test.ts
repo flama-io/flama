@@ -105,6 +105,7 @@ const surfaceV1: ApiSurface = {
   exports: [parseFn, parserClass, parseOptions, parseResultAlias, colorEnum, versionConstant],
   entryPoints: [],
   skipped: [],
+  basis: "declarations",
 };
 
 /** A surface where the extractor saw exports it could not extract. */
@@ -293,6 +294,8 @@ function reasonKind(reason: InconclusiveReason): string {
       return "version-mismatch";
     case "empty-surface":
       return "empty-surface";
+    case "breaking-release":
+      return "breaking-release";
     case "skipped-export":
       return "skipped-export";
     case "unreadable-type":

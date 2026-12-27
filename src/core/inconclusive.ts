@@ -27,6 +27,8 @@ export function describeInconclusiveReason(reason: InconclusiveReason): string {
       return `the ${sideLabel(reason.side)} on disk is ${reason.actual}, not the ${reason.expected} that was asked for`;
     case "empty-surface":
       return `the ${sideLabel(reason.side)} exposes no exports at all, so nothing could be compared`;
+    case "breaking-release":
+      return `${reason.from} -> ${reason.to} is a breaking release by its version number, and only names, parameters and methods could be compared, not types or return values`;
     case "skipped-export":
       return `${reason.name} is not extracted (${reason.skipped}), so a change to it would go unnoticed`;
     case "unreadable-type":

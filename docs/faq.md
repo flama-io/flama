@@ -44,16 +44,14 @@ reported instead of downloaded. See [Security model](security-model.md#network-r
 Default exports and `export =` assignments _are_ extracted, including a function merged with a
 namespace and namespaces flattened to `Namespace.member`. What still is not:
 
-- the CommonJS `module.exports = { … }` object form — it is reported in the surface's `skipped`
-  entries rather than guessed at;
+- CommonJS exports that are built while the code runs, such as `exports[name] = …` in a loop; plain
+  `module.exports` and `exports.name` are read, see [Packages without types](checks.md#packages-without-types);
 - the second and later overloads of a `default` export, and of an overloaded named function — the
   first overload is compared, the rest are reported as skipped;
 - anything the extractor cannot render into a comparable signature.
 
 Every one of those is reported, never dropped quietly: a non-empty `skipped` makes the run
-`inconclusive`, so the bias is toward _more_ review, not toward "safe". A package whose types live
-only in `@types/*` is read from there, but only when the `@types` major version matches the
-installed one.
+`inconclusive`, so the bias is toward _more_ review, not toward "safe".
 
 ## How do I ignore a package?
 

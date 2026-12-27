@@ -307,7 +307,10 @@ async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
       category: "compatibility",
       status: "pass",
       evidence:
-        `no API breakage found in ${change.name} ` + `${change.fromVersion} -> ${change.toVersion}`,
+        `no API breakage found in ${change.name} ${change.fromVersion} -> ${change.toVersion}` +
+        (verification.basis === "javascript"
+          ? " (read from its JavaScript: names, parameters and methods, not types or return values)"
+          : ""),
     };
   }
   if (verification.verdict.outcome === "unsafe") {

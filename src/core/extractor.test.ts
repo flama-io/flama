@@ -354,13 +354,7 @@ describe("extractApiSurface: reporting what was skipped", () => {
   it("reports a JavaScript package with no types as unreadable, not empty", async () => {
     const surface = await extract(manifest, "index.js", "// runtime code only\n");
     expect(surface.exports).toEqual([]);
-    expect(surface.skipped).toEqual([
-      {
-        kind: "unreadable-type",
-        name: "skipped-pkg",
-        detail: "package ships no type declarations and no matching @types/skipped-pkg was found",
-      },
-    ]);
+    expect(surface.skipped).toEqual([{ kind: "commonjs-export", name: "module.exports" }]);
   });
 
   it("extracts the default export under the name `default`", async () => {
@@ -499,7 +493,7 @@ describe("extractApiSurface: reporting what was skipped", () => {
     expect(surface.skipped).toEqual([]);
   });
 
-  it("reports CommonJS module.exports assignments", async () => {
+  it("reads CommonJS module.exports assignments", async () => {
     const surface = await extract(
       manifest,
       "index.js",
@@ -507,13 +501,11 @@ describe("extractApiSurface: reporting what was skipped", () => {
         "\n",
       ),
     );
-    // The point of the test: the API is *not* silently read as "no exports".
-    expect(surface.skipped.map((skipped) => `${skipped.kind}:${skipped.name}`)).toEqual([
-      "commonjs-export:json",
-      "unsupported-declaration:json",
-      "commonjs-export:module.exports",
-      "unreadable-type:skipped-pkg",
+    expect(surface.exports.map((api) => `${api.kind}:${api.name}`)).toEqual([
+      "function:default",
+      "constant:json",
     ]);
+    expect(surface.skipped).toEqual([]);
   });
 
   it("reports a named export whose declaration form is not modelled", async () => {
@@ -527,13 +519,12 @@ describe("extractApiSurface: reporting what was skipped", () => {
   });
 
   it("orders skipped entries by name so repeated runs are stable", async () => {
-    const surface = await extract(manifest, "index.js", "exports.zebra = 1;\nexports.apple = 2;\n");
+    const loop = (name: string): string =>
+      `const ${name} = { a: 1 };\n${name}[key()] = 1;\nexports.${name} = ${name};\n`;
+    const surface = await extract(manifest, "index.js", loop("zebra") + loop("apple"));
     expect(surface.skipped.map((skipped) => `${skipped.kind}:${skipped.name}`)).toEqual([
       "commonjs-export:apple",
-      "unsupported-declaration:apple",
-      "unreadable-type:skipped-pkg",
       "commonjs-export:zebra",
-      "unsupported-declaration:zebra",
     ]);
   });
 
@@ -668,14 +659,7 @@ describe("extractApiSurface: entry points, @types fallback and dependency types"
       "node_modules/@types/stale-types-pkg/index.d.ts": "export declare function oldApi(): void;\n",
     });
     expect(surface.exports).toEqual([]);
-    expect(surface.skipped).toEqual([
-      {
-        kind: "unreadable-type",
-        name: "stale-types-pkg",
-        detail:
-          "package ships no type declarations and no matching @types/stale-types-pkg was found",
-      },
-    ]);
+    expect(surface.skipped).toEqual([{ kind: "commonjs-export", name: "module.exports" }]);
   });
 
   it("resolves types that come from the package's own dependencies", async () => {

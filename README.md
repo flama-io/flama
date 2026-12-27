@@ -24,8 +24,8 @@ PR verdict: breaking — review (exit 1)
 ```
 
 > **Status: early.** Flama checks JavaScript and TypeScript projects that use npm with a
-> `package-lock.json`. It cannot yet read the API of packages that export with `module.exports =`, so
-> their upgrades often come out `inconclusive`. Other languages are on the [roadmap](ROADMAP.md).
+> `package-lock.json`. For packages without types it compares names and parameters
+> only, and some of their upgrades come out `inconclusive`. Other languages are on the [roadmap](ROADMAP.md).
 
 ## Install
 
