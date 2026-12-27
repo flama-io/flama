@@ -229,6 +229,18 @@ jobs:
       - name: Install Flama
         run: npm install --global "@flama-io/cli@$FLAMA_VERSION"
 
+      # Type checks compile the project, which needs its dependencies. Install
+      # scripts stay off, so installing an upgrade does not run its code. A
+      # failed install is not a verdict: Flama still runs and reports what it
+      # could not check.
+      - name: Install the project's dependencies
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --ignore-scripts --no-audit --no-fund ||
+              echo "::warning::npm ci failed, so some Flama checks cannot run"
+          fi
+
       - name: Run Flama against the pull request
         shell: bash
         run: |
