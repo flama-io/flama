@@ -1,9 +1,9 @@
-# Flama
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
-  <img src="assets/logo-light.svg" alt="Flama" width="236">
-</picture>
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg">
+    <img src="assets/logo-light.svg" alt="Flama" width="236">
+  </picture>
+</h1>
 
 [![CI](https://github.com/flama-io/flama/actions/workflows/ci.yml/badge.svg)](https://github.com/flama-io/flama/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-94BB1E.svg)](LICENSE)
