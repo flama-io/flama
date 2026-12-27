@@ -104,6 +104,10 @@ function contextFor(overrides: Partial<PackageChange> & { name?: string } = {}):
     baseRef: "main",
     cwd: project(),
     log: () => undefined,
+    // Nothing listens here. A check that outlives its time limit keeps working in
+    // the background: with the public registry it could download the real package
+    // into the next test's cache.
+    registryUrl: "http://127.0.0.1:9",
   };
 }
 
