@@ -21,6 +21,7 @@ import {
 import type { RunRequest } from "./build-test-spawn.js";
 import { entryPointsOf, runReachabilityCheck } from "./check-reachability.js";
 import type { MergePolicy } from "./policy.js";
+import { SharedWork } from "./shared-work.js";
 import type { CheckResult } from "../types.js";
 
 const dirs: string[] = [];
@@ -108,6 +109,37 @@ describe("the reachability check passes", () => {
     expect((await check({ ...scenario, subject: "tool" })).status).toBe("pass");
     expect((await check(scenario)).status).toBe("differs");
   });
+});
+
+it("installs once for all the packages of a run, and answers for each", async () => {
+  const cwd = makeApp(
+    { "app.js": `require("dep")` },
+    { ...BEFORE, "node_modules/tool": "1.0.0" },
+    { ...AFTER, "node_modules/tool": "1.0.1" },
+  );
+  const workRoot = makeTree({});
+  dirs.push(cwd, workRoot);
+  const seen: RunRequest[] = [];
+  const packages = {
+    ...dep({ "index.js": "a()" }, { "index.js": "b()" }),
+    "tool@1.0.0": { "index.js": "a()" },
+    "tool@1.0.1": { "index.js": "b()" },
+  };
+  const shared = new SharedWork();
+  const options = { runCommand: fakeNpm(packages, seen), workRoot };
+  const ask = async (subject: string): Promise<string> =>
+    (
+      await runReachabilityCheck(
+        { ...contextFor(cwd, subject, { entryPoints: ["app.js"] }), shared },
+        options,
+      )
+    ).status;
+
+  expect(await ask("tool")).toBe("pass");
+  expect(await ask("dep")).toBe("differs");
+  expect(seen).toHaveLength(2);
+  shared.dispose();
+  expect(readdirSync(workRoot)).toEqual([]);
 });
 
 describe("the reachability check answers `differs`", () => {
