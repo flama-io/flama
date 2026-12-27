@@ -50,6 +50,14 @@
  * `--record <path>` appends the decision to a JSONL log (`core/decision-log.ts`),
  * which is what `flama audit` compares with what happened afterwards.
  *
+ * A run that does not finish still ends with a report. Every check result is
+ * written to a journal the moment it is earned (`core/check-journal.ts`), each
+ * check runs under a time and a memory limit (`core/check-budgets.ts`), and if the
+ * process is nevertheless cut short — a kill, a signal, a check that takes the
+ * runtime down with it — the guard in `commands/check-crash-guard.ts` prints the
+ * answers the run has, with every check it did not answer named `unknown`. The
+ * report of a run that stopped is `inconclusive` and exits `2`.
+ *
  * The command is dependency-injected (policy, detection, checks, output streams)
  * so tests can exercise every exit code without git, a registry or the network.
  */
@@ -69,6 +77,19 @@ import type { MergePolicy } from "../core/policy.js";
 import { DEFAULT_MERGE_POLICY } from "../core/policy.js";
 import { appendDecisionRecord } from "../core/decision-log.js";
 import { checkExitCode, deriveCheckVerdict, derivePullRequestVerdict } from "../core/verdict.js";
+import {
+  openResultJournal,
+  openResultJournalAt,
+  type ResultJournal,
+} from "../core/check-journal.js";
+import {
+  buildPartialReport,
+  unfinishedFromJournal,
+  NEVER_REACHED,
+  type JournalEntry,
+  type UnfinishedPackage,
+} from "./check-partial.js";
+import { installCheckCrashGuard, writeErr, writeOut } from "./check-crash-guard.js";
 import {
   checkPullRequestContents,
   type PrContentsInputs,
@@ -92,14 +113,20 @@ import type {
   RunModeSummary,
 } from "../types.js";
 
-/** Exit code when the verdict is merge. */
-export const EXIT_MERGE = 0;
-/** Exit code when a check found the upgrade breaking. */
-export const EXIT_BREAKING = 1;
-/** Exit code when the run is inconclusive, or the run itself failed. */
-export const EXIT_INCONCLUSIVE = 2;
-/** Exit code when a human has to review for any other reason. */
-export const EXIT_REVIEW = 3;
+/**
+ * The exit codes, re-exported from `commands/exit-codes.ts`.
+ *
+ * They live in a module of their own because the report of a run that did not
+ * finish needs them without importing this file, which imports it back.
+ */
+import {
+  EXIT_BREAKING,
+  EXIT_INCONCLUSIVE,
+  EXIT_MERGE,
+  EXIT_REVIEW,
+} from "./exit-codes.js";
+
+export { EXIT_BREAKING, EXIT_INCONCLUSIVE, EXIT_MERGE, EXIT_REVIEW };
 
 /** Flags accepted by the `check` command. */
 export interface CheckFlags {
@@ -179,6 +206,14 @@ export interface CheckDeps {
    * fixed value so a recorded line is byte-identical every run.
    */
   readonly now?: () => Date;
+  /**
+   * Where the run writes each check result as it finishes.
+   *
+   * Defaults to a journal in a temporary directory, which is thrown away when the
+   * run finishes normally and read back when it does not. Set by a test, and by a
+   * caller that wants the answers on a disk it controls.
+   */
+  readonly journalPath?: string;
 }
 
 const DEFAULT_IO: CheckIo = {
@@ -225,6 +260,11 @@ interface PackageCheckDeps {
   readonly allowUncoveredMerge: boolean;
   readonly policy: MergePolicy;
   readonly registryUrl?: string;
+  /**
+   * Called with every result the moment the check earns it, so the run can write
+   * it down before the next check starts.
+   */
+  readonly record?: (result: CheckResult) => void;
 }
 
 /** Runs every check on one changed package and derives its verdict. */
@@ -275,6 +315,7 @@ async function checkPackage(
         deps.io.stderr(`${message}\n`);
       }
     },
+    ...(deps.record === undefined ? {} : { onResult: deps.record }),
   };
   if (!deps.installable) {
     const gates = await deps.check(context, deps.checkOverrides, isGate);
@@ -542,8 +583,44 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   const packages: PackageCheckReport[] = [];
   const otherMachines = packagesForOtherMachines(cwd, detected.changes);
   const shared = new SharedWork();
+  // Written down as it is earned: a run that dies half way through a check still
+  // leaves the answers of the checks before it, which is all a partial report is
+  // made of. See `core/check-journal.ts`.
+  const journal: ResultJournal<JournalEntry> =
+    deps.journalPath === undefined
+      ? openResultJournal<JournalEntry>()
+      : openResultJournalAt<JournalEntry>(deps.journalPath);
+  let current: readonly CheckResult[] = [];
+  let stoppedAt = 0;
+  // A run cut short from outside — a job killed at its time limit, a runtime that
+  // ran out of memory — still owes the caller a report, and the only way to write
+  // one is to catch the process on its way out.
+  const partialFromJournal = (reason: string): UnfinishedPackage[] =>
+    unfinishedFromJournal({
+      entries: journal.recorded(),
+      changes: detected.changes,
+      reason,
+    });
+  const guard = installCheckCrashGuard((reason) => {
+    writeErr(`${reason}\n`);
+    writeOut(
+      renderCheckJson(
+        buildPartialReport({
+          ecosystem: ecosystem.id,
+          baseRef: flags.base,
+          finished: packages,
+          unfinished: partialFromJournal(reason),
+          reason,
+          journalPath: journal.path,
+        }),
+      ),
+    );
+  });
   try {
-    for (const change of detected.changes) {
+    for (const [index, change] of detected.changes.entries()) {
+      stoppedAt = index;
+      const recorded: CheckResult[] = [];
+      current = recorded;
       io.stderr(`checking ${change.name} (${change.kind})...\n`);
       packages.push(
         await checkPackage(change, flags.base, cwd, {
@@ -555,13 +632,50 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
           policy,
           shared,
           installable: !otherMachines.has(change.lockfilePath),
+          record: (result) => {
+            recorded.push(result);
+            try {
+              journal.record({ name: change.name, change, result });
+            } catch {
+              // A journal that cannot be written is not a reason to stop checking.
+            }
+          },
           ...(flags.registry === undefined ? {} : { registryUrl: flags.registry }),
         }),
       );
     }
+  } catch (error) {
+    // A check took the run down with it. The report is still owed: the packages
+    // that finished, the package the run stopped on with what it earned, and every
+    // check behind that, named `unknown`.
+    guard.restore();
+    shared.dispose();
+    const reason = describeFailure(error);
+    io.stderr(`${reason}\n`);
+    const report = buildPartialReport({
+      ecosystem: ecosystem.id,
+      baseRef: flags.base,
+      finished: packages,
+      unfinished: [
+        { change: detected.changes[stoppedAt] as PackageChange, recorded: current, reason },
+        ...detected.changes
+          .slice(stoppedAt + 1)
+          .map((change) => ({
+            change,
+            recorded: [] as readonly CheckResult[],
+            reason: NEVER_REACHED,
+          })),
+      ],
+      reason,
+      journalPath: journal.path,
+    });
+    emit(report, flags, io);
+    return report.exitCode;
   } finally {
+    guard.restore();
     shared.dispose();
   }
+  journal.discard();
 
   const pullRequest = pullRequestVerdict(packages);
   // The contents gate is about the pull request as a whole rather than about one
@@ -641,6 +755,19 @@ async function emitAndRecord(
   io.stderr(`decision recorded in ${flags.record}\n`);
   emit({ ...report, recorded: outcome.path }, flags, io);
   return report.exitCode;
+}
+
+/**
+ * The words for whatever stopped a run.
+ *
+ * A run that stopped is reported with its own reason, so the reason a check left
+ * behind is worth keeping verbatim when there is one.
+ */
+function describeFailure(error: unknown): string {
+  if (error instanceof Error) {
+    return `the run stopped before every check had answered: ${error.message}`;
+  }
+  return `the run stopped before every check had answered: ${String(error)}`;
 }
 
 /** Writes the report to the right stream in the requested shape. */

@@ -550,6 +550,16 @@ export type LogLevel = "silent" | "error" | "warn" | "info" | "debug";
  */
 export type CheckStatus = "pass" | "fail" | "differs" | "unknown";
 
+/**
+ * The limit one check ran out of.
+ *
+ * Both mean the same thing — the check has not been checked — but they are the
+ * two failures a run can prevent: a check that hangs is bounded by a time limit,
+ * and one that fills the machine's memory is bounded by a memory limit. A report
+ * that can tell them apart says which one to fix.
+ */
+export type CheckOverrun = "timeout" | "memory";
+
 import type { PackageChange } from "./core/lockfile-diff.js";
 
 /**
@@ -607,6 +617,13 @@ export interface CheckResult {
   readonly evidence: string;
   /** For `unknown`: what could not be checked. For `differs`: what changed. */
   readonly reasons?: readonly string[];
+  /**
+   * Which limit an `unknown` check ran out of, when it was one of them:
+   * `timeout` for a check that did not finish in time, `memory` for one that
+   * used more than the limit one check is allowed. Absent for every other
+   * `unknown`, which stopped for some reason the run can name in words.
+   */
+  readonly overrun?: CheckOverrun;
   /**
    * For a passing `build-output` check: the output was built and compared, and
    * the proof needs no other check. Absent when there was nothing to build.

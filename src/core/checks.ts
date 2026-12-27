@@ -38,8 +38,13 @@ import type {
  * unfinished one can never be mistaken for a pass.
  */
 
-/** How long a single check may take before it is reported as `unknown`. */
-export const CHECK_TIMEOUT_MS = 300_000;
+/**
+ * The limits one check runs under, re-exported for the callers that report them.
+ *
+ * Defined in `core/check-budgets.ts`, which is where they are enforced.
+ */
+export { CHECK_MEMORY_LIMIT_MB, CHECK_TIMEOUT_MS } from "./check-budgets.js";
+import { withCheckBudgets } from "./check-budgets.js";
 
 /** How long the API comparison may take, and its retry budget. */
 const API_SURFACE_TIMEOUT_MS = 180_000;
@@ -60,6 +65,23 @@ export interface CheckContext {
   readonly cacheDir?: string;
   /** How long one check may take before it is reported as `unknown`. */
   readonly checkTimeoutMs?: number;
+  /**
+   * How much memory one check may use before it is reported as `unknown`.
+   *
+   * Defaults to {@link CHECK_MEMORY_LIMIT_MB} megabytes of heap. A check that
+   * crosses it is stopped and reported `unknown`: a run that fills the machine's
+   * memory ends without a report at all.
+   */
+  readonly checkMemoryLimitBytes?: number;
+  /**
+   * Called the moment a check finishes, before the next one starts.
+   *
+   * This is how a run writes its results down as it goes rather than at the end,
+   * so a run that dies half way through still leaves the answers it earned.
+   * A failure of this callback never fails the run: it is a way of remembering,
+   * not part of the checking.
+   */
+  readonly onResult?: (result: CheckResult) => void;
   /** Emit per-step detail on stderr. */
   readonly verbose?: boolean;
   /** Work shared by every package of the run; without it each check does its own. */
@@ -178,13 +200,28 @@ export async function runChecks(
     if (only !== undefined && !only(definition)) continue;
     const runner = overrides[definition.id] ?? definition.run;
     context.log(`checking ${definition.id}: ${definition.summary}`);
-    results.push(
+    const result =
       runner === undefined
         ? notImplemented(definition)
-        : await withTimeout(definition.id, definition.timeoutMs ?? context.checkTimeoutMs, () =>
-            runner(context),
-          ),
-    );
+        : await withCheckBudgets(
+            definition.id,
+            categoryOf(definition.id),
+            {
+              timeoutMs: definition.timeoutMs ?? context.checkTimeoutMs,
+              ...(context.checkMemoryLimitBytes === undefined
+                ? {}
+                : { memoryLimitBytes: context.checkMemoryLimitBytes }),
+            },
+            () => runner(context),
+          );
+    // Written down before the next check starts, so a run that dies here still
+    // leaves this answer behind. See `core/check-journal.ts`.
+    try {
+      context.onResult?.(result);
+    } catch {
+      // A journal that cannot be written is not a reason to stop checking.
+    }
+    results.push(result);
   }
   return results;
 }
@@ -230,45 +267,6 @@ export function categoryOf(id: CheckId): CheckResult["category"] {
       return "trust";
     case "pr-contents":
       return "pr-contents";
-  }
-}
-
-/**
- * Runs one check, turning a hang into an `unknown` result.
- *
- * A check that overruns its budget has not been checked, and says so.
- */
-async function withTimeout(
-  id: CheckId,
-  timeoutMs: number | undefined,
-  run: () => Promise<CheckResult>,
-): Promise<CheckResult> {
-  const budget = timeoutMs ?? CHECK_TIMEOUT_MS;
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const result = await Promise.race([
-      run(),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error(`the ${id} check did not finish within ${String(budget / 1000)}s`));
-        }, budget);
-        timer.unref?.();
-      }),
-    ]);
-    return result;
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      check: id,
-      category: categoryOf(id),
-      status: "unknown",
-      evidence: `not checked: ${detail}`,
-      reasons: [detail],
-    };
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
   }
 }
 
