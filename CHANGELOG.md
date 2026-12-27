@@ -6,6 +6,8 @@ breaking changes.
 
 ## Unreleased
 
+- Projects with npm workspaces: the base version now gets the base branch's `package.json` in every
+  workspace, not only in the root. Before, it often did not install and the answer was `inconclusive`.
 - `build-test` also runs the project's own lint and type-check scripts on both versions. One that
   passes on the base branch and fails on the pull request makes the upgrade `breaking`.
 - An install that fails only on the pull request says why, and is `breaking` only when the packages

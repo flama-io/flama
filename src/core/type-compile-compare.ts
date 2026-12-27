@@ -22,13 +22,22 @@
  * `type-compile-cache.ts`.
  */
 
-import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+  readFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 
 import { childEnvironment } from "./child-env.js";
 import { spawnRunner, type CommandRunner } from "./build-test-spawn.js";
 import { gitShowFile, type GitOutcome } from "./git.js";
+import { readWorkspaceManifests, writeWorkspaceManifests } from "./workspace-manifests.js";
 import { detectChangedPackages, type ChangedPackagesResult } from "./lockfile-diff.js";
 import { loadTsProject, type TsProject } from "./ts-project.js";
 import { compileApp, type TsCompileOutcome } from "./ts-compile.js";
@@ -207,6 +216,12 @@ export async function compareSides(
     };
   }
 
+  const workspaces = await readWorkspaceManifests(
+    baseLockfile.value,
+    readFileSync(join(cwd, lockfileName), "utf8"),
+    (path) => readBaseFile(path, baseRef, cwd),
+  );
+
   // 4. Two copies of the working tree. The tree itself is only ever read from.
   const root = mkdtempSafe(options.workRoot);
   try {
@@ -223,6 +238,7 @@ export async function compareSides(
     // lockfile that matches its manifest.
     writeFileSync(join(baseDir, "package.json"), baseManifest.value);
     writeFileSync(join(baseDir, lockfileName), baseLockfile.value);
+    writeWorkspaceManifests(baseDir, workspaces);
 
     const installArgs = ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
     if (env["FLAMA_OFFLINE"] !== undefined) installArgs.push("--offline");

@@ -279,6 +279,27 @@ describe("runBuildTestCheck", () => {
     expect([...seen.values()].every((entry) => entry.source === "app source\n")).toBe(true);
   });
 
+  it("gives the base copy the base ref's manifests of its workspaces too", async () => {
+    const cwd = project({ scripts: BASE_SCRIPTS });
+    const lockfile = JSON.stringify({ lockfileVersion: 3, packages: { "": {}, "apps/web": {} } });
+    writeFileSync(join(cwd, "package-lock.json"), lockfile);
+    mkdirSync(join(cwd, "apps", "web"), { recursive: true });
+    writeFileSync(join(cwd, "apps", "web", "package.json"), "pull request");
+    const seen: string[] = [];
+    await runBuildTestCheck(contextFor(cwd), {
+      runCommand: async (request) => {
+        seen.push(readFileSync(join(request.cwd, "apps", "web", "package.json"), "utf8"));
+        return passed;
+      },
+      readBaseFile: async (path) =>
+        path === "apps/web/package.json"
+          ? { ok: true, value: "base" }
+          : readBaseFrom({ lockfile })(path, "main", cwd),
+    });
+    expect(seen).toEqual(["base", "base", "base", ...Array<string>(3).fill("pull request")]);
+    expect(readFileSync(join(cwd, "apps", "web", "package.json"), "utf8")).toBe("pull request");
+  });
+
   it("never writes into the working tree and removes both copies afterwards", async () => {
     const cwd = project({ scripts: { test: "vitest run" } });
     const workRoot = mkdtempSync(join(tmpdir(), "flama-build-test-work-"));
