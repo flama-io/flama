@@ -20,3 +20,15 @@ store or leak, and npm attaches provenance to the package.
 npm can only trust a workflow for a package that already exists. Publish `0.1.0` by hand from a clean
 checkout with `npm publish`, then add a trusted publisher in the package settings on npmjs.com:
 organisation `flama-io`, repository `flama`, workflow `release.yml`, environment `npm`.
+
+## Website
+
+The site is not deployed by CI. From an up-to-date `main`, with access to the Cloudflare account:
+
+```bash
+cd website
+npm ci
+npm run deploy
+```
+
+This publishes to <https://flama.io>. `website/wrangler.jsonc` holds the route.
