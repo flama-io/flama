@@ -69,7 +69,14 @@ export async function assessApiUse(question: ApiUseQuestion): Promise<ApiUse> {
     const place = `${found.file}:${String(found.line)}`;
     const taken = namesTaken(cwd, found, files);
     for (const root of roots) {
-      if (taken.names.has(root)) hits.set(root, (hits.get(root) ?? new Set()).add(place));
+      if (!taken.names.has(root)) continue;
+      const limit = argumentsLeft(root, changes);
+      const source = files.get(found.file) ?? parse(join(cwd, found.file));
+      files.set(found.file, source);
+      if (limit !== undefined && source !== undefined && callsFit(source, found, root, limit)) {
+        continue;
+      }
+      hits.set(root, (hits.get(root) ?? new Set()).add(place));
     }
     if (!taken.complete) {
       unclear ??= `${place} takes the whole module, so which exports it uses could not be listed`;
@@ -157,6 +164,78 @@ function unknown(detail: string): ApiUse {
 function rootNameOf(change: BreakingChange): string {
   const name = change.category === "renamed" ? change.previousName : change.symbol;
   return name.split(".")[0] ?? name;
+}
+
+/**
+ * How many arguments a function still takes, when taking fewer is all that changed.
+ *
+ * `undefined` for any other change: then a call can break whatever it passes.
+ */
+function argumentsLeft(root: string, changes: readonly BreakingChange[]): number | undefined {
+  let left: number | undefined;
+  for (const change of changes) {
+    if (rootNameOf(change) !== root) continue;
+    if (change.category !== "modified" || change.symbol !== root) return undefined;
+    const { before, after } = change;
+    if (before.kind !== "function" || after.kind !== "function") return undefined;
+    const same =
+      after.parameters.length < before.parameters.length &&
+      before.returnType === after.returnType &&
+      before.isAsync === after.isAsync &&
+      after.parameters.every((parameter, index) => {
+        const old = before.parameters[index];
+        return (
+          old?.type === parameter.type &&
+          old.optional === parameter.optional &&
+          Boolean(old.rest) === Boolean(parameter.rest)
+        );
+      });
+    if (!same) return undefined;
+    left = Math.min(left ?? Infinity, after.parameters.length);
+  }
+  return left;
+}
+
+/**
+ * Whether everything a file does with an export is call it with at most `limit`
+ * arguments. False whenever a use cannot be read: a callback, a spread, `require`.
+ */
+function callsFit(source: SourceFile, found: UsageImport, root: string, limit: number): boolean {
+  const direct = new Set<string>();
+  const modules = new Set<string>();
+  for (const declaration of source.getImportDeclarations()) {
+    const line = source.getLineAndColumnAtPos(declaration.getStart()).line;
+    if (line !== found.line || declaration.getModuleSpecifierValue() !== found.specifier) continue;
+    for (const binding of declaration.getNamedImports()) {
+      if (binding.getName() === root) direct.add(binding.getAliasNode()?.getText() ?? root);
+    }
+    for (const holder of [declaration.getDefaultImport(), declaration.getNamespaceImport()]) {
+      if (holder !== undefined) (root === "default" ? direct : modules).add(holder.getText());
+    }
+  }
+  if (direct.size + modules.size === 0) return false;
+
+  const fits = (callee: Node): boolean => {
+    const call = callee.getParent();
+    return (
+      Node.isCallExpression(call) &&
+      call.getExpression() === callee &&
+      call.getArguments().length <= limit &&
+      !call.getArguments().some((argument) => Node.isSpreadElement(argument))
+    );
+  };
+  return source.getDescendantsOfKind(SyntaxKind.Identifier).every((identifier) => {
+    const name = identifier.getText();
+    if (!direct.has(name) && !modules.has(name)) return true;
+    if (identifier.getFirstAncestorByKind(SyntaxKind.ImportDeclaration) !== undefined) return true;
+    const parent = identifier.getParent();
+    // `other.run`: a property that happens to have the name.
+    if (Node.isPropertyAccessExpression(parent) && parent.getNameNode() === identifier) return true;
+    if (direct.has(name)) return fits(identifier);
+    if (Node.isQualifiedName(parent)) return true;
+    if (!Node.isPropertyAccessExpression(parent)) return false;
+    return parent.getName() !== root || fits(parent);
+  });
 }
 
 /** Whether a function that returned its value now returns a promise of it. */

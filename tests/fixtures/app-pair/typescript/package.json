@@ -6,6 +6,9 @@
   "dependencies": {
     "left-pad": "^1.0.0"
   },
+  "devDependencies": {
+    "@types/node": "^24.0.0"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test lib/test/app.test.js"

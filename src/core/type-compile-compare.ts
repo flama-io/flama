@@ -357,11 +357,10 @@ export async function compareSides(
  * is the part that differs, and it is what decides whether a side has its
  * dependencies installed.
  *
- * `tsConfigPath` stays absolute in the working tree, so anything the config
- * resolves against its own directory — `extends`, `paths`, an alias like `@/*` —
- * is read from there, not from the copy. Both sides then compile the same sources,
- * which is what this check wants: the only thing that differs between them is the
- * versions of the dependencies each one installed.
+ * `tsConfigPath` stays absolute in the working tree, so an `extends` that leaves
+ * the app still resolves. The compiler moves the paths in its options into the
+ * copy (`ts-compile.ts`), so an alias like `@/*` and the `types` it loads come
+ * from the side being checked.
  */
 function inSide(project: TsProject, directory: string): TsProject {
   return { ...project, root: directory };
