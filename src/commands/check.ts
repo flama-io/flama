@@ -585,22 +585,40 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   const shared = new SharedWork();
   // Written down as it is earned: a run that dies half way through a check still
   // leaves the answers of the checks before it, which is all a partial report is
-  // made of. See `core/check-journal.ts`.
-  const journal: ResultJournal<JournalEntry> =
-    deps.journalPath === undefined
-      ? openResultJournal<JournalEntry>()
-      : openResultJournalAt<JournalEntry>(deps.journalPath);
+  // made of. See `core/check-journal.ts`. A journal that cannot be created is not
+  // a reason to fail the run: the report is then assembled from what the run holds
+  // in memory instead.
+  const journal = openJournal(deps.journalPath);
   let current: readonly CheckResult[] = [];
   let stoppedAt = 0;
+  /** The packages the run had not finished: the one it stopped on, and those behind it. */
+  const stoppedUnfinished = (reason: string): UnfinishedPackage[] => {
+    const stopped = detected.changes[stoppedAt];
+    return [
+      ...(stopped === undefined
+        ? []
+        : [{ change: stopped, recorded: current, reason }]),
+      ...detected.changes
+        .slice(stoppedAt + 1)
+        .map((change) => ({
+          change,
+          recorded: [] as readonly CheckResult[],
+          reason: NEVER_REACHED,
+        })),
+    ];
+  };
   // A run cut short from outside — a job killed at its time limit, a runtime that
   // ran out of memory — still owes the caller a report, and the only way to write
   // one is to catch the process on its way out.
-  const partialFromJournal = (reason: string): UnfinishedPackage[] =>
-    unfinishedFromJournal({
-      entries: journal.recorded(),
-      changes: detected.changes,
-      reason,
-    });
+  const partialUnfinished = (reason: string): UnfinishedPackage[] => {
+    if (journal === undefined) return stoppedUnfinished(reason);
+    // The packages that finished already have their report; the journal holds the
+    // ones that did not, including the answers of the package the run died on.
+    const remaining = detected.changes.filter(
+      (change) => !packages.some((entry) => entry.change.name === change.name),
+    );
+    return unfinishedFromJournal({ entries: journal.recorded(), changes: remaining, reason });
+  };
   const guard = installCheckCrashGuard((reason) => {
     writeErr(`${reason}\n`);
     writeOut(
@@ -609,9 +627,9 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
           ecosystem: ecosystem.id,
           baseRef: flags.base,
           finished: packages,
-          unfinished: partialFromJournal(reason),
+          unfinished: partialUnfinished(reason),
           reason,
-          journalPath: journal.path,
+          journalPath: journal?.path,
         }),
       ),
     );
@@ -635,7 +653,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
           record: (result) => {
             recorded.push(result);
             try {
-              journal.record({ name: change.name, change, result });
+              journal?.record({ name: change.name, change, result });
             } catch {
               // A journal that cannot be written is not a reason to stop checking.
             }
@@ -656,18 +674,9 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
       ecosystem: ecosystem.id,
       baseRef: flags.base,
       finished: packages,
-      unfinished: [
-        { change: detected.changes[stoppedAt] as PackageChange, recorded: current, reason },
-        ...detected.changes
-          .slice(stoppedAt + 1)
-          .map((change) => ({
-            change,
-            recorded: [] as readonly CheckResult[],
-            reason: NEVER_REACHED,
-          })),
-      ],
+      unfinished: stoppedUnfinished(reason),
       reason,
-      journalPath: journal.path,
+      journalPath: journal?.path,
     });
     emit(report, flags, io);
     return report.exitCode;
@@ -675,7 +684,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     guard.restore();
     shared.dispose();
   }
-  journal.discard();
+  journal?.discard();
 
   const pullRequest = pullRequestVerdict(packages);
   // The contents gate is about the pull request as a whole rather than about one
@@ -773,6 +782,24 @@ function describeFailure(error: unknown): string {
 /** Writes the report to the right stream in the requested shape. */
 function emit(report: CheckRunReport, flags: CheckFlags, io: CheckIo): void {
   io.stdout(flags.json === true ? renderCheckJson(report) : renderCheckReport(report));
+}
+
+/**
+ * Opens the run's journal, or `undefined` when it cannot be created.
+ *
+ * A journal that cannot be written is not a reason to fail a run: the run still
+ * checks everything and prints its report, it just cannot be read back after a
+ * crash. A report of such a run is then assembled from what the run holds in
+ * memory.
+ */
+function openJournal(path: string | undefined): ResultJournal<JournalEntry> | undefined {
+  try {
+    return path === undefined
+      ? openResultJournal<JournalEntry>()
+      : openResultJournalAt<JournalEntry>(path);
+  } catch {
+    return undefined;
+  }
 }
 
 /**

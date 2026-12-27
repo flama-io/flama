@@ -42,7 +42,7 @@ const REASON = "the run was interrupted";
 
 describe("filling in the checks that never answered", () => {
   it("names every check in the registry, in the registry's order", () => {
-    const results = withUnanswered([]);
+    const results = withUnanswered([], REASON);
 
     expect(results.map((entry) => entry.check)).toEqual(
       CHECK_DEFINITIONS.map((definition) => definition.id),

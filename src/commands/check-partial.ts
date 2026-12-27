@@ -140,7 +140,7 @@ export interface PartialReportInput {
   /** Why the run ended early, in the words a report should use. */
   readonly reason: string;
   /** Where the finished results are on disk, so a reader can find them. */
-  readonly journalPath?: string;
+  readonly journalPath?: string | undefined;
 }
 
 /**

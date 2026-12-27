@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 /** Installs a guard that records what it was told instead of leaving. */
-function install(report = vi.fn()): { guard: CrashGuard; exits: () => number | undefined } {
+function install(report: (reason: string) => void = vi.fn()): { guard: CrashGuard; exits: () => number | undefined } {
   guard = installCheckCrashGuard(report, (code) => {
     exitCode = code;
   });

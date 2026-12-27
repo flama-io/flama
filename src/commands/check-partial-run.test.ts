@@ -8,7 +8,7 @@
  * produces a valid JSON report holding the results that were earned.
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,11 +16,10 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { DEFAULT_MERGE_POLICY, POLICY_FILE_NAME } from "../core/policy.js";
 import { readResultJournal } from "../core/check-journal.js";
-import { EXIT_INCONCLUSIVE, EXIT_MERGE, runCheckCommand } from "./check.js";
+import { EXIT_INCONCLUSIVE, runCheckCommand, type CheckDeps } from "./check.js";
 import type { JournalEntry } from "./check-partial.js";
 import { CHECK_DEFINITIONS } from "../core/checks.js";
 import type { CheckContext } from "../core/checks.js";
-import type { PackageCheckDeps } from "./check.js";
 import type { ChangedPackagesResult, PackageChange } from "../core/lockfile-diff.js";
 import type { PolicyReadOutcome } from "../core/policy-read.js";
 import type { CheckId, CheckRunReport } from "../types.js";
@@ -66,7 +65,18 @@ const QUIET_POLICY: PolicyReadOutcome = {
   detail: "no policy at main: the default policy is in force",
 };
 
-let dirs: string[] = [];
+/** A pull request whose contents the gate accepts, so only the checks decide. */
+const IN_POLICY_CONTENTS = {
+  result: {
+    check: "pr-contents" as const,
+    category: "pr-contents" as const,
+    status: "pass" as const,
+    evidence: "the pull request changes only package-lock.json",
+  },
+  changedFiles: ["package-lock.json"],
+};
+
+const dirs: string[] = [];
 
 afterEach(() => {
   for (const dir of dirs.splice(0)) {
@@ -91,7 +101,7 @@ function tempDir(): string {
 function dyingRegistry(options: {
   readonly keep: number;
   readonly dyingOn: CheckId;
-}): PackageCheckDeps["check"] {
+}): NonNullable<CheckDeps["check"]> {
   let handedOver = 0;
   return async (context: CheckContext) => {
     const results = [];
@@ -138,10 +148,11 @@ async function runDying(
   return { report: JSON.parse(io.out()) as CheckRunReport, exit, io, path: journalPath };
 }
 
-describe("a check that dies midway", () => {
-  const died = () =>
-    runDying([change("left-pad"), change("lodash")], { keep: 2, dyingOn: "coverage" });
+/** The run the rest of the tests share: two checks earn, then the third dies. */
+const died = () =>
+  runDying([change("left-pad"), change("lodash")], { keep: 2, dyingOn: "app-usage" });
 
+describe("a check that dies midway", () => {
   it("still prints a report that parses as JSON", async () => {
     const { io } = await died();
 
@@ -153,7 +164,7 @@ describe("a check that dies midway", () => {
 
     const [first] = report.packages;
     const finished = first?.checks.filter((result) => result.evidence.endsWith("finished"));
-    expect(finished?.map((result) => result.check)).toEqual(["api-surface", "app-usage"]);
+    expect(finished?.map((result) => result.check)).toEqual(["api-surface", "type-compile"]);
   });
 
   it("names every check it has no answer for, rather than leaving it out", async () => {
@@ -196,7 +207,7 @@ describe("the journal a run writes into", () => {
 
     const entries = readResultJournal<JournalEntry>(path);
     expect(entries.map((entry) => entry.name)).toEqual(["left-pad", "left-pad"]);
-    expect(entries.map((entry) => entry.result.check)).toEqual(["api-surface", "app-usage"]);
+    expect(entries.map((entry) => entry.result.check)).toEqual(["api-surface", "type-compile"]);
     // The report points at the file, because that is where the answers are.
     expect(report.reasons.join(" ")).toContain(path);
   });
@@ -230,6 +241,7 @@ describe("the journal a run writes into", () => {
           return results;
         },
         readPolicy: async () => QUIET_POLICY,
+        checkContents: async () => IN_POLICY_CONTENTS,
         journalPath: path,
       },
     );
@@ -240,15 +252,12 @@ describe("the journal a run writes into", () => {
     expect(report.exitCode).not.toBe(EXIT_INCONCLUSIVE);
   });
 
-  it("still reads back what a run left when the path cannot be written into", async () => {
+  it("still runs and reports when the journal path cannot be written into", async () => {
     const io = makeIo();
     // A file where a directory should be: the journal cannot be created, which
     // must not turn a finished run into a failed one.
     const dir = tempDir();
-    const path = join(dir, "results.jsonl");
-    const { writeFileSync } = await import("node:fs");
     writeFileSync(join(dir, "blocker"), "");
-    rmSync(path, { force: true });
 
     const exit = await runCheckCommand(
       { base: "main", json: true },
@@ -261,18 +270,26 @@ describe("the journal a run writes into", () => {
             lockfileVersion: 3,
             changes: [change("left-pad")],
           }) satisfies ChangedPackagesResult,
-        check: async () => [],
+        check: async (context: CheckContext) => {
+          const result = {
+            check: "api-surface" as const,
+            category: "compatibility" as const,
+            status: "pass" as const,
+            evidence: "api-surface finished",
+          };
+          context.onResult?.(result);
+          return [result];
+        },
         readPolicy: async () => QUIET_POLICY,
-        journalPath: joinPath(),
+        checkContents: async () => IN_POLICY_CONTENTS,
+        journalPath: join(dir, "blocker", "results.jsonl"),
       },
     );
 
-    expect(exit).not.toBe(EXIT_MERGE - 1);
-    expect(io.out()).not.toBe("");
+    // The run finished and said what it found; only the journal is missing.
+    const report = JSON.parse(io.out()) as CheckRunReport;
+    expect(report.status).toBe("compared");
+    expect(report.packages[0]?.checks[0]?.status).toBe("pass");
+    expect(exit).not.toBe(EXIT_INCONCLUSIVE);
   });
 });
-
-/** Placeholder removed below; kept out of the way of the real assertions. */
-function joinPath(): string {
-  return "/dev/null/nope/results.jsonl";
-}
