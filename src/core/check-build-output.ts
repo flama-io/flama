@@ -150,11 +150,9 @@ export async function runBuildOutputCheck(
 
     const parent = options.workRoot ?? tmpdir();
     mkdirSync(parent, { recursive: true });
-    root = mkdtempSync(join(parent, "flama-build-output-"));
-    const workspace = root;
     const timeoutMs = commandTimeoutMs(policy, env);
 
-    const build = async (side: Side, label: string): Promise<BuiltSide> => {
+    const build = async (workspace: string, side: Side, label: string): Promise<BuiltSide> => {
       log(`building ${label} to compare what is deployed`);
       const directory = join(workspace, "app");
       const home = join(workspace, "home");
@@ -194,17 +192,30 @@ export async function runBuildOutputCheck(
       };
     };
 
-    const first = await build("base", "the base");
-    const second = await build("base", "the base a second time");
-    const unstable = differences(first.files, second.files);
-    if (unstable.length > 0) {
+    const buildAll = async (): Promise<{
+      first: BuiltSide;
+      unstable: string[];
+      pr?: BuiltSide;
+    }> => {
+      const workspace = mkdtempSync(join(parent, "flama-build-output-"));
+      root = workspace;
+      const first = await build(workspace, "base", "the base");
+      const second = await build(workspace, "base", "the base a second time");
+      const unstable = differences(first.files, second.files);
+      // A build that is not repeatable proves nothing, so the third is not needed.
+      return unstable.length > 0
+        ? { first, unstable }
+        : { first, unstable, pr: await build(workspace, "pr", "the pull request") };
+    };
+    const { first, unstable, pr } = await (context.shared?.once("build-output", buildAll) ??
+      buildAll());
+    if (pr === undefined) {
       return unknown(
         "build-output",
         "two builds of the same base are not identical, so a difference would prove nothing",
         limited(unstable.map((path) => `${path} differs between the two base builds`)),
       );
     }
-    const pr = await build("pr", "the pull request");
     return judge(source, change.lockfilePath, first, pr);
   } catch (error) {
     if (!(error instanceof AppCopyError)) throw error;

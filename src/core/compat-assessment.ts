@@ -230,7 +230,7 @@ export function assessCompatibility(options: {
   usageLines.push(
     `module forms: ${from.name} ${moduleFormsOf(from).note} -> ${to.name} ${moduleFormsOf(to).note}`,
   );
-  if (typecheck.status === "not-applicable") {
+  if (typecheck.status === "not-applicable" && scan.imports.length > 0) {
     usageLines.push("the app has no TypeScript program, so no typecheck was run");
   }
 

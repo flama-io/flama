@@ -13,7 +13,7 @@
 
 import type { CheckContext, CheckOverrides } from "../core/checks.js";
 import type { ChangedPackagesOptions, ChangedPackagesResult } from "../core/lockfile-diff.js";
-import type { CheckResult, EcosystemId } from "../types.js";
+import type { CheckId, CheckResult, EcosystemId } from "../types.js";
 
 export interface Ecosystem {
   /** Stable id, written to the JSON report. */
@@ -33,5 +33,9 @@ export interface Ecosystem {
    * A check that cannot answer says `unknown` with its reasons. It never throws
    * and never reports a pass for something it did not look at.
    */
-  readonly runChecks: (context: CheckContext, overrides?: CheckOverrides) => Promise<CheckResult[]>;
+  readonly runChecks: (
+    context: CheckContext,
+    overrides?: CheckOverrides,
+    only?: (check: { readonly id: CheckId }) => boolean,
+  ) => Promise<CheckResult[]>;
 }

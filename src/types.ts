@@ -762,6 +762,12 @@ export interface PackageCheckReport {
   readonly checks: readonly CheckResult[];
   /** What those results add up to. */
   readonly verdict: CheckVerdict;
+  /**
+   * Why only the supply-chain checks ran: the package cannot be installed on this
+   * machine. It then says nothing about the code, and the run's verdict is about
+   * the packages that can.
+   */
+  readonly notInstallable?: string;
 }
 
 /** The package ecosystems Flama can check. */

@@ -15,7 +15,7 @@ import { releasePackage, resolvePackage, type PackageResolution } from "./packag
 import { scanTsAppUsage } from "./ts-app-usage.js";
 import { loadTsProject } from "./ts-project.js";
 import { usageAliasesFor } from "./type-only-package.js";
-import { typecheckApp } from "./usage-typecheck.js";
+import { typecheckApp, type UsageTypecheck } from "./usage-typecheck.js";
 import { settledTypeCompileComparison } from "./type-compile-cache.js";
 import type { CheckFinding, CheckResult } from "../types.js";
 
@@ -243,17 +243,22 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
       );
     }
 
-    const typecheck = await typecheckApp({
-      appDir: cwd,
-      packages: [
-        { name: change.name, version: fromVersion, packageDir: base.packageDir },
-        { name: change.name, version: toVersion, packageDir: target.packageDir },
-      ],
-      timeoutMs: APP_USAGE_TYPECHECK_TIMEOUT_MS,
-      // Progress goes to `log` like every other progress message here; `verbose`
-      // adds detail, it does not silence the steps that ran.
-      log,
-    });
+    // A project that does not import the package has no use of it to check here.
+    // The type-compile check covers what reaches it through other packages.
+    const imported = scan.imports.length > 0 || scan.status !== "determined";
+    const typecheck: UsageTypecheck = !imported
+      ? { status: "not-applicable", newErrors: [], totals: { base: 0, target: 0 }, reasons: [] }
+      : await typecheckApp({
+          appDir: cwd,
+          packages: [
+            { name: change.name, version: fromVersion, packageDir: base.packageDir },
+            { name: change.name, version: toVersion, packageDir: target.packageDir },
+          ],
+          timeoutMs: APP_USAGE_TYPECHECK_TIMEOUT_MS,
+          // Progress goes to `log` like every other progress message here; `verbose`
+          // adds detail, it does not silence the steps that ran.
+          log,
+        });
 
     const assessment = assessCompatibility({
       packageName: change.name,
@@ -282,7 +287,7 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
     // A JS-only app legitimately passes on the manifest half alone, and the
     // evidence has to say which half ran.
     const typecheckNote =
-      typecheck.status === "compared"
+      typecheck.status === "compared" || !imported
         ? ""
         : ` The typecheck of the app did not run (${typecheck.status}${
             typecheck.reasons.length > 0 ? `: ${typecheck.reasons.join("; ")}` : ""

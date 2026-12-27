@@ -1,5 +1,6 @@
 import { verifyUpgrade } from "./analyzer.js";
 import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
+import type { SharedWork } from "./shared-work.js";
 import { assessApiUse, type ApiUse } from "./api-usage.js";
 import { namesToScan, runAppUsageCheck, scanAppUsageForApp } from "./check-app-usage.js";
 import { runBuildOutputCheck, BUILD_OUTPUT_TIMEOUT_MS } from "./check-build-output.js";
@@ -61,6 +62,8 @@ export interface CheckContext {
   readonly checkTimeoutMs?: number;
   /** Emit per-step detail on stderr. */
   readonly verbose?: boolean;
+  /** Work shared by every package of the run; without it each check does its own. */
+  readonly shared?: SharedWork;
   /**
    * The merge policy read from the base ref (`core/policy.ts`), or `undefined`
    * when the caller has not read one.
@@ -118,7 +121,10 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
   {
     id: "build-test",
     summary: "the application still builds and its tests still pass",
-    run: runBuildTestCheck,
+    // Its answer is about the project, so every package gets the same one.
+    run: (context) =>
+      context.shared?.once("build-test", () => runBuildTestCheck(context)) ??
+      runBuildTestCheck(context),
     timeoutMs: BUILD_TEST_TIMEOUT_MS,
   },
   {
@@ -165,9 +171,11 @@ export type CheckOverrides = Partial<Record<CheckId, CheckRunner>>;
 export async function runChecks(
   context: CheckContext,
   overrides: CheckOverrides = {},
+  only?: (definition: CheckDefinition) => boolean,
 ): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
   for (const definition of CHECK_DEFINITIONS) {
+    if (only !== undefined && !only(definition)) continue;
     const runner = overrides[definition.id] ?? definition.run;
     context.log(`checking ${definition.id}: ${definition.summary}`);
     results.push(

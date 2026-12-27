@@ -16,10 +16,11 @@
  * - data goes to stdout, progress to stderr.
  */
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ALLOW_UNCOVERED_MERGE_ENV } from "../core/env.js";
 import { DEFAULT_MERGE_POLICY, POLICY_FILE_NAME } from "../core/policy.js";
@@ -204,6 +205,65 @@ describe("no dependency changes", () => {
     expect(json.decision).toBe("merge");
     expect(json.exitCode).toBe(EXIT_MERGE);
     expect(json.packages).toEqual([]);
+  });
+});
+
+describe("packages made for another machine", () => {
+  const here = change("left-pad", { lockfilePath: "node_modules/left-pad" });
+  const native = change("@native/other", { lockfilePath: "node_modules/@native/other" });
+  let cwd: string;
+
+  beforeEach(() => {
+    cwd = mkdtempSync(joinPath(tmpdir(), "flama-check-machine-"));
+    writeFileSync(
+      joinPath(cwd, "package-lock.json"),
+      JSON.stringify({
+        packages: { [native.lockfilePath]: { optional: true, os: [`!${process.platform}`] } },
+      }),
+    );
+  });
+
+  afterEach(() => {
+    rmSync(cwd, { recursive: true, force: true });
+  });
+
+  /** Runs the command, answering only the checks each package is asked for. */
+  async function run(changes: PackageChange[], answers = allPass()) {
+    const io = makeIo();
+    const asked = new Map<string, string[]>();
+    const check: CheckDeps["check"] = async (context, _overrides, only) => {
+      const wanted = answers.filter((entry) => only?.({ id: entry.check }) ?? true);
+      asked.set(
+        context.change.name,
+        wanted.map((entry) => entry.check),
+      );
+      return Promise.resolve(wanted);
+    };
+    const exitCode = await runCheckCommand(
+      { base: "main" },
+      deps(changes, () => [], io, { cwd, check }),
+    );
+    return { exitCode, asked, out: io.out() };
+  }
+
+  it("checks only their origin, says so, and decides on the others", async () => {
+    const { exitCode, asked, out } = await run([here, native]);
+    expect(asked.get("@native/other")).toEqual(["trust", "pr-contents"]);
+    expect(asked.get("left-pad")).toHaveLength(7);
+    expect(exitCode).toBe(EXIT_MERGE);
+    expect(out).toContain("not compared on this machine");
+    expect(out).toContain("made for another operating system or processor: @native/other");
+  });
+
+  it("asks for a review when their origin is in doubt", async () => {
+    const doubt = allPass({ trust: result("trust", "trust", "fail", { evidence: "too new" }) });
+    const { exitCode, out } = await run([native, here], doubt);
+    expect(exitCode).not.toBe(EXIT_MERGE);
+    expect(out).toContain("too new");
+  });
+
+  it("never passes a pull request in which nothing was compared", async () => {
+    expect((await run([native])).exitCode).toBe(EXIT_INCONCLUSIVE);
   });
 });
 

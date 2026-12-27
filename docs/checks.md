@@ -16,6 +16,14 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 | `trust`        | Are the release's scripts, provenance, signatures, dependencies and age as expected? |
 | `pr-contents`  | Does the pull request change only what a dependency update may change?               |
 
+## Packages for other machines
+
+Tools with native parts publish one package per operating system and processor, and npm installs only
+the one that fits. The others are in your lockfile but cannot be loaded or compared here. For those,
+Flama checks only where they come from (trust), marks them `not compared on this machine` and lists
+them by name. The verdict is about the packages that can be compared. If you ship to another system
+than the one your CI runs on, run Flama there too.
+
 ## API surface
 
 1. **Detect the installed version.** Flama reads the version actually installed in your

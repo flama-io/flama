@@ -259,16 +259,28 @@ export async function runCoverageCheck(
     `running the tests of both versions with coverage recording on ` +
       `(${String(inScope.length)} changed unit(s) in scope)`,
   );
-  const { runs, cleanup } = await runCoverageRuns(
-    {
-      cwd,
-      baseManifest: { name: "package.json", text: baseManifest.value },
-      baseLockfile: { name: lockfile, text: baseLockfile.value },
-    },
-    // The per-command limit {@link COVERAGE_TIMEOUT_MS} was derived from; a
-    // larger override here would be cut off by the check around the runs.
-    { ...options, timeoutMs: options.timeoutMs ?? COVERAGE_COMMAND_TIMEOUT_MS },
-  );
+  const manifestText = baseManifest.value;
+  const lockfileText = baseLockfile.value;
+  const startRuns = (): ReturnType<typeof runCoverageRuns> =>
+    runCoverageRuns(
+      {
+        cwd,
+        baseManifest: { name: "package.json", text: manifestText },
+        baseLockfile: { name: lockfile, text: lockfileText },
+      },
+      // The per-command limit {@link COVERAGE_TIMEOUT_MS} was derived from; a
+      // larger override here would be cut off by the check around the runs.
+      { ...options, timeoutMs: options.timeoutMs ?? COVERAGE_COMMAND_TIMEOUT_MS },
+    );
+  const { shared } = context;
+  const { runs, cleanup } = await (shared === undefined
+    ? startRuns()
+    : shared.once("coverage-runs", async () => {
+        const started = await startRuns();
+        // The recordings are read again for every package.
+        shared.whenDone(started.cleanup);
+        return started;
+      }));
   try {
     if (runs.pr === undefined) {
       return unknown(
@@ -291,6 +303,6 @@ export async function runCoverageCheck(
       base: runs.base,
     });
   } finally {
-    cleanup();
+    if (shared === undefined) cleanup();
   }
 }
