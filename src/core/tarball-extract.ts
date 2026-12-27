@@ -19,7 +19,7 @@
  * than followed. No real npm package tarball needs them to be analyzed.
  */
 
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -134,6 +134,26 @@ export function unremovedTempDirs(): string[] {
   return [...openTempDirs].filter((dir) => existsSync(dir));
 }
 
+/**
+ * The directory an extracted archive keeps its package in.
+ *
+ * npm writes `package/`, but it installs whatever the one top-level directory is
+ * called: `@types/react` is published under `react/` and `@types/node` under
+ * `node v24.19/`. An archive with no such directory is read from its root.
+ */
+function payloadDir(root: string): string {
+  const named = join(root, "package");
+  if (existsSync(named)) return named;
+  const directories = readdirSync(root, { withFileTypes: true }).filter((entry) =>
+    entry.isDirectory(),
+  );
+  const [only] = directories;
+  if (existsSync(join(root, "package.json")) || only === undefined || directories.length > 1) {
+    return root;
+  }
+  return join(root, only.name);
+}
+
 export async function extractTarballToTempDir(
   tarballPath: string,
   prefix: string = TEMP_DIR_PREFIX,
@@ -142,10 +162,7 @@ export async function extractTarballToTempDir(
   try {
     await assertTarballEntriesAreSafe(tarballPath, tempDir);
     await extract({ file: tarballPath, cwd: tempDir });
-    // npm tarballs wrap the payload in a top-level `package/` directory; a
-    // tarball without it is read from the extraction root instead.
-    const packageDir = join(tempDir, "package");
-    return { packageDir: existsSync(packageDir) ? packageDir : tempDir, tempDir };
+    return { packageDir: payloadDir(tempDir), tempDir };
   } catch (err) {
     removeTempDir(tempDir);
     throw err;
@@ -175,8 +192,7 @@ export async function extractVerifiedBytesToTempDir(
     const rootDir = mkdtempSync(join(tempDir, "root-"));
     await assertTarballEntriesAreSafe(archivePath, rootDir);
     await extract({ file: archivePath, cwd: rootDir });
-    const packageDir = join(rootDir, "package");
-    return { packageDir: existsSync(packageDir) ? packageDir : rootDir, tempDir };
+    return { packageDir: payloadDir(rootDir), tempDir };
   } catch (err) {
     removeTempDir(tempDir);
     throw err;

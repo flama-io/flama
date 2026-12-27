@@ -16,7 +16,7 @@ import { existsSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { Project, ts } from "ts-morph";
 import { toAppPath } from "./ts-config-read.js";
-import { type TsProject, type TsProjectProblem, loadTsProject } from "./ts-project.js";
+import { type TsProject, type TsProjectProblem, languageOf, loadTsProject } from "./ts-project.js";
 
 /** One error the compiler reported. */
 export interface TsCompileError {
@@ -208,7 +208,11 @@ export function openTsCompileProgram(request: TsCompileRequest): TsCompileProgra
     };
   }
 
-  const roots = project.includedFiles.map((file) => join(appDir, file));
+  // TypeScript passes over the JavaScript an `include` covers unless `allowJs` is
+  // on. Handed over by name, the same file is an error about the config.
+  const roots = project.includedFiles
+    .filter((file) => project.compilerOptions.allowJs || languageOf(file) !== "javascript")
+    .map((file) => join(appDir, file));
   if (roots.length === 0) {
     return {
       status: "problem",
@@ -229,7 +233,12 @@ export function openTsCompileProgram(request: TsCompileRequest): TsCompileProgra
     const morph = new Project({
       tsConfigFilePath: tsConfigPath,
       skipAddingFilesFromTsConfig: true,
-      ...rootDirOverride(project, tsConfigPath, appDir),
+      compilerOptions: {
+        ...rootDirOverride(project, tsConfigPath, appDir),
+        // Flama's compiler can be newer than the project's. That an option goes away
+        // in TypeScript 7 says nothing about whether the project type-checks today.
+        ignoreDeprecations: "6.0",
+      },
     });
     for (const root of roots) morph.addSourceFileAtPath(root);
     return {
@@ -275,21 +284,19 @@ function rootDirOverride(
   project: TsProject,
   tsConfigPath: string,
   appDir: string,
-): { compilerOptions?: { rootDir: string } } {
+): { rootDir?: string } {
   const rootDir = project.compilerOptions.rootDir;
   const configDirectory = dirname(resolve(tsConfigPath));
   if (rootDir === undefined) {
     // Only a config that emits somewhere has to state it. Nothing is emitted here.
-    return project.compilerOptions.outDir === undefined
-      ? {}
-      : { compilerOptions: { rootDir: appDir } };
+    return project.compilerOptions.outDir === undefined ? {} : { rootDir: appDir };
   }
   if (appDir === configDirectory) return {};
   const inside = relative(configDirectory, rootDir);
   if (inside === "" || isAbsolute(inside) || inside.startsWith("..")) {
-    return { compilerOptions: { rootDir: appDir } };
+    return { rootDir: appDir };
   }
-  return { compilerOptions: { rootDir: join(appDir, inside) } };
+  return { rootDir: join(appDir, inside) };
 }
 
 function isConfigFile(diagnostic: ts.Diagnostic, tsConfigPath: string | undefined): boolean {

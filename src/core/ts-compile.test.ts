@@ -122,6 +122,22 @@ describe("compileApp", () => {
     expect(fromTheCopy).toEqual(fromTheApp);
   });
 
+  it.each([
+    ["an option TypeScript 7 drops", { baseUrl: "." }, []],
+    ["a JavaScript file in `include`", {}, ["tool.config.mjs"]],
+  ])("answers for the source in spite of %s", (_what, options, extra) => {
+    const appDir = installedApp();
+    const plain = compileApp({ appDir });
+    const config = readConfig(appDir) as ReturnType<typeof readConfig> & { include?: string[] };
+    Object.assign(config.compilerOptions, options);
+    config.include = [...(config.include ?? ["src"]), ...extra];
+    for (const file of extra) writeFileSync(join(appDir, file), "export default {};\n");
+    writeFileSync(join(appDir, "tsconfig.json"), `${JSON.stringify(config, null, 2)}\n`);
+
+    expect(plain.status).toBe("compiled");
+    expect(compileApp({ appDir })).toEqual(plain);
+  });
+
   it("never runs the TypeScript the app ships", () => {
     const appDir = installedApp();
     const shipped = join(appDir, "node_modules", "typescript");
