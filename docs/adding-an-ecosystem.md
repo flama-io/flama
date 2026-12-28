@@ -42,6 +42,13 @@ helper: a small program in that language, in `helpers/<id>/`. `src/core/helper.t
 The Python helper needs Python 3.11 or newer and only its standard library. To add a question, write
 a function in a module next to `helpers/python/flama_helper.py` and add it to `QUESTIONS` there.
 
+The .NET helper needs the .NET SDK 8 or newer. It is published as C# source: `src/core/dotnet-sdk.ts`
+compiles it once per run with the C# compiler of the SDK, and it reads the project with that same
+compiler. No project file is evaluated and nothing is restored. `src/core/dotnet-facts.ts` lists its
+questions: what an upgrade breaks in the project's source, how the API of two versions differs, and
+whether other compiled packages still find what they need. Its files are in `helpers/dotnet/`, and a
+new question goes into `Program.cs` there.
+
 ## What each check has to establish
 
 [The checks](checks.md) lists the questions. They are the same in every language; how you answer them
