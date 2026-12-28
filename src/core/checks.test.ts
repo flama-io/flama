@@ -583,6 +583,79 @@ describe("the app-usage check", () => {
     expect(typecheck?.status).toBe("information");
     expect(typecheck?.reasons?.join(" ")).toContain("no new error");
   });
+
+  it("stays a break when the whole-app compile left a project unchecked", async () => {
+    const registry = await startFakeRegistry();
+    openRegistries.push(registry);
+    await publishDeclarations(registry, "1.0.0");
+    await publishDeclarations(registry, "2.0.0");
+
+    const cwd = tsApp();
+    // The app links a project that sits where the app's own walk never looks and
+    // holds more source than Flama will read, so the whole-app comparison comes
+    // back "compared" — but it names a project whose sources were never read in
+    // full, and the error the app's own typecheck found may well be among them.
+    mkdirSync(join(cwd, "dist", "gamma", "src"), { recursive: true });
+    writeFileSync(join(cwd, "dist", "gamma", "src", "index.ts"), "export const note = 1;\n");
+    writeFileSync(
+      join(cwd, "dist", "gamma", "tsconfig.json"),
+      `${JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            composite: true,
+            outDir: "./types",
+            types: [],
+          },
+          include: ["src"],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    writeFileSync(
+      join(cwd, "dist", "gamma", "generated.ts"),
+      `export const big = "${"x".repeat(2 * 1024 * 1024 + 1)}";\n`,
+    );
+    writeFileSync(
+      join(cwd, "tsconfig.json"),
+      `${JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            noEmit: true,
+            types: [],
+          },
+          include: ["src"],
+          references: [{ path: "./dist/gamma" }],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const context: CheckContext = {
+      ...contextFor({ name: "widget", fromVersion: "1.0.0", toVersion: "2.0.0" }),
+      cwd,
+      registryUrl: registry.url,
+    };
+
+    const together = (
+      await runChecks(context, { ...onlyAppUsage(), "type-compile": cleanCompile(cwd) })
+    ).find((result) => result.check === "app-usage");
+
+    // A clean run over part of the app is not a clean run over the app, so the
+    // type-only export the app uses stays the break it is.
+    expect(together?.findings?.some((finding) => finding.status === "breaking")).toBe(true);
+    const typecheck = together?.findings?.find((finding) => finding.kind === "typecheck");
+    expect(typecheck?.status).toBe("breaking");
+    expect(typecheck?.reasons?.join(" ")).not.toContain("no new error");
+  });
 });
 
 /**

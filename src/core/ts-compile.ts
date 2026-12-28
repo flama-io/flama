@@ -238,6 +238,18 @@ function blockers(project: TsProject): readonly TsCompileProblem[] {
 }
 
 /**
+ * Whether a problem is filed under a project the app links to.
+ *
+ * A problem about a config is filed under the file at fault, which is that
+ * project's `tsconfig.json` or the file its `extends` names — so it sits inside
+ * that project's directory. Anything else is the app's own: the app was compiled
+ * either way, and what is missing is only what that config would have inherited.
+ */
+function inLinkedProject(file: string, linkedDirs: readonly string[]): boolean {
+  return linkedDirs.some((dir) => file === dir || file.startsWith(`${dir}/`));
+}
+
+/**
  * The problems about the projects that could not be read.
  *
  * A problem about a project the app links to does not stop the others from being
@@ -245,13 +257,22 @@ function blockers(project: TsProject): readonly TsCompileProblem[] {
  * unchecked: `tsc -b` builds each project on its own, and a break found in one
  * of them is a break whoever else was left out.
  */
-function problemsOfUnreadProjects(project: TsProject, read: readonly string[]): TsCompileProblem[] {
+function problemsOfUnreadProjects(project: TsProject): TsCompileProblem[] {
+  const linkedDirs = project.projects
+    .slice(1)
+    .map((unit) => unit.projectDir)
+    .filter((dir) => dir !== ".");
   const found: TsCompileProblem[] = [];
   for (const problemFound of project.problems) {
-    // The app's own problems are blockers, never partial.
+    // The app's own walk already reported its own truncation, under `"."`, and
+    // that one is a blocker rather than something to ride along with.
     if (problemFound.file === ".") continue;
     if (problemFound.kind === "source-tree-limit") {
-      if (read.includes(problemFound.file)) continue;
+      // A linked project's walk is its own — it walks its own directory with the
+      // same rules, and the app's walk skips `dist`, `build` and dot-directories
+      // that this one may sit in. So the project being compiled says nothing here:
+      // what was compiled is the part of the tree that was found, and the rest was
+      // never read.
       found.push(
         problem(
           "incomplete-source-list",
@@ -260,15 +281,28 @@ function problemsOfUnreadProjects(project: TsProject, read: readonly string[]): 
         ),
       );
     } else if (CONFIG_PROBLEM_KINDS.has(problemFound.kind)) {
-      const unchecked =
+      // Whose config this is decides what went missing with it. A linked project
+      // whose config could not be read was never compiled at all. The app's own
+      // `extends` that could not be resolved left the app compiled, but under
+      // fewer options than the file it names — so what the check says about the
+      // app is part of what the app says, and only part.
+      const inherited =
+        problemFound.kind === "extends-unresolved" &&
+        !inLinkedProject(problemFound.file, linkedDirs);
+      const detail =
         problemFound.kind === "project-references"
           ? "the project that reference reaches was not type-checked at all, so what it contributes stays unjudged"
-          : "this project was not type-checked at all";
+          : inherited
+            ? "the app was compiled anyway, but without the options and `paths` this file inherits"
+            : "this project was not type-checked at all";
+      const lost = inherited
+        ? "so what the check says about the app is only part of it"
+        : "so what the projects that were read say is only part of the app";
       found.push(
         problem(
           "config-unusable",
           problemFound.file,
-          `${problemFound.reason} — ${unchecked}, so what the projects that were read say is only part of the app`,
+          `${problemFound.reason} — ${detail}, ${lost}`,
         ),
       );
     }
@@ -379,10 +413,7 @@ export function openTsCompileProgram(request: TsCompileRequest): TsCompileProgra
         appDir,
         tsConfigPath,
         projects,
-        unread: problemsOfUnreadProjects(
-          project,
-          projects.map((entry) => entry.projectDir),
-        ),
+        unread: problemsOfUnreadProjects(project),
       },
     };
   } catch (error) {

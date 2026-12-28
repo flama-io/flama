@@ -34,14 +34,16 @@ import type { CheckFinding, CheckResult } from "../types.js";
  *
  * `undefined` when the compile check has not run for this app yet, so that the
  * compatibility check keeps deciding on its own instead of reading silence as a
- * clean compile.
+ * clean compile. A comparison that left a project unchecked is not one either:
+ * the break this check found may be in the part that was never read.
  */
 function wholeAppSeesNoNewError(cwd: string): boolean {
   const comparison = settledTypeCompileComparison(cwd);
   return (
     comparison?.status === "compared" &&
     comparison.diff !== undefined &&
-    comparison.diff.newErrors.length === 0
+    comparison.diff.newErrors.length === 0 &&
+    comparison.unread.length === 0
   );
 }
 

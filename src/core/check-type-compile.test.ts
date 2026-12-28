@@ -721,6 +721,99 @@ describe("the compile check on a monorepo linked through project references", ()
     expect(result.findings ?? []).toEqual([]);
   });
 
+  it("is unknown when a linked project sits in a directory the app's walk skips", async () => {
+    const tree = monorepoTree();
+    // `dist/gamma` is a project the app links to and it sits where the app's own
+    // walk never looks: `dist` is skipped, so the app's truncation says nothing
+    // about it. Its own walk is the one that hits the limit, on a generated file
+    // over the size limit, and the project compiles no sources of its own.
+    mkdirSync(join(tree, "dist", "gamma", "src"), { recursive: true });
+    writeFileSync(join(tree, "dist", "gamma", "src", "index.ts"), "export const note = 1;\n");
+    writeFileSync(
+      join(tree, "dist", "gamma", "tsconfig.json"),
+      `${JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            noEmit: true,
+            types: [],
+          },
+          include: ["src"],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    writeFileSync(
+      join(tree, "dist", "gamma", "generated.ts"),
+      `export const big = "${"x".repeat(2 * 1024 * 1024 + 1)}";\n`,
+    );
+    writeFileSync(
+      join(tree, "tsconfig.json"),
+      `${JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            strict: true,
+            noEmit: true,
+            types: [],
+          },
+          include: ["src"],
+          references: [{ path: "./packages/beta" }, { path: "./dist/gamma" }],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const options = shared({
+      sides: sameSides("v1"),
+      packages: ["widget"],
+      links: [{ name: "@mono/alpha", target: "packages/alpha" }],
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    // Being compiled is not the same as being read: the project's sources are a
+    // part of a tree the walk stopped in, so what the projects that were read
+    // say is only part of the app, and the check does not pass.
+    expect(result.status).toBe("unknown");
+    expect(result.evidence + result.reasons?.join(" ")).toContain("dist/gamma");
+  });
+
+  it("says what went missing when the app's own `extends` is not there", async () => {
+    const tree = monorepoTree();
+    // The app's config names an `extends` that is not there. The app is compiled
+    // anyway — under fewer options and without the `paths` that file would have
+    // given it — so what the reason says is what went missing, not that the app
+    // was never type-checked.
+    writeFileSync(
+      join(tree, "tsconfig.json"),
+      `${JSON.stringify(
+        { extends: "./nope.json", include: ["src"], references: [{ path: "./packages/beta" }] },
+        null,
+        2,
+      )}\n`,
+    );
+    const options = shared({
+      sides: sameSides("v1"),
+      packages: ["widget"],
+      links: [{ name: "@mono/alpha", target: "packages/alpha" }],
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    const said = result.evidence + result.reasons?.join(" ");
+    expect(result.status).toBe("unknown");
+    expect(said).toContain("the app was compiled anyway");
+    expect(said).toContain("without the options and `paths` this file inherits");
+    expect(said).not.toContain("this project was not type-checked at all");
+  });
+
   it("checks two packages whose options differ, each under its own", async () => {
     const tree = monorepoTree();
     // `packages/beta` keeps the app's config but drops `strict`, and `alpha` was
