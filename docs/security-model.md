@@ -63,8 +63,8 @@ rule the code does not enforce. Do not rely on the second kind.
   `npm run build`. This stays true of `verify` by design — which is exactly why `verify` cannot detect
   behavior changes.)_
 - **Execution is confined to one explicit step, `check`.** Only the
-  `check` subcommand — never `verify` — runs anything, and it runs only your project's own configured
-  build and test commands, in a disposable copy of the repository. See _The `check` step_ below.
+  `check` subcommand — never `verify` — runs anything, and it runs only your project's own
+  commands and the packages your project imports, in a disposable copy of the repository. See _The `check` step_ below.
 - **Never trust the cache.** The cache is keyed by package + resolved version and carries the
   registry metadata it was derived from; it is treated as untrusted input on read — structurally
   validated, and discarded (re-fetched) on any mismatch rather than half-applied. _(Partly
@@ -166,14 +166,19 @@ fenced in:
 
 - **One entry point.** Only `flama check` spawns processes. `verify` stays parse-only, and any
   future command inherits that default.
-- **The app's own commands only.** Flama runs the build and test commands configured in your
-  project; it does not invent commands and does not run arbitrary package scripts. Package lifecycle
+- **The app's own commands, and one load per package.** Flama runs the build and test commands
+  configured in your project, its lint and type-check scripts, and loads the packages your source
+  files import, to see whether they still load. It does not invent other commands and does not run arbitrary package scripts. Package lifecycle
   scripts are off by default, and a package that needs one must be allowed in the base-branch policy.
 - **A disposable copy.** Base and PR are installed with `npm ci` into separate temporary directories.
   Your working tree is never the run directory, and Flama never writes to your repository.
 - **No secrets.** Child processes receive an allowlisted environment. No registry token, no cloud
   credentials, no CI token. A build or test that needs a secret cannot be satisfied, and that is a
   review, not a pass.
+- **No network for the loads, and only for them.** A package is loaded in a network namespace without
+  any interface, and the process checks that before it loads anything. Where the system cannot make
+  one, nothing is loaded. The install, build, test, lint and type-check commands **do** have network
+  access. The namespace does not hide files: a loaded package can read what the tests can read.
 - **No write token.** The Action's job that runs PR code has read-only access to the repository, so
   malicious PR code cannot push, approve, comment or trigger anything. The job that reports results,
   if there is one, treats data from the test job as untrusted.

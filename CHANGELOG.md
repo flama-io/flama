@@ -18,6 +18,9 @@ breaking changes.
   are the cause. A lost connection no longer counts as a break.
 - A project without tests, or with failing ones, still has its install, build, lint and type check
   compared.
+- `build-test` also loads the packages the project imports on both versions, without network. One that
+  loads on the base branch and not on the pull request makes the upgrade `breaking`. This needs Linux
+  with user namespaces; elsewhere nothing is loaded.
 
 ## 0.1.0 (2026-12-27)
 
