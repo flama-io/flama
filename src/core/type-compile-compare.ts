@@ -36,6 +36,7 @@ import { basename, join } from "node:path";
 
 import { childEnvironment } from "./child-env.js";
 import { spawnRunner, type CommandRunner } from "./build-test-spawn.js";
+import { npmCiArgs } from "./npm-ci.js";
 import { gitShowFile, type GitOutcome } from "./git.js";
 import { readWorkspaceManifests, writeWorkspaceManifests } from "./workspace-manifests.js";
 import { detectChangedPackages, type ChangedPackagesResult } from "./lockfile-diff.js";
@@ -258,8 +259,7 @@ export async function compareSides(
     writeFileSync(join(baseDir, lockfileName), baseLockfile.value);
     writeWorkspaceManifests(baseDir, workspaces);
 
-    const installArgs = ["ci", "--ignore-scripts", "--no-audit", "--no-fund"];
-    if (env["FLAMA_OFFLINE"] !== undefined) installArgs.push("--offline");
+    const installArgs = npmCiArgs(env["FLAMA_OFFLINE"] !== undefined);
 
     const install = async (side: string, dir: string): Promise<InstallOutcome> => {
       log(`installing the ${side} side's dependencies in the ${side} copy`);

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { scanAppUsage, type UsageScan } from "./app-usage.js";
+import { readAppImports, scanAppUsage, type AppImports, type UsageScan } from "./app-usage.js";
 import type { CheckContext } from "./checks.js";
 import { isPresenceChange, unversionedChange, unknown } from "./checks.js";
 import { gitWorkingFiles } from "./git.js";
@@ -22,7 +22,8 @@ import {
   type PackageFacts,
 } from "./package-facts.js";
 import { releasePackage, resolvePackage, type PackageResolution } from "./package-source.js";
-import { scanTsAppUsage } from "./ts-app-usage.js";
+import type { SharedWork } from "./shared-work.js";
+import { readTsAppImports, scanTsAppUsage, type TsAppImports } from "./ts-app-usage.js";
 import { loadTsProject } from "./ts-project.js";
 import { usageAliasesFor } from "./type-only-package.js";
 import { typecheckApp, type UsageTypecheck } from "./usage-typecheck.js";
@@ -164,6 +165,12 @@ export function namesToScan(name: string, alias: string | undefined): string[] {
   return [...names];
 }
 
+/** Every import the app writes, read the way its kind of project needs. */
+function readImportsOf(cwd: string): TsAppImports | AppImports {
+  const project = loadTsProject(cwd);
+  return project.isTypeScript ? readTsAppImports(project) : readAppImports(cwd);
+}
+
 /**
  * Where the app imports the changed package, and what it takes there.
  *
@@ -178,17 +185,20 @@ export async function scanAppUsageForApp(
   cwd: string,
   name: string,
   alias: string | undefined,
+  shared?: SharedWork,
 ): Promise<UsageScan> {
-  const project = loadTsProject(cwd);
+  // Every package asks about the same files, so they are read once for a run.
+  const read = async (): Promise<ReturnType<typeof readImportsOf>> => readImportsOf(cwd);
+  const app = await (shared?.once("app-imports", read) ?? read());
   const names = namesToScan(name, alias);
   const options = {
     root: cwd,
     packageName: name,
     ...(names.length === 0 ? {} : { aliases: names }),
   };
-  const scan = await (project.isTypeScript
-    ? scanTsAppUsage({ ...options, project })
-    : scanAppUsage(options));
+  const scan = await ("project" in app
+    ? scanTsAppUsage({ ...options, imports: app })
+    : scanAppUsage(options, app));
   if (scan.status === "determined") return scan;
   const files = await gitWorkingFiles(cwd);
   return settleBlindSpots({
@@ -204,10 +214,11 @@ export async function scanAppUsageForApp(
 export async function scanAppUsageForChange(
   cwd: string,
   change: PackageChange,
+  shared?: SharedWork,
 ): Promise<UsageScan> {
   return isPrivateCopy(change.lockfilePath)
     ? { status: "determined", imports: [], filesRead: 0, reasons: [] }
-    : scanAppUsageForApp(cwd, change.name, change.alias);
+    : scanAppUsageForApp(cwd, change.name, change.alias, shared);
 }
 
 /** The answer when a command went away that the project still runs. */
@@ -250,8 +261,8 @@ async function namedElsewhere(
 }
 
 /** The answer for a package that was added or removed. */
-async function presenceResult({ change, cwd }: CheckContext): Promise<CheckResult> {
-  const scan = await scanAppUsageForChange(cwd, change);
+async function presenceResult({ change, cwd, shared }: CheckContext): Promise<CheckResult> {
+  const scan = await scanAppUsageForChange(cwd, change, shared);
   const imported = scan.imports.length > 0 || scan.status !== "determined";
   const answer = (status: "pass" | "fail", evidence: string): CheckResult => ({
     check: "app-usage",
@@ -291,7 +302,7 @@ async function presenceResult({ change, cwd }: CheckContext): Promise<CheckResul
  * whole check `unknown`. Every finding names the app files and lines involved.
  */
 export async function runAppUsageCheck(context: CheckContext): Promise<CheckResult> {
-  const { change, cwd, log, registryUrl, cacheDir } = context;
+  const { change, cwd, log, registryUrl, cacheDir, shared } = context;
 
   const lost = await lostCommandResult(context);
   if (lost !== undefined) return lost;
@@ -316,7 +327,7 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
     return unknown("app-usage", `the app's own manifest could not be read`, [app.reason]);
   }
 
-  const scan = await scanAppUsageForChange(cwd, change);
+  const scan = await scanAppUsageForChange(cwd, change, shared);
   log(
     `read ${String(scan.filesRead)} source file(s) and found ${String(scan.imports.length)} import(s) of ${change.name}`,
   );

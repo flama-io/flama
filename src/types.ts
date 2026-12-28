@@ -426,6 +426,12 @@ export interface InconclusiveVerdict {
  *   token-gated registry, which cannot be inspected at all.
  * - `registry-unreachable`: the registry could not be reached, so the package
  *   that should have been downloaded never arrived.
+ * - `download-size-cap`: the download was bigger than the cap and was stopped.
+ *   Stopping is the point, but the comparison it interrupted never happened.
+ * - `download-deadline`: the download did not finish inside its overall time
+ *   budget and was stopped.
+ * - `invalid-package-name`: the name is not a package name, so it was refused
+ *   before any request was made — a name to inspect, not a version to upgrade.
  */
 export type InconclusiveReason =
   | { readonly kind: "same-version"; readonly version: string }
@@ -468,7 +474,38 @@ export type InconclusiveReason =
    * so the download the comparison depends on never happened. `detail` is the
    * credential-free explanation from the resolver.
    */
-  | { readonly kind: "registry-unreachable"; readonly detail: string };
+  | { readonly kind: "registry-unreachable"; readonly detail: string }
+  /**
+   * The download passed the size cap and was stopped rather than read whole.
+   * `maxBytes` is the cap it ran into, and `part` says which half of the
+   * download was over it — the package's record or its archive — when the caller
+   * knows which one that was.
+   */
+  | {
+      readonly kind: "download-size-cap";
+      readonly packageName: string;
+      readonly maxBytes: number;
+      readonly part?: DownloadPart;
+    }
+  /**
+   * The download did not finish inside its overall budget and was stopped.
+   * `limitMs` is the budget that ran out.
+   */
+  | {
+      readonly kind: "download-deadline";
+      readonly packageName: string;
+      readonly limitMs: number;
+    }
+  /**
+   * The name is not a package name and was refused before any request. This is
+   * a property of the input, not of the registry, so it is reported rather than
+   * silently skipped.
+   */
+  | {
+      readonly kind: "invalid-package-name";
+      readonly packageName: string;
+      readonly reason: string;
+    };
 
 /** Verification could not complete. */
 export interface ErrorVerdict {
@@ -550,7 +587,18 @@ export type LogLevel = "silent" | "error" | "warn" | "info" | "debug";
  */
 export type CheckStatus = "pass" | "fail" | "differs" | "unknown";
 
+/**
+ * The limit one check ran out of.
+ *
+ * Both mean the same thing — the check has not been checked — but they are the
+ * two failures a run can prevent: a check that hangs is bounded by a time limit,
+ * and one that fills the machine's memory is bounded by a memory limit. A report
+ * that can tell them apart says which one to fix.
+ */
+export type CheckOverrun = "timeout" | "memory";
+
 import type { PackageChange } from "./core/lockfile-diff.js";
+import type { DownloadPart } from "./core/resolver-errors.js";
 
 /**
  * The checks Flama knows about, by what they answer.
@@ -607,6 +655,13 @@ export interface CheckResult {
   readonly evidence: string;
   /** For `unknown`: what could not be checked. For `differs`: what changed. */
   readonly reasons?: readonly string[];
+  /**
+   * Which limit an `unknown` check ran out of, when it was one of them:
+   * `timeout` for a check that did not finish in time, `memory` for one that
+   * used more than the limit one check is allowed. Absent for every other
+   * `unknown`, which stopped for some reason the run can name in words.
+   */
+  readonly overrun?: CheckOverrun;
   /**
    * For a passing `build-output` check: the output was built and compared, and
    * the proof needs no other check. Absent when there was nothing to build.
@@ -794,8 +849,8 @@ export interface PackageCheckReport {
   readonly notInstallable?: string;
 }
 
-/** The package ecosystems Flama can check. */
-export type EcosystemId = "npm";
+/** The package ecosystems Flama can check, or is learning to. */
+export type EcosystemId = "npm" | "pnpm" | "python" | "nuget";
 
 /**
  * What one `flama check --base <ref>` run concluded.

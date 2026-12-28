@@ -153,13 +153,27 @@ export function namespaceExports(
   checker: ts.TypeChecker,
   context: RenderContext,
 ): ApiExport[] {
+  const within = context.within ?? [];
+  if (within.includes(declaration)) {
+    // `namespace iconv { export { iconv as Iconv } }`: what is in there is listed
+    // already, without end. The name alone is kept, so that its removal shows.
+    return [
+      {
+        kind: "type",
+        declaration: "type-alias",
+        name: prefix,
+        expression: `typeof ${declaration.getName()}`,
+      },
+    ];
+  }
+  const inside: RenderContext = { ...context, within: [...within, declaration] };
   const result: ApiExport[] = [];
   for (const statement of declaration.getStatements()) {
     if (Node.isExportDeclaration(statement)) {
-      result.push(...listedExports(statement, prefix, checker, context));
+      result.push(...listedExports(statement, prefix, checker, inside));
       continue;
     }
-    const members = statementExports(statement, prefix, checker, named(context, prefix));
+    const members = statementExports(statement, prefix, checker, named(inside, prefix));
     result.push(...members);
   }
   return result;
@@ -177,7 +191,15 @@ function listedExports(
     const symbol = local?.getAliasedSymbol() ?? local;
     const exportedName = `${prefix}.${specifier.getAliasNode()?.getText() ?? specifier.getName()}`;
     const scoped = named(context, exportedName);
-    const found = (symbol?.getDeclarations() ?? []).flatMap((declaration) => {
+    const declarations = symbol?.getDeclarations() ?? [];
+    // An interface can have several declarations, and they are one export.
+    const interfaces = declarations.filter((one) => Node.isInterfaceDeclaration(one));
+    const found = declarations.flatMap((declaration): ApiExport[] => {
+      if (Node.isInterfaceDeclaration(declaration)) {
+        return declaration === interfaces[0]
+          ? [interfaceSignatureFromDeclarations(exportedName, interfaces, checker, scoped)]
+          : [];
+      }
       if (Node.isModuleDeclaration(declaration)) {
         return namespaceExports(declaration, exportedName, checker, scoped);
       }

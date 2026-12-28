@@ -1,6 +1,6 @@
 {
   "name": "@flama-io/cli",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Find out whether a dependency upgrade breaks your project before you merge it.",
   "keywords": [
     "dependencies",
@@ -39,6 +39,7 @@
   },
   "files": [
     "dist",
+    "helpers",
     "README.md",
     "LICENSE"
   ],

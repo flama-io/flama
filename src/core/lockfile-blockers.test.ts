@@ -37,6 +37,15 @@ const BLOCKERS: readonly [LockfileBlocker, RegExp][] = [
     /package\.json changed but package-lock\.json did not.*npm install/,
   ],
   [
+    {
+      kind: "unresolved-dependency",
+      path: "pnpm-lock.yaml",
+      detail:
+        "the project root depends on lib '^2.0.0', and no version of lib in this lockfile satisfies that",
+    },
+    /the project root depends on lib '\^2\.0\.0'.*so the dependency set of pnpm-lock\.yaml is unknown.*pnpm install/,
+  ],
+  [
     { kind: "unpublishable-dependency", names: ["tool", "other"] },
     /tool, other come from a git or file source/,
   ],
@@ -58,6 +67,7 @@ describe("describeLockfileBlocker", () => {
       "manifest-without-lockfile",
       "not-a-repository",
       "unpublishable-dependency",
+      "unresolved-dependency",
     ]);
   });
 });

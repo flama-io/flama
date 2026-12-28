@@ -19,6 +19,7 @@ import { DEFAULT_COMMAND_TIMEOUT_MS } from "./build-test.js";
 import { childEnvironment } from "./child-env.js";
 import { scriptsOf } from "./coverage-run.js";
 import { buildTestTimeoutMs } from "./env.js";
+import { npmCiArgs } from "./npm-ci.js";
 import { gitShowFile, gitWorkingFiles } from "./git.js";
 import { diffLockfiles } from "./lockfile-diff.js";
 import { parseLockfile } from "./lockfile-snapshot.js";
@@ -148,7 +149,7 @@ export async function installApp(
   const offline = env["FLAMA_OFFLINE"] !== undefined;
   const result = await runCommand({
     command: "npm",
-    args: ["ci", "--ignore-scripts", "--no-audit", "--no-fund", ...(offline ? ["--offline"] : [])],
+    args: npmCiArgs(offline),
     cwd: directory,
     env: childEnvironment(env),
     timeoutMs,

@@ -1,4 +1,6 @@
 import { verifyUpgrade } from "./analyzer.js";
+import { categoryOf } from "./check-categories.js";
+import { installRequiredResult, needsInstall } from "./install-support.js";
 import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
 import type { SharedWork } from "./shared-work.js";
 import { assessApiUse, type ApiUse } from "./api-usage.js";
@@ -22,6 +24,7 @@ import type {
   CheckId,
   CheckResult,
   CoverageReport,
+  EcosystemId,
   VerificationResult,
 } from "../types.js";
 
@@ -38,8 +41,17 @@ import type {
  * unfinished one can never be mistaken for a pass.
  */
 
-/** How long a single check may take before it is reported as `unknown`. */
-export const CHECK_TIMEOUT_MS = 300_000;
+/**
+ * The limits one check runs under, re-exported for the callers that report them.
+ *
+ * Defined in `core/check-budgets.ts`, which is where they are enforced.
+ */
+export {
+  CHECK_MEMORY_LIMIT_ENV,
+  CHECK_TIMEOUT_MS,
+  defaultMemoryLimitBytes,
+} from "./check-budgets.js";
+import { withCheckBudgets } from "./check-budgets.js";
 
 /** How long the API comparison may take, and its retry budget. */
 const API_SURFACE_TIMEOUT_MS = 180_000;
@@ -52,6 +64,14 @@ export interface CheckContext {
   readonly baseRef: string;
   /** Directory the checks run from. */
   readonly cwd: string;
+  /**
+   * The package ecosystem the run is about. Checks that need an installed
+   * `node_modules` tree use it to decide whether Flama can install here at all;
+   * without it the ecosystem is npm, which Flama does install.
+   */
+  readonly ecosystem?: EcosystemId;
+  /** The lockfile the run compares, as a path or a name; npm's when it is not given. */
+  readonly lockfile?: string | undefined;
   /** Called for progress messages, which go to stderr. */
   readonly log: (message: string) => void;
   /** npm registry base URL override, for tests and private mirrors. */
@@ -60,10 +80,30 @@ export interface CheckContext {
   readonly cacheDir?: string;
   /** How long one check may take before it is reported as `unknown`. */
   readonly checkTimeoutMs?: number;
+  /**
+   * How much memory one check may use before it is reported as `unknown`.
+   *
+   * Defaults to {@link defaultMemoryLimitBytes}: the runtime's heap ceiling,
+   * or `FLAMA_CHECK_MEMORY_MB` when that says otherwise. A check that crosses it
+   * is stopped and reported `unknown`: a run that fills the machine's memory
+   * ends without a report at all.
+   */
+  readonly checkMemoryLimitBytes?: number;
+  /**
+   * Called the moment a check finishes, before the next one starts.
+   *
+   * This is how a run writes its results down as it goes rather than at the end,
+   * so a run that dies half way through still leaves the answers it earned.
+   * A failure of this callback never fails the run: it is a way of remembering,
+   * not part of the checking.
+   */
+  readonly onResult?: (result: CheckResult) => void;
   /** Emit per-step detail on stderr. */
   readonly verbose?: boolean;
   /** Work shared by every package of the run; without it each check does its own. */
   readonly shared?: SharedWork;
+  /** How many packages this run compares, this one included. */
+  readonly packagesTogether?: number;
   /**
    * The merge policy read from the base ref (`core/policy.ts`), or `undefined`
    * when the caller has not read one.
@@ -122,9 +162,12 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
     id: "build-test",
     summary: "the application still builds and its tests still pass",
     // Its answer is about the project, so every package gets the same one.
-    run: (context) =>
-      context.shared?.once("build-test", () => runBuildTestCheck(context)) ??
-      runBuildTestCheck(context),
+    run: async (context) =>
+      withUnknownCause(
+        await (context.shared?.once("build-test", () => runBuildTestCheck(context)) ??
+          runBuildTestCheck(context)),
+        context.packagesTogether ?? 1,
+      ),
     timeoutMs: BUILD_TEST_TIMEOUT_MS,
   },
   {
@@ -174,19 +217,59 @@ export async function runChecks(
   only?: (definition: CheckDefinition) => boolean,
 ): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
+  const ecosystem = context.ecosystem ?? "npm";
   for (const definition of CHECK_DEFINITIONS) {
     if (only !== undefined && !only(definition)) continue;
+    // A check that resolves the package through `node_modules` cannot run in an
+    // ecosystem Flama cannot install in: it says `unknown` with the reason, and
+    // never runs against a tree that is not there.
+    if (needsInstall(definition.id, ecosystem)) {
+      context.log(`checking ${definition.id}: ${definition.summary}`);
+      results.push(installRequiredResult(definition.id, ecosystem));
+      continue;
+    }
     const runner = overrides[definition.id] ?? definition.run;
     context.log(`checking ${definition.id}: ${definition.summary}`);
-    results.push(
+    const result =
       runner === undefined
         ? notImplemented(definition)
-        : await withTimeout(definition.id, definition.timeoutMs ?? context.checkTimeoutMs, () =>
-            runner(context),
-          ),
-    );
+        : await withCheckBudgets(
+            definition.id,
+            categoryOf(definition.id),
+            {
+              timeoutMs: definition.timeoutMs ?? context.checkTimeoutMs,
+              ...(context.checkMemoryLimitBytes === undefined
+                ? {}
+                : { memoryLimitBytes: context.checkMemoryLimitBytes }),
+            },
+            () => runner(context),
+          );
+    // Written down before the next check starts, so a run that dies here still
+    // leaves this answer behind. See `core/check-journal.ts`.
+    try {
+      context.onResult?.(result);
+    } catch {
+      // A journal that cannot be written is not a reason to stop checking.
+    }
+    results.push(result);
   }
   return results;
+}
+
+/**
+ * Says that a failure of the whole project does not point at one package.
+ *
+ * All the packages of a pull request are installed, built and tested together, so
+ * with more than one of them the failure is about the pull request.
+ */
+function withUnknownCause(result: CheckResult, packages: number): CheckResult {
+  if (result.status !== "fail" || packages < 2) return result;
+  return {
+    ...result,
+    evidence:
+      `${result.evidence}. The ${String(packages)} changed packages were tested together, ` +
+      "so this does not show which of them caused it",
+  };
 }
 
 /**
@@ -209,67 +292,6 @@ function describeChange(change: BreakingChange): string {
   return change.category === "renamed"
     ? `${change.previousName} -> ${change.newName}`
     : change.symbol;
-}
-
-/** The category a check id belongs to. */
-export function categoryOf(id: CheckId): CheckResult["category"] {
-  switch (id) {
-    case "api-surface":
-    case "app-usage":
-    case "type-compile":
-      return "compatibility";
-    case "build-test":
-      return "build-test";
-    case "reachability":
-      return "reachability";
-    case "build-output":
-      return "build-output";
-    case "coverage":
-      return "coverage";
-    case "trust":
-      return "trust";
-    case "pr-contents":
-      return "pr-contents";
-  }
-}
-
-/**
- * Runs one check, turning a hang into an `unknown` result.
- *
- * A check that overruns its budget has not been checked, and says so.
- */
-async function withTimeout(
-  id: CheckId,
-  timeoutMs: number | undefined,
-  run: () => Promise<CheckResult>,
-): Promise<CheckResult> {
-  const budget = timeoutMs ?? CHECK_TIMEOUT_MS;
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    const result = await Promise.race([
-      run(),
-      new Promise<never>((_resolve, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error(`the ${id} check did not finish within ${String(budget / 1000)}s`));
-        }, budget);
-        timer.unref?.();
-      }),
-    ]);
-    return result;
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      check: id,
-      category: categoryOf(id),
-      status: "unknown",
-      evidence: `not checked: ${detail}`,
-      reasons: [detail],
-    };
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
 }
 
 /**
@@ -415,7 +437,7 @@ async function apiUse(context: CheckContext, verification: VerificationResult): 
       lockfilePath: change.lockfilePath,
       changes: verification.breakingChanges,
       readFromTypes: verification.basis !== "javascript",
-      scan: await scanAppUsageForChange(cwd, change),
+      scan: await scanAppUsageForChange(cwd, change, context.shared),
       files: files.ok ? files.value : undefined,
       compilesClean: async () => {
         // Without declarations the compiler has nothing to object to.

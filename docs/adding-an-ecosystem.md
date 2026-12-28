@@ -3,8 +3,10 @@
 An ecosystem is a way of publishing and installing packages, such as npm. Flama's policy, verdicts,
 report and exit codes are shared by all of them. An ecosystem supplies the parts that differ.
 
-Today there is one, `npm`, for JavaScript and TypeScript. The interface has only been used by that
-one implementation, so expect the second to change it. Open an issue before you start.
+Today there are two: `npm` and `pnpm`, both for JavaScript and TypeScript. `pnpm` reads
+`pnpm-lock.yaml` v6 and v9, including workspaces and peer-suffixed variants, but it does not install
+yet: the checks that need an installed tree answer `unknown` with the reason. The interface has only
+been used by these implementations, so expect a third to change it. Open an issue before you start.
 
 ## The interface
 
@@ -26,6 +28,31 @@ It is defined in `src/ecosystems/ecosystem.ts`:
 4. Add checks one at a time. Until a check exists, answer `unknown`. Without a
    compatibility check the verdict is then `inconclusive`, which is correct.
 5. Add real upgrades to the regression suite, including one that is known to break.
+
+## Reading a language with its own tools
+
+The core is written in TypeScript and decides everything. Code in another language is read by a
+helper: a small program in that language, in `helpers/<id>/`. `src/core/helper.ts` runs it.
+
+- Flama writes a job as JSON to a file. The helper writes `{"ok": true, "facts": ...}` or
+  `{"ok": false, "reason": "..."}` to another one. It gives facts, never a verdict.
+- The helper reads code. It never imports, builds or restores a package or the project.
+- Everything it prints is ignored. A missing tool, a crash, a time limit or an answer of the wrong form
+  comes back as a reason, and the check says `unknown`.
+- The caller checks the form of the facts before it uses them.
+
+The Python helper needs Python 3.11 or newer and only its standard library. `src/core/python-facts.ts`
+lists its questions: what an upgrade changes at each place where the project uses the package, and how
+the API of two versions differs. `library.py` reads a package, `usage.py` reads the project, and
+`compare.py` puts the two together. To add a question, write a function in `compare.py` or in a module
+next to it, and add it to `QUESTIONS` in `flama_helper.py`.
+
+The .NET helper needs the .NET SDK 8 or newer. It is published as C# source: `src/core/dotnet-sdk.ts`
+compiles it once per run with the C# compiler of the SDK, and it reads the project with that same
+compiler. No project file is evaluated and nothing is restored. `src/core/dotnet-facts.ts` lists its
+questions: what an upgrade breaks in the project's source, how the API of two versions differs, and
+whether other compiled packages still find what they need. Its files are in `helpers/dotnet/`, and a
+new question goes into `Program.cs` there.
 
 ## What each check has to establish
 

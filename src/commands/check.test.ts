@@ -16,6 +16,7 @@
  * - data goes to stdout, progress to stderr.
  */
 
+import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join as joinPath } from "node:path";
@@ -488,7 +489,12 @@ describe("one changed package", () => {
       deps([change("left-pad")], () => allPass(), io),
     );
 
-    expect(io.err()).toContain("1 changed package since main\nchecking left-pad (changed)...\n");
+    // The journal is named on stderr between the two progress lines, and changes
+    // neither: a check that fills the memory aborts the process without a handler,
+    // so nothing printed later could point at where the answers are going.
+    expect(io.err()).toMatch(
+      /1 changed package since main\nrecording check results in .+\nchecking left-pad \(changed\)\.\.\.\n/,
+    );
     expect(io.out()).toContain("PR verdict: proven — merge (exit 0)");
   });
 
@@ -1040,5 +1046,144 @@ describe("the --pr option, as the command line gives it", () => {
     } finally {
       await cleanup(dir);
     }
+  });
+});
+
+describe("a repository with no --lockfile", () => {
+  /**
+   * The ecosystem is decided by the repository, so these run the real detection
+   * against a real git repository: nothing is injected between the working tree
+   * and the comparison. The checks themselves are stubbed because they need a
+   * registry and an installed tree, which this test is not about.
+   */
+  let repo = "";
+
+  beforeEach(() => {
+    repo = mkdtempSync(joinPath(tmpdir(), "flama-check-repo-"));
+    git(["init", "-q"], repo);
+    git(["config", "user.email", "t@example.test"], repo);
+    git(["config", "user.name", "Test"], repo);
+    writeFileSync(joinPath(repo, "package.json"), JSON.stringify({ name: "app" }));
+  });
+
+  afterEach(() => {
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  /** Runs git in the repository, ignoring its exit code; the assertions find any. */
+  function git(args: readonly string[], cwd: string): string {
+    return execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  }
+
+  /** A v6 pnpm lockfile holding `version` of left-pad, as pnpm 8 writes one. */
+  function pnpmLockfile(version: string): string {
+    return `lockfileVersion: '6.0'
+
+dependencies:
+  left-pad:
+    specifier: ^${version.slice(0, 3)}
+    version: ${version}
+
+packages:
+
+  /left-pad@${version}:
+    resolution: {integrity: sha512-${version}}
+`;
+  }
+
+  /** A v3 npm lockfile holding `version` of left-pad. */
+  function npmLockfile(version: string): string {
+    return JSON.stringify({
+      name: "app",
+      lockfileVersion: 3,
+      packages: {
+        "": { name: "app", dependencies: { "left-pad": `^${version}` } },
+        "node_modules/left-pad": {
+          version,
+          resolved: `https://registry.tld/left-pad-${version}.tgz`,
+        },
+      },
+    });
+  }
+
+  /** The command's dependencies, with only the git-backed readers stubbed. */
+  function repositoryRun(io: CheckIo & { out(): string; err(): string }): CheckDeps {
+    return {
+      cwd: repo,
+      io,
+      check: async () => [],
+      readPolicy: async () => QUIET_POLICY,
+      checkContents: async () => IN_POLICY_CONTENTS,
+    };
+  }
+
+  /** Runs the command and reads back the report it wrote. */
+  async function run(flags: {
+    base: string;
+    lockfile?: string;
+    json: true;
+  }): Promise<CheckRunReport> {
+    const io = makeIo();
+    await runCheckCommand(flags, repositoryRun(io));
+    return JSON.parse(io.out()) as CheckRunReport;
+  }
+
+  it("reads a pnpm-lock.yaml as pnpm, with no --lockfile to say so", async () => {
+    writeFileSync(joinPath(repo, "pnpm-lock.yaml"), pnpmLockfile("1.0.0"));
+    git(["add", "-A"], repo);
+    git(["commit", "-qm", "base"], repo);
+    writeFileSync(joinPath(repo, "pnpm-lock.yaml"), pnpmLockfile("1.1.0"));
+
+    const report = await run({ base: "HEAD", json: true });
+
+    // npm's reader would have found no `package-lock.json` and reported the run
+    // inconclusive: a pnpm run over a pnpm change list means the repository
+    // decided the ecosystem.
+    expect(report.ecosystem).toBe("pnpm");
+    expect(report.status).toBe("compared");
+    expect(report.packages.map((entry) => entry.change.name)).toContain("left-pad");
+  });
+
+  it("reads a package-lock.json as npm, with no --lockfile to say so", async () => {
+    writeFileSync(joinPath(repo, "package-lock.json"), npmLockfile("1.0.0"));
+    git(["add", "-A"], repo);
+    git(["commit", "-qm", "base"], repo);
+    writeFileSync(joinPath(repo, "package-lock.json"), npmLockfile("1.1.0"));
+
+    const report = await run({ base: "HEAD", json: true });
+
+    expect(report.ecosystem).toBe("npm");
+    expect(report.status).toBe("compared");
+    expect(report.packages.map((entry) => entry.change.name)).toContain("left-pad");
+  });
+
+  it("is npm when the repository holds both lockfiles, as docs/cli.md states", async () => {
+    writeFileSync(joinPath(repo, "package-lock.json"), npmLockfile("1.0.0"));
+    writeFileSync(joinPath(repo, "pnpm-lock.yaml"), pnpmLockfile("1.0.0"));
+    git(["add", "-A"], repo);
+    git(["commit", "-qm", "base"], repo);
+    writeFileSync(joinPath(repo, "package-lock.json"), npmLockfile("1.1.0"));
+    writeFileSync(joinPath(repo, "pnpm-lock.yaml"), pnpmLockfile("1.1.0"));
+
+    const report = await run({ base: "HEAD", json: true });
+
+    // Neither lockfile can be told from the other, so the registry's order
+    // decides and `--lockfile` is how the other one is reached.
+    expect(report.ecosystem).toBe("npm");
+    expect(report.status).toBe("compared");
+  });
+
+  it("takes --lockfile over the repository, when it names the other manager's", async () => {
+    writeFileSync(joinPath(repo, "package-lock.json"), npmLockfile("1.0.0"));
+    writeFileSync(joinPath(repo, "pnpm-lock.yaml"), pnpmLockfile("1.0.0"));
+    git(["add", "-A"], repo);
+    git(["commit", "-qm", "base"], repo);
+    writeFileSync(joinPath(repo, "pnpm-lock.yaml"), pnpmLockfile("1.1.0"));
+
+    const report = await run({ base: "HEAD", lockfile: "pnpm-lock.yaml", json: true });
+
+    expect(report.ecosystem).toBe("pnpm");
+    expect(report.status).toBe("compared");
+    expect(report.packages.map((entry) => entry.change.name)).toContain("left-pad");
   });
 });

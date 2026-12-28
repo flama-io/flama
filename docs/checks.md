@@ -16,6 +16,50 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 | `trust`        | Are the release's scripts, provenance, signatures, dependencies and age as expected? |
 | `pr-contents`  | Does the pull request change only what a dependency update may change?               |
 
+## When a run ends early
+
+A run that dies half way through still owes a report, and a check that cannot finish still owes an
+answer. The rules cover it, and the gap between what they promise and what they can guarantee is
+stated rather than hidden:
+
+- **Every check runs under a budget.** A check may take at most five minutes by default, and at most
+  the heap this machine actually gives Node minus 10% headroom — or the number `FLAMA_CHECK_MEMORY_MB`
+  names, for a container whose memory limit is far below what Node reports (see
+  [Configuration](configuration.md)). The checks that run real commands get a longer budget, because
+  they wait on a real build: `type-compile` and `build-test` 30 minutes, `reachability` 25, and
+  `build-output` and `coverage` 65. A check that crosses either limit is reported `unknown` with
+  the reason, and its JSON result carries an `overrun` field — `"timeout"` or `"memory"` — so a
+  machine reader does not have to parse the sentence. JavaScript gives no way to stop a running
+  function, and a check that reaches the runtime's own memory ceiling is aborted by the runtime,
+  which runs no handler at all; so the budget is the first line rather than the last, and a check
+  that overruns keeps running in the background with its answer never reported. A check that
+  overran its budget has not been checked, and says so.
+- **The memory budget covers flama's own process.** The watchdog samples this process's V8 heap, and
+  nothing samples or caps the memory of what a check spawns — `npm ci`, `npm test`, `tsc`, the
+  coverage run. So a memory-hungry child is bounded by that check's time limit only, and if it
+  fills the machine the kernel may kill flama outright: a `SIGKILL` or an OOM kill runs no handler,
+  so the finished answers survive in the journal file whose path was printed on stderr when the run
+  started, and the report is not printed. `FLAMA_CHECK_MEMORY_MB` is this process's heap budget, not
+  a limit on the container; bounding and sampling the children is open work.
+- **Every result is written down as it is earned.** Each check's answer is appended to a journal
+  file the moment it finishes, so a run that dies mid-way still leaves the answers of the checks
+  before it. The journal is thrown away — file and folder — when the run finishes normally, and its
+  path is printed on stderr when the run starts, because the run that would name it after a memory
+  abort is the one that died. A journal that cannot be created is not a reason to fail a run — the
+  run checks everything and prints its report, it just cannot be read back after a crash.
+- **A dying run still prints a report.** A run cut short — by an error, a `SIGTERM`, a `SIGINT`, an
+  uncaught exception or an unhandled rejection — writes a valid report before it leaves, in the shape
+  it was asked for (`--json` gives JSON, otherwise the human report), and every byte of it is
+  written unbuffered so a full pipe cannot cut it in half: a descriptor that will not take the rest
+  is waited on rather than given up on, for as long as bytes are still arriving. The report carries
+  the packages it finished, and for the rest, `unknown` with the reason it stopped, naming the check it
+  never reached for packages it never started. Unfinished checks are never counted as passes, and a
+  partial run is always `review` and always exits `2`: a half-finished run has proven nothing.
+  Some endings no handler can survive: a `SIGKILL`, a kernel OOM kill, and Node's own abort when the
+  heap runs out — which is why the journal is on disk before the run gets near the limit. A signal is
+  also only handled once the running step returns, so a long synchronous step — the type check, for
+  one — has to finish before a `SIGTERM` gets its report.
+
 ## Packages that came or went
 
 An upgrade often adds or removes packages that your dependencies need. These have no two versions to
@@ -34,6 +78,42 @@ the one that fits. The others are in your lockfile but cannot be loaded or compa
 Flama checks only where they come from (trust), marks them `not compared on this machine` and lists
 them by name. The verdict is about the packages that can be compared. If you ship to another system
 than the one your CI runs on, run Flama there too.
+
+## pnpm repositories
+
+A repository with a `pnpm-lock.yaml` and no `package-lock.json` is read as a pnpm repository: the
+changed packages come from that lockfile, and Flama never installs into it. With no `--lockfile` the
+repository decides, taking the lockfiles in registry order, so a checkout holding both is an npm run;
+`--lockfile` overrides it. The lockfile versions read are pnpm 8's v6 and
+pnpm 9+'s v9; workspaces are followed through the importers, and a dependency's peer-suffixed
+variants (`1.0.0(react@18.2.0)`) are reported once, as one package. A lockfile version Flama does
+not read makes the run `inconclusive` with the reason, not "nothing changed", and a `pnpm-lock.yaml`
+that cannot be parsed is `inconclusive` too. Nor is one whose importer depends on a version nothing in
+the file satisfies: that dependency set is unknown, and guessing the highest version in the file would
+name a set the lockfile never recorded. Newer pnpm writes the file with a document of its own
+first and the project's after a `---`; the last document is the project's lockfile. A future pnpm is
+expected to write v13 as JSON with trailing commas: reading it is not done yet, and it is reported as
+a version Flama does not read rather than as a file it could not parse.
+
+What is in the file is read as it is. Every peer variant of one version belongs to that version, so a
+package with two of them keeps the dependencies of both. An alias — `typescript57` declared as
+`npm:typescript@5.7` — is the package it resolved to (`typescript@5.7.3`), read at that version rather
+than at the highest one in the file. And the two sides are matched by package: a version present on
+each side is that one package, unchanged, so a move from two versions to two other versions is
+reported as what moved and not as one package changed and another removed.
+
+Which checks still answer in a pnpm repository depends on whether they need an installed
+`node_modules` tree, and Flama only knows how to install npm's (`npm ci`):
+
+- `api-surface`, `trust` and `pr-contents` read the registry, the published tarball and the
+  repository, and resolve nothing through `node_modules`. They answer the same under pnpm.
+- `type-compile`, `app-usage`, `build-test`, `reachability`, `build-output` and `coverage` read the
+  application's installed tree — `reachability` and `build-output` copy the application and `npm ci`
+  it, and `app-usage` typechecks the app and runs its own command. Under pnpm Flama does not run any
+  of them: each answers `unknown` with the reason that it needs an installed pnpm tree Flama cannot
+  install. They never pass or fail on a tree it did not look at.
+- With `--lockfile` naming a `package-lock.json` in a pnpm repository the run is npm's again, and
+  these checks run as usual — the gate follows the ecosystem the named lockfile belongs to.
 
 ## API surface
 
@@ -161,6 +241,11 @@ processes receive an allowlisted environment with no tokens or credentials
 (`FLAMA_BUILD_COMMAND`, `FLAMA_TEST_COMMAND` and
 `FLAMA_BUILD_TEST_TIMEOUT_MS` configure it).
 
+All the packages of a pull request are installed, built and tested together, once.
+When it changes several packages and this check fails, the evidence says that it does
+not show which of them caused the failure. Testing them one at a time could need
+versions that do not fit together.
+
 An install that fails only on the PR side is `breaking` when npm says that the
 packages are the cause: peer dependencies that do not fit together (`ERESOLVE`), a
 version that does not exist (`ETARGET`) or a lockfile that does not match
@@ -279,8 +364,8 @@ This check decides whether the pull request itself is
 something a bot may merge. It reads the merge policy from `.flama.json` at
 the **base ref** — the policy a pull request edits is not the policy that judges
 it, and a policy Flama cannot read is an error, not a default — and then looks
-at what the pull request carries: only `package.json`, `package-lock.json` and
-`.snyk` are mergeable; in `package.json` only dependency versions and
+at what the pull request carries: only `package.json`, `.snyk` and the
+lockfile that Flama compares are mergeable, so a second lockfile beside it is a review; in `package.json` only dependency versions and
 `overrides` may move; and a `.snyk` that gains an `ignore` rule, or one that
 contradicts itself, is a review. `reportOnly: true` in that policy is a launch
 mode: the run reports what it would have decided and never says `merge`, so a

@@ -60,11 +60,13 @@ export interface RenderContext {
   /** Name of the symbol whose type is being rendered. */
   readonly name: string;
   readonly log: SkippedExportLog;
+  /** The namespaces being read right now, so that one that exports itself ends. */
+  readonly within?: readonly Node[];
 }
 
 /** Derives a context for a differently-named symbol, keeping the same log. */
 export function named(context: RenderContext, name: string | undefined): RenderContext {
-  return { name: name ?? context.name, log: context.log };
+  return { ...context, name: name ?? context.name };
 }
 
 export function toApiExport(

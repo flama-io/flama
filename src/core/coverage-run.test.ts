@@ -102,9 +102,9 @@ describe("the coverage runs", () => {
       // Both sides run the version of the script their own manifest declares.
       expect(command).toBe("npm run test");
       expect(observed.map((entry) => `${entry.side}:${entry.command}`)).toEqual([
-        "pr:npm ci --ignore-scripts --no-audit --no-fund",
+        "pr:npm ci --ignore-scripts --git=git --no-audit --no-fund",
         "pr:npm run test",
-        "base:npm ci --ignore-scripts --no-audit --no-fund",
+        "base:npm ci --ignore-scripts --git=git --no-audit --no-fund",
         "base:npm run test",
       ]);
       // Each test run gets its own directory, created before it starts, and the two
@@ -146,9 +146,9 @@ describe("the coverage runs", () => {
     );
     try {
       expect(observed.map((entry) => entry.command)).toEqual([
-        "npm ci --ignore-scripts --no-audit --no-fund",
+        "npm ci --ignore-scripts --git=git --no-audit --no-fund",
         "npm run test",
-        "npm ci --ignore-scripts --no-audit --no-fund",
+        "npm ci --ignore-scripts --git=git --no-audit --no-fund",
         "npm run test",
       ]);
       for (const entry of observed) {
@@ -210,10 +210,10 @@ describe("the coverage runs", () => {
       // build-and-test check runs: `npm run build` rather than the script text,
       // so the app's own `bin` directory is on the path the way npm puts it.
       expect(observed.map((entry) => `${entry.side}:${entry.command}`)).toEqual([
-        "pr:npm ci --ignore-scripts --no-audit --no-fund",
+        "pr:npm ci --ignore-scripts --git=git --no-audit --no-fund",
         "pr:npm run build",
         "pr:npm run test",
-        "base:npm ci --ignore-scripts --no-audit --no-fund",
+        "base:npm ci --ignore-scripts --git=git --no-audit --no-fund",
         "base:npm run build",
         "base:npm run test",
       ]);
@@ -256,7 +256,7 @@ describe("the coverage runs", () => {
       // No tests run against an app that was never built, so there must not be a
       // test command after the failing build.
       expect(observed.map((entry) => entry.command)).toEqual([
-        "npm ci --ignore-scripts --no-audit --no-fund",
+        "npm ci --ignore-scripts --git=git --no-audit --no-fund",
         "npm run build",
       ]);
       expect(runs.pr?.problem).toContain("build did not succeed");
@@ -307,8 +307,8 @@ describe("the coverage runs", () => {
       // No tests run against a version that was never installed, so there must
       // not be a test command after the failing install — on either side.
       expect(observed.map((entry) => `${entry.side}:${entry.command}`)).toEqual([
-        "pr:npm ci --ignore-scripts --no-audit --no-fund",
-        "base:npm ci --ignore-scripts --no-audit --no-fund",
+        "pr:npm ci --ignore-scripts --git=git --no-audit --no-fund",
+        "base:npm ci --ignore-scripts --git=git --no-audit --no-fund",
       ]);
       expect(runs.pr?.problem).toContain("install did not succeed");
     } finally {
