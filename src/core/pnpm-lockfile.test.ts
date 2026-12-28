@@ -163,6 +163,27 @@ packages:
     expect(layout.get("node_modules/lib")?.integrity).toBe("sha512-aaa=");
   });
 
+  it("keeps a dependency whose recorded version satisfies nothing in the document", () => {
+    // pnpm's v6 keys sometimes carry a peer suffix that makes a recorded
+    // version look unsatisfiable for the range its own importer asked for.
+    // Dropping the dependency there would report a removal that did not
+    // happen, so an unmatched range falls back to the highest version of that
+    // package this lockfile does contain.
+    const unreachable = V6.replace("    specifier: ^5.0.0", "    specifier: ^99.0.0");
+    const result = parsed(unreachable);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const layout = new Map(result.snapshot.entries);
+    expect([...layout.keys()].sort()).toEqual([
+      "",
+      "node_modules/@acme/lib",
+      "node_modules/left-pad",
+      "node_modules/vite",
+    ]);
+    expect(layout.get("node_modules/vite")?.version).toBe("5.0.11");
+  });
+
   it("refuses a lockfile version it does not read", () => {
     for (const version of [1, 4, 5, 7, 10]) {
       const result = parsePnpmLockfile(`lockfileVersion: '${version}.0'\n`);
