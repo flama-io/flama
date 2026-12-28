@@ -19,6 +19,18 @@
  * one (`commands/check-crash-guard.ts`), so a run that is killed for any of these
  * reasons still leaves the answers it had. What is stopped in the background is
  * never reported: a check that overran its budget has not been checked.
+ *
+ * The memory budget covers this process and nothing else. The sampler reads
+ * `process.memoryUsage().heapUsed`, which is flama's own V8 heap; the memory the
+ * checks that do the heavy lifting actually spend — the `npm ci`, `npm test`,
+ * `tsc` and coverage runs they spawn — is neither sampled nor capped, so a
+ * memory-hungry child is bounded only by that check's time limit. A child that
+ * fills the machine can have flama OOM-killed by the kernel, with no handler
+ * running: what survives is the journal named on stderr when the run started, and
+ * the report is not printed. `FLAMA_CHECK_MEMORY_MB` is this process's heap
+ * budget, not a container limit. Passing the budget down to the spawned commands
+ * and sampling their RSS is open work (`docs/checks.md`, "When a run ends
+ * early").
  */
 
 import { getHeapStatistics } from "node:v8";
@@ -69,7 +81,13 @@ export interface CheckBudget {
   readonly memoryLimitBytes?: number;
   /** How often memory is sampled while the check runs. */
   readonly sampleIntervalMs?: number;
-  /** Reads memory use; `process.memoryUsage` in production, injected in tests. */
+  /**
+   * Reads memory use; `process.memoryUsage` in production, injected in tests.
+   *
+   * This reads *this* process's heap. The children a check spawns are not measured
+   * and not capped, so this budget says nothing about the memory a test or a
+   * compiler child takes.
+   */
   readonly memoryUsage?: () => { readonly heapUsed: number };
   /** Schedules the sampler; `setInterval` in production, injected in tests. */
   readonly setSampleInterval?: (sample: () => void, intervalMs: number) => { stop: () => void };

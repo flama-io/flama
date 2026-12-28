@@ -19,7 +19,8 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 ## When a run ends early
 
 A run that dies half way through still owes a report, and a check that cannot finish still owes an
-answer. Three rules cover it:
+answer. The rules cover it, and the gap between what they promise and what they can guarantee is
+stated rather than hidden:
 
 - **Every check runs under a budget.** A check may take at most five minutes by default, and at most
   the heap this machine actually gives Node minus 10% headroom — or the number `FLAMA_CHECK_MEMORY_MB`
@@ -33,6 +34,13 @@ answer. Three rules cover it:
   which runs no handler at all; so the budget is the first line rather than the last, and a check
   that overruns keeps running in the background with its answer never reported. A check that
   overran its budget has not been checked, and says so.
+- **The memory budget covers flama's own process.** The watchdog samples this process's V8 heap, and
+  nothing samples or caps the memory of what a check spawns — `npm ci`, `npm test`, `tsc`, the
+  coverage run. So a memory-hungry child is bounded by that check's time limit only, and if it
+  fills the machine the kernel may kill flama outright: a `SIGKILL` or an OOM kill runs no handler,
+  so the finished answers survive in the journal file whose path was printed on stderr when the run
+  started, and the report is not printed. `FLAMA_CHECK_MEMORY_MB` is this process's heap budget, not
+  a limit on the container; bounding and sampling the children is open work.
 - **Every result is written down as it is earned.** Each check's answer is appended to a journal
   file the moment it finishes, so a run that dies mid-way still leaves the answers of the checks
   before it. The journal is thrown away — file and folder — when the run finishes normally, and its

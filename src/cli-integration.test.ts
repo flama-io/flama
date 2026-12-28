@@ -841,6 +841,7 @@ function runCheckSignalled(
   args: readonly string[],
   signal: NodeJS.Signals,
   started: number,
+  countStarted: (stderr: string) => number = countPackagesStarted,
 ): Promise<CliRun> {
   return new Promise((settled) => {
     const child = spawn(process.execPath, [cliShim, ...args], {
@@ -858,7 +859,7 @@ function runCheckSignalled(
     let signalled = false;
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
-      const packagesStarted = (stderr.match(/checking /g) ?? []).length;
+      const packagesStarted = countStarted(stderr);
       if (!signalled && packagesStarted >= started) {
         signalled = true;
         child.kill(signal);
@@ -958,6 +959,57 @@ describe("compiled CLI — a check that is killed still reports", () => {
     expect(run.stdout).not.toContain('"schemaVersion"');
   }, 60_000);
 
+  it("keeps a report for a package it killed half way through", async () => {
+    // The kill above lands between packages, which is where a `SIGTERM` usually
+    // arrives. This one lands inside the first package, after two of its checks
+    // have been answered and journaled: that is the case where the report cannot
+    // be built from finished packages alone, and the answers of the package the
+    // run died on have to be rebuilt from the journal — a half-checked package
+    // that still lists what it did and did not find out.
+    const repo = createUpgradeRepository(10);
+
+    const run = await runCheckSignalled(
+      repo,
+      ["check", "--base", "HEAD", "--json", "--verbose"],
+      "SIGTERM",
+      2,
+      countChecksStarted,
+    );
+
+    expect(run.status).toBe(2);
+    const parsed = JSON.parse(run.stdout) as CheckRunReport & { schemaVersion: number };
+    expect(parsed.status).toBe("inconclusive");
+    expect(parsed.reasons[0]).toContain("terminated with SIGTERM");
+    expect(parsed.packages).toHaveLength(10);
+
+    // Exactly one package is half answered: the one the signal landed in.
+    const half = parsed.packages.filter(
+      (pkg) =>
+        pkg.checks.some((result) => result.status !== "unknown") &&
+        pkg.checks.some((result) => result.status === "unknown"),
+    );
+    expect(half).toHaveLength(1);
+    // At least one answer earned before the signal survived; which check that is
+    // depends on how far the run got, and the point is that any of them did.
+    expect(
+      half[0]?.checks.filter((result) => result.status !== "unknown").length,
+    ).toBeGreaterThanOrEqual(1);
+    // The answers the run had earned survive the kill; the rest of that package
+    // says what stopped it rather than reading as checked.
+    for (const result of half[0]?.checks ?? []) {
+      if (result.status === "unknown") {
+        expect(result.reasons?.join(" ") ?? "").not.toBe("");
+      }
+    }
+
+    // Every package behind it is named as never reached.
+    const unreached = parsed.packages.filter((pkg) =>
+      pkg.checks.every((result) => result.status === "unknown"),
+    );
+    expect(unreached).toHaveLength(9);
+    expect(unreached[0]?.checks[0]?.reasons?.join(" ")).toContain("stopped before this package");
+  }, 60_000);
+
   it("keeps the whole report when the pipe's reader is slow to start", async () => {
     // A report of this size is several pipes full. The reader below is a real
     // process that starts two seconds after the run begins, so everything the run
@@ -1005,6 +1057,19 @@ describe("compiled CLI — a check that is killed still reports", () => {
     expect(run.status).toBe(0);
   }, 90_000);
 });
+
+/** Counts the packages a run has started, from the line it prints per package. */
+function countPackagesStarted(stderr: string): number {
+  return (stderr.match(/checking /g) ?? []).length;
+}
+
+/**
+ * Counts the checks a run has started, from the line `runChecks` prints before
+ * each one. Lets a signal land inside a package rather than between packages.
+ */
+function countChecksStarted(stderr: string): number {
+  return (stderr.match(/^checking [a-z][a-z-]*: /gm) ?? []).length;
+}
 
 /** Quotes a path for the shell, so spaces and quotes cannot break the command. */
 function shellQuote(path: string): string {
