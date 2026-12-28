@@ -12,9 +12,17 @@
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
@@ -25,6 +33,9 @@ import { detectUvLockChanges } from "./uv-lock-changes.js";
 const FIXTURE = resolve(import.meta.dirname, "../../tests/fixtures/python/uv-lock");
 const BASE_LOCK = readFileSync(join(FIXTURE, "uv.lock"), "utf8");
 const BASE_MANIFEST = readFileSync(join(FIXTURE, "pyproject.toml"), "utf8");
+/** A workspace whose root holds no package of its own, and a lockfile with an unreached entry. */
+const WORKSPACE = resolve(import.meta.dirname, "../../tests/fixtures/python/uv-workspace");
+const UNREACHED = resolve(import.meta.dirname, "../../tests/fixtures/python/uv-unreached");
 
 let scratch = "";
 let sequence = 0;
@@ -51,17 +62,48 @@ function git(args: readonly string[], cwd: string): string {
  * A repository holding a project whose manifest is the fixture's, whose committed
  * `uv.lock` is `base` and whose working tree holds `head`.
  *
+ * @param path Where in the repository the lockfile is. `--lockfile` names a path,
+ *   and a lockfile does not have to sit at the root.
  * @returns The base ref, which is what a comparison compares against.
  */
-function repository(dir: string, base: string = BASE_LOCK, head: string = base): string {
-  writeFileSync(join(dir, "pyproject.toml"), BASE_MANIFEST, "utf8");
-  writeFileSync(join(dir, "uv.lock"), base, "utf8");
+function repository(
+  dir: string,
+  base: string = BASE_LOCK,
+  head: string = base,
+  path: string = "uv.lock",
+): string {
+  mkdirSync(dirname(join(dir, path)), { recursive: true });
+  writeFileSync(join(dir, path), base, "utf8");
+  if (path === "uv.lock") writeFileSync(join(dir, "pyproject.toml"), BASE_MANIFEST, "utf8");
   git(["init", "-q"], dir);
   git(["add", "-A"], dir);
   git(["-c", "user.email=t@example.test", "-c", "user.name=Test", "commit", "-qm", "base"], dir);
   const baseRef = git(["rev-parse", "HEAD"], dir);
-  writeFileSync(join(dir, "uv.lock"), head, "utf8");
+  writeFileSync(join(dir, path), head, "utf8");
   return baseRef;
+}
+
+/**
+ * A repository holding a fixture as it is — every file, as it is laid out —
+ * committed, with `path` rewritten in the working tree afterwards.
+ *
+ * @param path Where inside the fixture the head side is written.
+ * @returns The base ref, and the lockfile as it was committed.
+ */
+function committed(dir: string, fixture: string, path: string): [string, string] {
+  cpSync(fixture, dir, { recursive: true });
+  const full = join(dir, path);
+  // A lockfile deeper in the repository is a copy of the fixture's: the point of
+  // such a case is the path, not a second resolution to build.
+  if (!existsSync(full)) {
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, readFileSync(join(fixture, "uv.lock")), "utf8");
+  }
+  git(["init", "-q"], dir);
+  git(["add", "-A"], dir);
+  git(["-c", "user.email=t@example.test", "-c", "user.name=Test", "commit", "-qm", "base"], dir);
+  const baseRef = git(["rev-parse", "HEAD"], dir);
+  return [baseRef, readFileSync(full, "utf8")];
 }
 
 /** Reads a comparison that was made; anything else fails the test where it is read. */
@@ -182,9 +224,29 @@ describe("detectUvLockChanges, on a lockfile uv really wrote", () => {
     expect(result.outcome).toBe("inconclusive");
     if (result.outcome !== "inconclusive") return;
     expect(result.blockers.map((blocker) => blocker.kind)).toEqual(["lockfile-unsupported"]);
+    // The whole sentence, so the helper's own words and the reason that carries
+    // them read as one line rather than two sentences pasted together.
+    expect(result.message).toContain(
+      "uv.lock cannot be read: it is uv lock version 2, and Flama reads version 1",
+    );
   });
 
-  it("is inconclusive for a package that is not on PyPI", async () => {
+  it("is inconclusive for a lockfile that holds no package of its own", async () => {
+    // Only PyPI packages left, with nothing saying what depends on what: the
+    // entries could be anything, so no role or scope can be read out of the file.
+    const dir = freshDir("no-project");
+    const baseRef = repository(dir, BASE_LOCK, withoutPackage(BASE_LOCK, "probe"));
+
+    const result = await detectUvLockChanges({ baseRef, cwd: dir });
+
+    expect(result.outcome).toBe("inconclusive");
+    if (result.outcome !== "inconclusive") return;
+    expect(result.message).toContain(
+      "it holds no package of its own — neither a root project nor a workspace member",
+    );
+  });
+
+  it("is inconclusive for a package the pull request moved off the package index", async () => {
     const dir = freshDir("from-git");
     const baseRef = repository(dir, BASE_LOCK, withGitPackage(BASE_LOCK));
 
@@ -192,8 +254,47 @@ describe("detectUvLockChanges, on a lockfile uv really wrote", () => {
 
     expect(result.outcome).toBe("inconclusive");
     if (result.outcome !== "inconclusive") return;
-    expect(result.message).toContain("internal-tool");
-    expect(result.message).toContain("git, path or workspace source");
+    // The reason says which package and where it came from, so a reader knows what
+    // to fix instead of being told the whole file cannot be read.
+    expect(result.message).toContain(
+      "internal-tool comes from git at https://github.com/example/internal-tool.git@8f1c0de",
+    );
+  });
+
+  it("is inconclusive for a package the pull request added from a folder", async () => {
+    const dir = freshDir("from-path");
+    const baseRef = repository(dir, BASE_LOCK, withDirectoryPackage(BASE_LOCK));
+
+    const result = await detectUvLockChanges({ baseRef, cwd: dir });
+
+    expect(result.outcome).toBe("inconclusive");
+    if (result.outcome !== "inconclusive") return;
+    expect(result.message).toContain("vendor-tool comes from a path at vendor/vendor-tool");
+  });
+
+  it("reads a lockfile that sits deeper in the repository", async () => {
+    // `--lockfile libs/langgraph/uv.lock`: the base side is a copy of a committed
+    // file written to a temporary directory, and a directory that was never made
+    // is a crash rather than a comparison.
+    const dir = freshDir("deep-lockfile");
+    const [baseRef, base] = committed(dir, FIXTURE, "libs/langgraph/uv.lock");
+    writeFileSync(
+      join(dir, "libs/langgraph/uv.lock"),
+      withVersion(base, "urllib3", "2.7.0"),
+      "utf8",
+    );
+
+    const result = await detectUvLockChanges({
+      baseRef,
+      cwd: dir,
+      lockfile: "libs/langgraph/uv.lock",
+    });
+
+    expect(result).toMatchObject({ outcome: "compared" });
+    if (result.outcome !== "compared") return;
+    expect(summarize(result.changes)).toEqual([
+      "changed urllib3 2.8.1 -> 2.7.0 (production, transitive)",
+    ]);
   });
 
   it("reads the fixture the same way a plain tomllib comparison does", async () => {
@@ -213,6 +314,47 @@ describe("detectUvLockChanges, on a lockfile uv really wrote", () => {
   });
 });
 
+describe("detectUvLockChanges, on a workspace with no package of its own", () => {
+  it("walks from the members, and reports a package a pull request moved", async () => {
+    // There is no package at `.` in this lockfile, so a walk that only ever started
+    // there would find nothing depends on anything and call every entry unreached.
+    const dir = freshDir("workspace-moved");
+    const [baseRef, base] = committed(dir, WORKSPACE, "uv.lock");
+    writeFileSync(join(dir, "uv.lock"), withVersion(base, "requests", "2.34.1"), "utf8");
+
+    expect(summarize(await compared(baseRef, dir))).toEqual([
+      "changed requests 2.34.2 -> 2.34.1 (production, direct)",
+    ]);
+  });
+
+  it("does not read a member's own version moving as a dependency change", async () => {
+    // The members are the repository's code: `probe-lib` moved because its code
+    // moved, and nothing the project installs changed.
+    const dir = freshDir("workspace-member");
+    const [baseRef, base] = committed(dir, WORKSPACE, "uv.lock");
+    writeFileSync(join(dir, "uv.lock"), withVersion(base, "probe-lib", "0.2.0"), "utf8");
+
+    expect(await compared(baseRef, dir)).toEqual([]);
+  });
+});
+
+describe("detectUvLockChanges, on a lockfile holding a package nothing depends on", () => {
+  it("reports that package rather than refusing the file", async () => {
+    // `packaging` is in the file with no edge naming it (see the README in that
+    // directory): uv keeps resolutions other entries used to need. Refusing the
+    // file over it would throw away every real change in it, so it is reported as
+    // what it is — a package of the project, reached through something the lockfile
+    // does not say what.
+    const dir = freshDir("unreached");
+    const [baseRef, base] = committed(dir, UNREACHED, "uv.lock");
+    writeFileSync(join(dir, "uv.lock"), withVersion(base, "packaging", "26.5"), "utf8");
+
+    expect(summarize(await compared(baseRef, dir))).toEqual([
+      "changed packaging 26.4 -> 26.5 (production, transitive)",
+    ]);
+  });
+});
+
 /** A change as the three things a tomllib comparison can also answer. */
 function triple(change: PackageChange): string {
   return `${change.name} ${change.kind} ${change.fromVersion ?? "-"} ${change.toVersion ?? "-"}`;
@@ -228,7 +370,7 @@ function triple(change: PackageChange): string {
  */
 function tomllibDiff(dir: string, base: string, head: string): string[] {
   const script = `
-import json, sys, tomllib
+import json, re, sys, tomllib
 def versions(path):
     with open(path, "rb") as handle:
         document = tomllib.load(handle)
@@ -237,7 +379,9 @@ def versions(path):
         source = package["source"]
         if "registry" not in source and "url" not in source:
             continue  # the project itself
-        name = "-".join(package["name"].lower().replace(".", "-").split("_"))
+        # PEP 503, the same rule the TypeScript applies: runs of separators are
+        # one separator, so a name like A__b.c and a-b-c are the same name.
+        name = re.sub(r"[-_.]+", "-", package["name"]).strip().lower()
         out[name] = package["version"]
     return out
 print(json.dumps([versions(sys.argv[1]), versions(sys.argv[2])]))
@@ -318,6 +462,17 @@ function withoutPackage(lock: string, name: string): string {
     prefix,
     entries.filter((entry) => !isNamed(entry, name)),
   );
+}
+
+/** A package held in a folder next to the project, which uv resolves from that folder. */
+function withDirectoryPackage(lock: string): string {
+  const { prefix, entries } = tables(lock);
+  const table =
+    `[[package]]\n` +
+    `name = "vendor-tool"\n` +
+    `version = "0.1.0"\n` +
+    `source = { directory = "vendor/vendor-tool" }\n\n`;
+  return rebuild(prefix, [...projectDependsOn(entries, "vendor-tool"), table]);
 }
 
 /**

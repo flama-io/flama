@@ -1,0 +1,8 @@
+[project]
+name = "probe-app"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["probe-lib", "requests>=2.31"]
+
+[tool.uv.sources]
+probe-lib = { workspace = true }

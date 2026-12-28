@@ -757,3 +757,42 @@ Python version knows, so a project must be read with the Python it runs on.
 
 **Still open.** The JSON format is designed with T1, from real needs of two
 languages, not before. How .NET code would be read has not been researched (#98).
+
+## 14. The first helper, measured
+
+2026-12-28. The helper in `helpers/python/` follows each use of a package through the source of both
+versions. It ran on published libraries as if they were the project, 15 upgrades in all. Nothing was
+installed or imported.
+
+**Upgrades that these libraries are known to work with** should give no alarm:
+
+| Project                      | Upgrade                  | Uses found | Breaks                                        | Time  |
+| ---------------------------- | ------------------------ | ---------- | --------------------------------------------- | ----- |
+| Flask 2.2.5                  | Werkzeug 2.2.2 to 2.2.3  | 107        | 0                                             | 0.5 s |
+| Flask 2.2.5                  | Jinja2 3.0.3 to 3.1.2    | 15         | 0                                             | 0.3 s |
+| Flask 2.2.5                  | click 8.0.4 to 8.1.7     | 76         | 0                                             | 0.4 s |
+| requests 2.31.0              | urllib3 1.26.18 to 2.0.2 | 76         | 0                                             | 0.2 s |
+| Django REST framework 3.14.0 | Django 3.2.25 to 4.0     | 636        | 0                                             | 2.6 s |
+| Django REST framework 3.14.0 | Django 4.0 to 4.2        | 636        | 1, in code that already handles both versions | 2.6 s |
+| pandas 1.5.3                 | numpy 1.23.5 to 1.24.0   | 4,674      | 0; 1,291 places not known                     | 5.2 s |
+| celery 5.2.7                 | click 8.0.4 to 8.1.7     | 251        | 0                                             | 1.1 s |
+
+**Upgrades outside of what they supported**, several of which are well known for breaking people:
+
+| Project                 | Upgrade                    | Found                                                                                                |
+| ----------------------- | -------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Flask-Login 0.6.2       | Werkzeug 2.2.3 to 3.0.0    | `url_decode` and `url_encode` are gone                                                               |
+| black 21.12b0           | click 8.0.4 to 8.1.7       | `click._unicodefun` is gone; the code catches `ModuleNotFoundError`, but Python raises `ImportError` |
+| Jinja2 2.11.3           | MarkupSafe 2.0.1 to 2.1.0  | `soft_unicode` is gone, in three files                                                               |
+| botocore 1.29.0         | urllib3 1.26.18 to 2.0.2   | `DEFAULT_CIPHERS` is gone                                                                            |
+| requests-toolbelt 0.9.1 | urllib3 1.26.18 to 2.0.2   | `urllib3.contrib.appengine` is gone; not certain, because it is the second way of importing it       |
+| Flask-SQLAlchemy 2.5.1  | SQLAlchemy 1.4.46 to 2.0.0 | `Session.get_bind` no longer takes the arguments it is given                                         |
+| Flask 2.2.5             | Werkzeug 2.2.3 to 3.0.0    | `Client.cookie_jar` is gone, in code that already expects that                                       |
+
+These were chosen by hand, so they show that the method works and not how often it helps. Libraries
+are also written more carefully than most applications. The measurement on real pull requests decides.
+
+What it does not see: code that a package makes while it runs, compiled modules without a type stub,
+objects whose class is not written anywhere, and functions that keep their form and behave differently.
+All but the last are reported as not known. **The wheel matters:** PyPI has a Python 2 wheel for PyYAML
+5.4.1 next to the others, and reading that one gives wrong answers about a Python 3 project.

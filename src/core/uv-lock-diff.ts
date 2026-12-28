@@ -1,122 +1,230 @@
 /**
- * What a pull request changed in a `uv.lock`, as a list of packages.
+ * Which packages a pull request changed in a `uv.lock`, read from the two files.
  *
- * This is the pure half of the comparison: two snapshots in, a list of changes
- * out. Reading a lockfile (`uv-lock-facts.ts`, `uv-lock-snapshot.ts`) and asking
- * git for the base ref (`uv-lock-changes.ts`) happen elsewhere, so this can be
- * read and tested without a repository, a file or a Python.
+ * This is the pure half of `core/uv-lock-changes.ts`: two snapshots in, a list of
+ * changes out, nothing read from disk or from git. It is separate so the rules
+ * about what counts as a change can be tested with hand-built snapshots instead
+ * of a git repository per case.
  *
- * Entries are matched by name, because that is what a package is: `sphinx` going
- * from 8.2.3 to 8.3.0 is one change, not a package removed and another added.
- * Names are compared per PEP 503, so `Flama-Server`, `flama_server` and
- * `flama.server` are one package and not three.
+ * A `uv.lock` entry is a *package instance*: one `[[package]]` table, at one
+ * version, from one source, in one resolution. Two versions of one name in one
+ * file are two instances, and a package resolved twice under different markers is
+ * also two. So each side is a list of instances, and pairing them is the work.
  *
- * A name uv resolved more than once — an entry per platform or Python version —
- * keeps its entries apart. Each side's entries are paired by the resolution they
- * were made for (`slotOf`), so a platform's upgrade is still one upgrade and not
- * an entry removed and another added; what cannot be paired is reported as added
- * or removed, which is the truth when the shape of the resolution changed.
+ * Two pairs make the identity of an instance, and neither alone is enough:
+ *
+ * - the **name and source** — a git or path dependency is its own identity, so two
+ *   commits of one git package are two instances, never a version bump;
+ * - the **resolution** — uv writes one `[[package]]` table per resolution
+ *   (`resolution-markers = [...]`), so the same name can appear twice at two
+ *   versions, each for a different slice of Python versions or platforms.
+ *
+ * Before either pairing runs, the entries whose bytes did not move are paired up:
+ * a version and a hash are the package, and the marker text around them is uv
+ * rewriting the file rather than the pull request changing a dependency.
  */
+
 import type { DependencyRole, DependencyScope } from "./lockfile-snapshot.js";
-import type { PackageChangeKind } from "./lockfile-diff.js";
 import type { UvLockEntry, UvLockSnapshot } from "./uv-lock-snapshot.js";
 
-/** One entry of a `uv.lock` that the pull request changed. */
+/** How a package instance differs between the base ref and the working tree. */
+export type UvLockChangeKind = "added" | "removed" | "changed";
+
+/** Where a package comes from, when it does not come from a package index. */
+export interface UvLockSource {
+  /** uv's own name for it: `git`, `url`, `directory`, `editable`, `virtual`. */
+  readonly kind: string;
+  /** Where it lives, when the lockfile says. */
+  readonly url: string | undefined;
+  /** The git `rev`, `tag`, `branch` or `commit` uv recorded. */
+  readonly ref: string | undefined;
+}
+
+/** One package instance that the pull request changed. */
 export interface UvLockChange {
-  /** The name as the working tree writes it, which is the one a reader would type. */
   readonly name: string;
-  readonly kind: PackageChangeKind;
-  /**
-   * How the project uses it, as the lockfile's own dependency graph says, or
-   * `undefined` when nothing in the file depends on this package: the lockfile
-   * then disagrees with the project, which `uv-lock-changes.ts` reports rather
-   * than guesses at.
-   */
-  readonly role: DependencyRole | undefined;
-  readonly scope: DependencyScope | undefined;
-  /** One of the project's own packages rather than someone else's. */
-  readonly workspace: boolean;
+  readonly normalized: string;
+  readonly kind: UvLockChangeKind;
+  /** Reached straight from the project, or through another package. */
+  readonly role: DependencyRole;
+  /** Development or production. The lockfile records the dependency, so it says. */
+  readonly scope: DependencyScope;
+  /** True when the instance came from a package index, so a published version exists. */
+  readonly published: boolean;
+  /** Where the instance comes from, for the reason a reader is given. */
+  readonly source: UvLockSource;
+  /** The resolution markers the instance was written for, if any. */
+  readonly markers: readonly string[];
   readonly fromVersion: string | undefined;
   readonly toVersion: string | undefined;
-  /** Which entry of the lockfile this is, markers and all. */
-  readonly identity: string;
-  readonly markers: readonly string[];
-  /** False for a package that comes from a git, path or workspace source. */
-  readonly published: boolean;
-  /** True when the version held still but what it points at moved. */
+  /** True when the version held still but the pinned bytes moved. */
   readonly integrityChanged: boolean;
 }
 
 /**
- * Compares two lockfiles.
+ * What an instance is paired by: its name and where it came from, and the
+ * resolution it was made for.
  *
- * The project's own package is left out: it is the app, not a dependency of it,
- * and its version moving says nothing about what the app installed.
+ * uv writes one table per name per resolution, so this never pairs two packages.
+ * Two versions of a git package are two instances however similar they look.
  */
-export function diffUvLocks(base: UvLockSnapshot, head: UvLockSnapshot): readonly UvLockChange[] {
-  const names = new Set<string>([...base.byName.keys(), ...head.byName.keys()]);
-  const changes: UvLockChange[] = [];
-  for (const name of [...names].sort()) {
-    const before = base.byName.get(name) ?? [];
-    const after = head.byName.get(name) ?? [];
-
-    // Entries with the very same identity are the same entry in both files: the
-    // version, the source and the resolution it was made for all held still.
-    const leftBefore: UvLockEntry[] = [];
-    const leftAfter = after.slice();
-    for (const entry of before) {
-      const same = leftAfter.findIndex((other) => other.identity === entry.identity);
-      if (same === -1) leftBefore.push(entry);
-      else leftAfter.splice(same, 1);
-    }
-
-    // What is left is a change: paired entry by entry across the resolutions, so
-    // an upgrade keeps its markers instead of becoming an add and a remove.
-    for (const entry of leftBefore) {
-      const slot = slotOf(entry);
-      const paired = leftAfter.findIndex((other) => slotOf(other) === slot);
-      if (paired === -1) {
-        changes.push(describe(entry, "removed"));
-        continue;
-      }
-      const [other] = leftAfter.splice(paired, 1);
-      changes.push(describe(entry, "changed", other));
-    }
-    for (const entry of leftAfter) changes.push(describe(entry, "added"));
-  }
-  return changes;
-}
-
-/** The resolution an entry was made for: the markers it holds for, and its kind of source. */
 function slotOf(entry: UvLockEntry): string {
-  return `${entry.sourceKind}:${[...entry.markers].sort().join(",")}`;
+  return [entry.normalized, entry.sourceKind, entry.sourceUrl ?? "", entry.markers.join(", ")].join(
+    "\u0000",
+  );
 }
 
 /**
- * One change, read from the entry the lockfile is being read at.
+ * The identity a content comparison is paired by: the version and the bytes.
  *
- * `other` is the entry the same resolution resolved to in the other file, when
- * there is one: an added entry has no entry to read from.
+ * Marker text is uv's business rather than the pull request's. A lockfile
+ * regenerated by a newer uv, on another platform or under another Python version
+ * rewrites it wholesale, and calling that a dependency change buries the changes
+ * that were made.
  */
-function describe(entry: UvLockEntry, kind: PackageChangeKind, other?: UvLockEntry): UvLockChange {
-  const paired = kind === "added" ? undefined : other;
+function contentOf(entry: UvLockEntry): string {
+  return [
+    entry.normalized,
+    entry.sourceKind,
+    entry.sourceUrl ?? "",
+    entry.ref ?? "",
+    entry.version,
+    entry.artifactHash ?? "",
+  ].join("\u0000");
+}
+
+function describe(entry: UvLockEntry, kind: UvLockChangeKind): UvLockChange {
   return {
     name: entry.name,
+    normalized: entry.normalized,
     kind,
     role: entry.role,
     scope: entry.scope,
-    workspace: entry.workspace,
-    fromVersion: kind === "added" ? undefined : entry.version,
-    toVersion: kind === "removed" ? undefined : (paired?.version ?? entry.version),
-    identity: entry.identity,
-    markers: entry.markers,
     published: entry.published,
-    // A different version is an upgrade whatever it points at. The artifact is
-    // only compared for the entries whose version held still: the same version
-    // serving different bytes, or the same commit moving.
-    integrityChanged:
-      paired !== undefined &&
-      paired.version === entry.version &&
-      (paired.artifactHash !== entry.artifactHash || paired.ref !== entry.ref),
+    source: { kind: entry.sourceKind, url: entry.sourceUrl, ref: entry.ref },
+    markers: entry.markers,
+    fromVersion: kind === "added" ? undefined : entry.version,
+    toVersion: kind === "removed" ? undefined : entry.version,
+    integrityChanged: false,
   };
+}
+
+function keyOf(side: "before" | "after", entry: UvLockEntry): string {
+  return `${side}\u0000${slotOf(entry)}`;
+}
+
+/**
+ * Compares two snapshots.
+ *
+ * Pairing runs in three steps, most careful first:
+ *
+ * 1. **identity and resolution** — the same name, source and markers on both sides
+ *    is the same instance, and its version and bytes are compared.
+ * 2. **content** — what is left, paired by name, source, version and bytes. Only
+ *    the marker text moved, which is a lockfile rewrite rather than a change.
+ * 3. **what is left is a change** — an instance with nothing left to pair with was
+ *    added or removed.
+ *
+ * Two instances of one name in one resolution never pair, because uv does not
+ * write them: a name held at two versions in the same resolution is an addition
+ * and a removal, which is what the file says.
+ */
+export function diffUvLocks(before: UvLockSnapshot, after: UvLockSnapshot): UvLockChange[] {
+  // The root project and the workspace members are the repository's own code,
+  // like an npm workspace link: a version bump of the project is not a dependency
+  // change, and what a member needs is compared on its own edges.
+  const left = [...before.entries.values()].filter((entry) => !entry.project && !entry.workspace);
+  const right = [...after.entries.values()].filter((entry) => !entry.project && !entry.workspace);
+  const changes: UvLockChange[] = [];
+  const paired = new Set<string>();
+
+  const beforeBySlot = groupBy(left, slotOf);
+  const afterBySlot = groupBy(right, slotOf);
+
+  // Step 1: the same instance on both sides.
+  for (const [slot, beforeEntries] of beforeBySlot) {
+    pairBySlot(beforeEntries, afterBySlot.get(slot) ?? [], paired, changes);
+  }
+
+  // Step 2: the same package written with different marker text.
+  const unmatchedLeft = left.filter((entry) => !paired.has(keyOf("before", entry)));
+  const unmatchedRight = right.filter((entry) => !paired.has(keyOf("after", entry)));
+  const beforeByContent = groupBy(unmatchedLeft, contentOf);
+  const afterByContent = groupBy(unmatchedRight, contentOf);
+  for (const [content, beforeEntries] of beforeByContent) {
+    const afterEntries = afterByContent.get(content) ?? [];
+    beforeEntries.forEach((beforeEntry, index) => {
+      const afterEntry = afterEntries[index];
+      if (afterEntry === undefined) return;
+      paired.add(keyOf("before", beforeEntry));
+      paired.add(keyOf("after", afterEntry));
+    });
+  }
+
+  // Step 3: an instance that moved has nothing left to pair with.
+  for (const entry of unmatchedLeft) {
+    if (!paired.has(keyOf("before", entry))) changes.push(describe(entry, "removed"));
+  }
+  for (const entry of unmatchedRight) {
+    if (!paired.has(keyOf("after", entry))) changes.push(describe(entry, "added"));
+  }
+
+  return changes.sort(
+    (a, b) => a.normalized.localeCompare(b.normalized) || a.kind.localeCompare(b.kind),
+  );
+}
+
+function groupBy(
+  entries: readonly UvLockEntry[],
+  key: (entry: UvLockEntry) => string,
+): Map<string, UvLockEntry[]> {
+  const grouped = new Map<string, UvLockEntry[]>();
+  for (const entry of entries) {
+    const group = grouped.get(key(entry)) ?? [];
+    group.push(entry);
+    grouped.set(key(entry), group);
+  }
+  return grouped;
+}
+
+/**
+ * Pairs the instances of one name and one source across the two sides.
+ *
+ * One name in one resolution usually holds one version on each side, and pairing
+ * them in order says "changed". A source such as a git repository can hold
+ * several at once, though — two branches resolved in the same file — and there the
+ * version says which is which, so the versions that match are paired first and
+ * whatever is left over is paired in order. Pairing a git package that stayed put
+ * with a commit that moved would report a change the pull request never made.
+ */
+function pairBySlot(
+  beforeEntries: readonly UvLockEntry[],
+  afterEntries: readonly UvLockEntry[],
+  paired: Set<string>,
+  changes: UvLockChange[],
+): void {
+  const taken = new Set<UvLockEntry>();
+  const pair = (beforeEntry: UvLockEntry, afterEntry: UvLockEntry) => {
+    taken.add(afterEntry);
+    paired.add(keyOf("before", beforeEntry));
+    paired.add(keyOf("after", afterEntry));
+    if (beforeEntry.version !== afterEntry.version) {
+      changes.push({ ...describe(afterEntry, "changed"), fromVersion: beforeEntry.version });
+    } else if (beforeEntry.artifactHash !== afterEntry.artifactHash) {
+      // Same version, different bytes: a re-release, a yank, another registry.
+      changes.push({ ...describe(afterEntry, "changed"), integrityChanged: true });
+    }
+  };
+  for (const beforeEntry of beforeEntries) {
+    const sameVersion = afterEntries.find(
+      (afterEntry) => !taken.has(afterEntry) && afterEntry.version === beforeEntry.version,
+    );
+    if (sameVersion !== undefined) pair(beforeEntry, sameVersion);
+  }
+  for (const beforeEntry of beforeEntries) {
+    if (paired.has(keyOf("before", beforeEntry))) continue;
+    const open = afterEntries.find((afterEntry) => !taken.has(afterEntry));
+    if (open === undefined) return;
+    pair(beforeEntry, open);
+  }
 }

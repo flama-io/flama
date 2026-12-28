@@ -26,20 +26,34 @@ def about(job):
     return {"python": "%d.%d.%d" % tuple(sys.version_info[:3])}
 
 
+def later(question, module="compare"):
+    """A question from a module of its own, which old versions of Python cannot parse.
+
+    The import is inside the function for the same reason this file defers the
+    question: a module that this version of Python cannot parse is a reason, not
+    a syntax error at start-up.
+    """
+
+    def ask(job):
+        import importlib
+
+        return getattr(importlib.import_module(module), question)(job)
+
+    return ask
+
+
 # Python's -I option leaves this folder out of the import path. Nothing but the
 # helper's own modules is in it.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-# A reader is a module of its own beside this file, so that this file stays a list
-# of questions. It is imported here rather than inside a question because a
-# reader that cannot be found has to stop the helper, not look like a lockfile
-# that could not be read.
-from uv_lock import read as read_uv_lock
-
 # One entry for each question. A question raises ValueError with a reason that a
 # reader of the report understands when it cannot be answered.
-# The questions this helper answers, by name.
-QUESTIONS = {"about": about, "read-uv-lock": read_uv_lock}
+QUESTIONS = {
+    "about": about,
+    "compare": later("compare"),
+    "surface": later("surface"),
+    "read-uv-lock": later("read", "uv_lock"),
+}
 
 
 def answer(job):

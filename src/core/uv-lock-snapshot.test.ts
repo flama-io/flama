@@ -156,6 +156,58 @@ describe("toSnapshot", () => {
     expect(held?.ref).toBe("8f1c0de");
   });
 
+  it("holds a workspace that has no package of its own, starting at its members", () => {
+    // A virtual root holds no code, so the walk starts at the members: a reader
+    // that only ever starts at `.` would call every package in this file unreached.
+    const snapshot = toSnapshot({
+      lockVersion: 1,
+      revision: 5,
+      requiresPython: ">=3.11",
+      packages: [
+        read({
+          name: "probe-app",
+          source: { kind: "virtual", url: "packages/app", ref: undefined },
+          dependencies: [{ name: "probe-lib" }, { name: "requests" }],
+        }),
+        read({
+          name: "probe-lib",
+          source: { kind: "editable", url: "packages/lib", ref: undefined },
+        }),
+        read({ name: "requests", version: "2.34.2", dependencies: [{ name: "urllib3" }] }),
+        read({ name: "urllib3", version: "2.8.1" }),
+      ],
+    });
+
+    expect(snapshot.roots.map((root) => root.name).sort()).toEqual(["probe-app", "probe-lib"]);
+    expect(snapshot.byName.get("requests")?.[0]?.scope).toBe("direct");
+    expect(snapshot.byName.get("urllib3")?.[0]?.scope).toBe("transitive");
+  });
+
+  it("reports a package nothing depends on as reached nowhere, not as unreadable", () => {
+    // uv keeps a resolution some other entry used to name. What it depends on is
+    // not in the file, so it is reported as transitive and production — the reach
+    // is unknown, and "not reachable" would be a claim the file does not support.
+    const snapshot = toSnapshot({
+      lockVersion: 1,
+      revision: 5,
+      requiresPython: ">=3.11",
+      packages: [
+        read({
+          name: "probe",
+          version: "0.1.0",
+          source: { kind: "virtual", url: ".", ref: undefined },
+          dependencies: [{ name: "pytest" }],
+        }),
+        read({ name: "pytest", version: "9.2.0" }),
+        read({ name: "packaging", version: "26.4" }),
+      ],
+    });
+
+    const held = snapshot.byName.get("packaging")?.[0];
+    expect(held?.role).toBe("production");
+    expect(held?.scope).toBe("transitive");
+  });
+
   it("does not count a package twice when the file writes it twice the same way", () => {
     const once = read({ name: "requests", version: "2.34.2" });
     const snapshot = toSnapshot(facts([once, { ...once }]));
@@ -180,6 +232,34 @@ describe("diffUvLocks", () => {
     // The version of `probe` is the app's own, and it is not a change to anything
     // the app installed; `requests` going away is.
     expect(changes.map((change) => change.name)).toEqual(["requests"]);
+  });
+
+  it("leaves a workspace member's own version out of the changes", () => {
+    // The members are the repository's code: their version moved with the code, so
+    // nothing was installed differently.
+    const changed = (version: string) =>
+      read({
+        name: "probe-lib",
+        version,
+        source: { kind: "editable", url: "packages/lib", ref: undefined },
+      });
+    const held = [read({ name: "requests", version: "2.34.2" }), changed("0.1.0")];
+
+    expect(diff(held, [held[0]!, changed("0.2.0")])).toEqual([]);
+  });
+
+  it("treats a marker rewritten for the same bytes as no change at all", () => {
+    const held = (marker: string) =>
+      read({
+        name: "typing-extensions",
+        version: "4.15.0",
+        resolutionMarkers: [marker],
+        artifact: { url: "https://example.test/t.tar.gz", hash: "sha256:cccc" },
+      });
+
+    const before = held("python_full_version < '3.11'");
+    const after = held("python_full_version < '3.12'");
+    expect(diff([before], [after])).toEqual([]);
   });
 
   it("reports an added package and a removed one, with what moved", () => {

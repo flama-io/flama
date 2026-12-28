@@ -23,23 +23,24 @@ SOURCES = ("registry", "editable", "virtual", "git", "directory", "url")
 def read(job):
     """The packages of a uv.lock, as written in it.
 
-    Raises `ValueError` with a sentence that starts with "it", so that a caller
-    can say "`uv.lock` could not be read: it is not valid TOML".
+    Raises `ValueError` with a sentence about the file, starting with "it", so that
+    a caller can say "`uv.lock` cannot be read: it is not valid TOML" and nothing
+    here has to know what the caller calls the file.
     """
     path = job.get("path")
     if not isinstance(path, str) or path == "":
-        raise ValueError("no lockfile was given to read")
+        raise ValueError("it was given no path to read")
     document = load(path)
     version = document.get("version")
     if version != 1:
         raise ValueError(
-            "is a uv.lock of version %s, and Flama reads the uv lock version 1"
+            "it is uv lock version %s, and Flama reads version 1"
             % describe(version)
         )
     revision = document.get("revision")
     if isinstance(revision, int) and revision > NEWEST_REVISION:
         raise ValueError(
-            "was written by uv at revision %d, newer than the revision %d this reads"
+            "it was written by uv at revision %d, newer than the revision %d this reads"
             % (revision, NEWEST_REVISION)
         )
     packages = document.get("package")

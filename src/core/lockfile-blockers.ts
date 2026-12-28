@@ -6,6 +6,16 @@
  * `inconclusive` result with no fix is just a dead end.
  */
 
+/** Where a package comes from, when the ecosystem read it out of its lockfile. */
+export interface OffIndexSource {
+  /** What kind of source it is, in the ecosystem's own words: `git`, `directory`. */
+  readonly kind: string;
+  /** Where it lives, when the lockfile says. */
+  readonly url?: string;
+  /** A revision, tag or commit, for a source that moves. */
+  readonly ref?: string;
+}
+
 /** Something that stopped the comparison from producing a trustworthy list. */
 export type LockfileBlocker =
   | { readonly kind: "not-a-repository"; readonly cwd: string; readonly detail: string }
@@ -24,7 +34,16 @@ export type LockfileBlocker =
       readonly path: string;
       readonly install?: string;
     }
-  | { readonly kind: "unpublishable-dependency"; readonly names: readonly string[] };
+  | {
+      readonly kind: "unpublishable-dependency";
+      readonly names: readonly string[];
+      /**
+       * Where each name comes from, when the ecosystem read the source out of its
+       * own lockfile. npm sees a `resolved` URL and leaves this out, so the
+       * sentence stays the general one.
+       */
+      readonly sources?: Readonly<Record<string, OffIndexSource>>;
+    };
 
 /** The command that writes the lockfile a manifest is waiting for. */
 const INSTALL = "npm install";
@@ -58,10 +77,44 @@ export function describeLockfileBlocker(blocker: LockfileBlocker): string {
         `${blocker.manifests.join(", ")} changed but ${blocker.path} did not, so the manifest and the lockfile ` +
         `disagree; run \`${blocker.install ?? INSTALL}\` and commit the updated lockfile`
       );
-    case "unpublishable-dependency":
+    case "unpublishable-dependency": {
+      const sources = blocker.sources;
+      if (sources === undefined) {
+        return (
+          `${blocker.names.join(", ")} come from a git, path or workspace source, which has no ` +
+          "single published version to check; a version range against a package index is needed instead"
+        );
+      }
+      const each = blocker.names.map((name) => {
+        const source = sources[name];
+        return source === undefined
+          ? `${name} comes from a source Flama cannot read`
+          : `${name} comes from ${describeSource(source)}`;
+      });
       return (
-        `${blocker.names.join(", ")} come from a git, path or workspace source, which has no ` +
-        "single published version to check; a version range against a package index is needed instead"
+        `${each.join("; ")}, and a package that is not on the index has no single published ` +
+        "version to check; a version range against a package index is needed instead"
       );
+    }
+  }
+}
+
+/** Where a package lives, as the end of a sentence. */
+function describeSource(source: OffIndexSource): string {
+  const where = source.url === undefined || source.url === "" ? "" : ` at ${source.url}`;
+  const ref = source.ref === undefined ? "" : `@${source.ref}`;
+  switch (source.kind) {
+    case "git":
+      return `git${where}${ref}`;
+    case "url":
+      return `a URL${where}`;
+    case "directory":
+    case "path":
+      return `a path${where}`;
+    case "editable":
+    case "virtual":
+      return `the repository's own code${where}`;
+    default:
+      return `a ${source.kind} source${where}${ref}`;
   }
 }

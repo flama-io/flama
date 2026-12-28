@@ -20,8 +20,11 @@ have been measured on real pull requests.
 | Which calls compile but now do something else? | a library made for the test, with a new `Write(string)`         | The call moved from `Write(object)` to `Write(string)`. The compiler reports nothing for this                         | 0.5 s |
 | Do packages still fit together?                | Microsoft.OpenApi under Swashbuckle.AspNetCore.SwaggerGen 6.5.0 | Of 161 references, none are gone with 1.2.3 and 1.6.22; 36 are gone with 2.0.0. That fails only when the program runs | 0.2 s |
 
-These are first tries on chosen examples. They show that the methods work, not how often they help. A
-changed default value was not looked for yet.
+These are first tries on chosen examples. They show that the methods work, not how often they help.
+
+The helper in `helpers/dotnet/` was written from them on the same day and gives the same results. It
+also finds a changed default value. For Microsoft.OpenApi 2.0.0 it counts all 161 references as gone:
+the 36 are types, and the other 125 are members of those types.
 
 ## How to read it
 
@@ -31,8 +34,9 @@ changed default value was not looked for yet.
   and of the new version. Comparing the errors gives the breaks. Comparing the method that each call
   is bound to gives the silent changes.
 - **A helper** in C# does both, as section 13 of the [Python report](python-second-language.md)
-  describes. How it is shipped is open: a built file inside the npm package would need `dotnet` on the
-  machine, but no build.
+  describes. It is shipped as source and compiled once per run, in 0.6 s, with the compiler inside the
+  installed SDK. So the npm package holds no binary, and the helper always fits the compiler it uses.
+  It needs the SDK and not only the runtime.
 
 ## What runs code, and is not used
 
@@ -40,6 +44,14 @@ changed default value was not looked for yet.
 and builds run the source generators and analyzers in them. So project files are read as XML and
 packages are downloaded and unpacked by Flama. The price: a value that only MSBuild can work out, and
 code that a generator writes, are `unknown`.
+
+## What the helper does not see
+
+- A package that implements an interface of the changed one, when the interface got a new member. The
+  links between packages cover what a package calls, not what it has to provide.
+- A member that is inherited through a generic base class is counted as not known.
+- The framework's assemblies are those of the installed SDK, also when the project targets an older
+  framework. Both versions are compiled against the same ones.
 
 ## What to watch out for
 

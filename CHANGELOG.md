@@ -6,8 +6,12 @@ breaking changes.
 
 ## Unreleased
 
+- Installing the copies of a pull request no longer starts a program that its `.npmrc` names as `git`.
+  `--ignore-scripts` does not cover that.
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
-  facts about code. No check uses it yet. See [Adding an ecosystem](docs/adding-an-ecosystem.md).
+  facts about code. The one for .NET finds what an upgrade breaks, with the compiler of the .NET SDK.
+  The one for Python follows each use of a package through the source of both versions.
+  No check uses them yet. See [Adding an ecosystem](docs/adding-an-ecosystem.md).
 - `app-usage` reads the project's source files once per pull request instead of once per package. In a
   project with 3,177 source files that was about 10 seconds for every changed package.
 - When `build-test` fails and the pull request changes several packages, the report now says that they

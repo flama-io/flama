@@ -60,4 +60,51 @@ describe("describeLockfileBlocker", () => {
       "unpublishable-dependency",
     ]);
   });
+
+  describe("when the lockfile said where each package comes from", () => {
+    /** One package of its kind, as one sentence. */
+    const sentence = (kind: string, rest: { url?: string; ref?: string } = {}): string =>
+      describeLockfileBlocker({
+        kind: "unpublishable-dependency",
+        names: ["internal-tool"],
+        sources: { "internal-tool": { kind, ...rest } },
+      });
+
+    it.each([
+      [
+        "git",
+        { url: "https://example.test/tool.git", ref: "8f1c0de" },
+        "git at https://example\\.test/tool\\.git@8f1c0de",
+      ],
+      [
+        "url",
+        { url: "https://example.test/tool.tar.gz" },
+        "a URL at https://example\\.test/tool\\.tar\\.gz",
+      ],
+      ["directory", { url: "vendor/tool" }, "a path at vendor/tool"],
+      ["editable", { url: "packages/lib" }, "the repository's own code at packages/lib"],
+      [
+        "registry",
+        { url: "https://pypi.org/simple" },
+        "a registry source at https://pypi\\.org/simple",
+      ],
+    ])("names a %s source and where it is", (kind, rest, expected) => {
+      expect(sentence(kind, rest)).toMatch(new RegExp(`internal-tool comes from ${expected}`));
+    });
+
+    it("keeps each package's own source in its own clause", () => {
+      const withTwo = describeLockfileBlocker({
+        kind: "unpublishable-dependency",
+        names: ["git-tool", "path-tool"],
+        sources: {
+          "git-tool": { kind: "git", url: "https://example.test/tool.git", ref: "abc" },
+          "path-tool": { kind: "directory", url: "vendor/tool" },
+        },
+      });
+
+      expect(withTwo).toMatch(
+        /git-tool comes from git at https:\/\/example\.test\/tool\.git@abc; path-tool comes from a path at vendor\/tool/,
+      );
+    });
+  });
 });

@@ -37,14 +37,22 @@ export interface UvLockEntry {
   readonly published: boolean;
   /** True for the project itself: a package of the lockfile, not a dependency. */
   readonly project: boolean;
-  /** True for the project's own packages, workspace members included. */
+  /** True for a workspace member: the project's own code, in another folder. */
   readonly workspace: boolean;
   /** What makes this entry one of the file's entries, and another entry its twin. */
   readonly identity: string;
   /** How an entry names itself in a sentence, markers and all. */
   readonly label: string;
-  readonly role: DependencyRole | undefined;
-  readonly scope: DependencyScope | undefined;
+  /**
+   * How the project reaches it, and whether it runs the project or only tests it.
+   *
+   * These are never unknown: uv leaves out the edges it does not need to write,
+   * so a package can sit in the file with nothing naming it. Reporting such an
+   * entry as reached nowhere would be a claim the file does not make, so it keeps
+   * the ordinary reading — a package of the project, reached through another one.
+   */
+  readonly role: DependencyRole;
+  readonly scope: DependencyScope;
   /** The packages it needs, by PEP 503 name. */
   readonly needs: readonly string[];
 }
@@ -53,7 +61,14 @@ export interface UvLockEntry {
 export interface UvLockSnapshot {
   readonly entries: ReadonlyMap<string, UvLockEntry>;
   readonly byName: ReadonlyMap<string, readonly UvLockEntry[]>;
-  /** The project's own package(s): where the dependency walk starts. */
+  /**
+   * The project's own packages — the root project and its workspace members —
+   * which is where the dependency walk starts.
+   *
+   * A workspace does not always have a package at `.`: a virtual workspace root
+   * holds no code, and the members are what depends on what. So the walk starts
+   * from every entry that is the project's own, not only from `.`.
+   */
   readonly roots: readonly UvLockEntry[];
   readonly packageCount: number;
 }
@@ -64,6 +79,15 @@ interface Reach {
   readonly role: DependencyRole;
   readonly depth: number;
 }
+
+/**
+ * What an entry is reported as before the walk says otherwise, and for one the
+ * walk reaches nowhere: the project's own package, through another package.
+ */
+const NOT_RECORD: Readonly<{ role: DependencyRole; scope: DependencyScope }> = {
+  role: "production",
+  scope: "transitive",
+};
 
 /** How far a role goes: a package the project runs beats one it only tests with. */
 const ROLE_RANK: Record<DependencyRole, number> = { development: 0, optional: 1, production: 2 };
@@ -95,7 +119,7 @@ export function toSnapshot(facts: UvLockFacts): UvLockSnapshot {
     if (held.has(entry.identity)) continue;
     held.set(entry.identity, entry);
     reads.set(entry.identity, read);
-    if (entry.project) seeds.push(entry.identity);
+    if (entry.project || entry.workspace) seeds.push(entry.identity);
   }
   const reached = walk(
     byNormalizedName(held.values()),
@@ -114,7 +138,7 @@ export function toSnapshot(facts: UvLockFacts): UvLockSnapshot {
   return {
     entries,
     byName: byNormalizedName(entries.values()),
-    roots: [...entries.values()].filter((entry) => entry.project),
+    roots: [...entries.values()].filter((entry) => entry.project || entry.workspace),
     packageCount: facts.packages.length,
   };
 }
@@ -147,13 +171,13 @@ function toEntry(read: UvPackageFacts): UvLockEntry {
     markers,
     published: kind === "registry",
     project,
-    workspace: kind === "editable" || kind === "virtual" ? !project : false,
+    workspace: !project && (kind === "editable" || kind === "virtual"),
     identity: identityOf(read.name, read.version, kind, markers, read),
     label:
       `${read.name}@${read.version ?? "no version"}` +
       (markers.length > 0 ? ` (${markers.join(" and ")})` : ""),
-    role: undefined,
-    scope: undefined,
+    role: NOT_RECORD.role,
+    scope: NOT_RECORD.scope,
     needs: [...read.dependencies, ...allGroups(read)].map((edge) => normalizeName(edge.name)),
   };
 }
@@ -162,9 +186,13 @@ function toEntry(read: UvPackageFacts): UvLockEntry {
  * Whether a source is the project the lockfile belongs to rather than a package of it.
  *
  * uv writes the root project as `virtual = "."` or `editable = "."`, depending on
- * whether the project is packaged; its workspace members get the same two sources
- * with a path. Both are the project's own code, but only the root is where the
- * dependency walk starts.
+ * whether the project is packaged. A workspace member gets the same two sources
+ * with a path, and is the repository's own code too.
+ *
+ * A `directory` source is left out of this: uv writes it both for a path
+ * dependency and, in some layouts, for a member, and telling the two apart needs
+ * the file system rather than the lockfile. It is reported as an off-index source
+ * instead, which is the careful answer either way.
  */
 function isProjectRoot(kind: string, locator: string): boolean {
   return (kind === "editable" || kind === "virtual") && (locator === "" || locator === ".");

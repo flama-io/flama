@@ -14,14 +14,38 @@ The first step only, and deliberately so:
 - `detectChanges` reads `uv.lock` and reports which packages the pull request changed, with the
   name, the version on each side, whether the project asks for it directly or reaches it through
   another package, and whether it is for the development or the running project.
+- The dependency walk starts at every package the project owns — a root project and each workspace
+  member — so a workspace whose root holds no package of its own is read like any other. The
+  project's own packages are not changes: their versions move when the repository's code moves.
+- Two entries of one name are told apart by their resolution, so a backport held for two versions
+  of Python does not read as one moving. A table whose bytes did not change is not a change even
+  when the markers around it were rewritten.
 - Every check answers `unknown` with the reason. Without a check the verdict is `inconclusive`,
   which is the honest answer for a language nothing verifies yet.
 - The lockfile is read by the Python helper with `tomllib` (`helpers/python/uv_lock.py`). Reading
   it installs, builds and runs nothing: not the packages, not the project.
-- A package that comes from git, a path or a workspace is not on PyPI, and the change says so
-  instead of naming a version to compare.
-- A lockfile that cannot be read, or that names a package nothing in the file depends on, comes
-  back `inconclusive` with what would settle it — never as an empty list of changes.
+- A package that came from git, a URL, a path or the repository's own code is not on PyPI. When the
+  pull request moved one of those, the reason names the package and where it lives.
+- An entry nothing in the file depends on is reported as it is read — a transitive package of the
+  running project — not taken as a reason to refuse the file: uv keeps resolutions another entry
+  used to need.
+- A lockfile that cannot be read, or that holds no package of its own, comes back `inconclusive`
+  with what would settle it — never as an empty list of changes.
+
+### The reasons `python` gives, as the code states them
+
+Every way the comparison stops, and what fixes it:
+
+| Reason you see, as the code states it                                                                                                                        | What to do                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<cwd> is not a git repository (…)`                                                                                                                          | Run this from a checkout of the pull request.                                                                                                                                                       |
+| `the base ref 'X' is not available here (…)`                                                                                                                 | Fetch the history it needs — the sentence names the `git fetch` to run.                                                                                                                             |
+| `there is no uv.lock in the repository; run \`uv lock\` and commit the lockfile so the dependency set can be read`                                           | Commit a lockfile. Without one there are no two sides to compare.                                                                                                                                   |
+| `uv.lock cannot be read: …`                                                                                                                                  | The detail is the helper's own sentence: not valid TOML, a lock version Flama does not read, a uv revision newer than the one it reads, a table of the wrong shape. Fix that file or upgrade Flama. |
+| `uv.lock cannot be read: it holds no package of its own — neither a root project nor a workspace member — so nothing can be said about what depends on what` | A lockfile with no project in it says nothing about what depends on what; point Flama at the project that has the lockfile.                                                                         |
+| `the base ref 'X' has no uv.lock, so the previous dependency set is unknown`                                                                                 | Compare against a ref that has one.                                                                                                                                                                 |
+| `<name> comes from git at <url>@<ref> …` / `comes from a URL at …` / `comes from a path at …` / `comes from the repository's own code at …`                  | That package has no published version to check, so the whole file is `inconclusive`. Pin it to a release on the package index, or accept that it is out of reach.                                   |
+| `pyproject.toml changed but uv.lock did not, so the manifest and the lockfile disagree`                                                                      | Run `uv lock` and commit the updated lockfile.                                                                                                                                                      |
 
 ## The interface
 
@@ -56,10 +80,19 @@ helper: a small program in that language, in `helpers/<id>/`. `src/core/helper.t
   comes back as a reason, and the check says `unknown`.
 - The caller checks the form of the facts before it uses them.
 
-The Python helper needs Python 3.11 or newer and only its standard library. To add a question, write
-a function in a module next to `helpers/python/flama_helper.py` and add it to `QUESTIONS` there.
-`src/core/uv-lock-facts.ts` reads the answer of `read-uv-lock`, and the tests compare it with what
-`tomllib` says when read straight from the file (`src/core/uv-lock-changes.git.test.ts`).
+The Python helper needs Python 3.11 or newer and only its standard library. `src/core/python-facts.ts`
+lists its questions: what an upgrade changes at each place where the project uses the package, and how
+the API of two versions differs. `library.py` reads a package, `usage.py` reads the project, and
+`compare.py` puts the two together. `uv_lock.py` reads a `uv.lock` with `tomllib`, for the questions in
+`src/core/uv-lock-*.ts`. To add a question, write a function in `compare.py` or in a module
+next to it, and add it to `QUESTIONS` in `flama_helper.py`.
+
+The .NET helper needs the .NET SDK 8 or newer. It is published as C# source: `src/core/dotnet-sdk.ts`
+compiles it once per run with the C# compiler of the SDK, and it reads the project with that same
+compiler. No project file is evaluated and nothing is restored. `src/core/dotnet-facts.ts` lists its
+questions: what an upgrade breaks in the project's source, how the API of two versions differs, and
+whether other compiled packages still find what they need. Its files are in `helpers/dotnet/`, and a
+new question goes into `Program.cs` there.
 
 ## What each check has to establish
 
