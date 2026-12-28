@@ -15,7 +15,12 @@ export type LockfileBlocker =
       readonly detail: string;
       readonly shallow: boolean;
     }
-  | { readonly kind: "lockfile-missing"; readonly path: string }
+  | {
+      readonly kind: "lockfile-missing";
+      readonly path: string;
+      /** A more likely explanation and what to do, when there is one. */
+      readonly hint?: string | undefined;
+    }
   | { readonly kind: "lockfile-unsupported"; readonly path: string; readonly detail: string }
   | { readonly kind: "base-lockfile-missing"; readonly ref: string; readonly path: string }
   | {
@@ -40,7 +45,8 @@ export function describeLockfileBlocker(blocker: LockfileBlocker): string {
     case "lockfile-missing":
       return (
         `there is no ${blocker.path} in the repository; run \`npm install\` and commit the lockfile ` +
-        "so the dependency set can be read"
+        "so the dependency set can be read" +
+        (blocker.hint === undefined ? "" : `. ${blocker.hint}`)
       );
     case "lockfile-unsupported":
       return `${blocker.path} cannot be read: ${blocker.detail}`;

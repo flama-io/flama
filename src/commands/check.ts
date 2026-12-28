@@ -434,7 +434,11 @@ function decisionRecord(
 export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): Promise<number> {
   const io = deps.io ?? DEFAULT_IO;
   const cwd = deps.cwd ?? process.cwd();
-  const ecosystem = ecosystemFor(flags.lockfile);
+  const ecosystem = ecosystemFor(flags.lockfile, cwd);
+  // The lockfile is named once here, so that what the ecosystem is and what the
+  // comparison reads cannot disagree: a `--lockfile` path is read by the ecosystem
+  // that owns it, and with no path it is the one the repository actually has.
+  const lockfile = flags.lockfile ?? ecosystem.lockfiles[0];
   const detect = deps.detect ?? ecosystem.detectChanges;
   const runChecksFor = deps.check ?? ecosystem.runChecks;
   const checkOverrides = deps.checkOverrides ?? {};
@@ -483,7 +487,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   const detected = await detect({
     baseRef: flags.base,
     cwd,
-    ...(flags.lockfile === undefined ? {} : { lockfile: flags.lockfile }),
+    lockfile,
   });
 
   if (detected.outcome === "inconclusive") {
