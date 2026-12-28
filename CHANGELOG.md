@@ -9,6 +9,11 @@ breaking changes.
 - `flama check --inspect-only` runs no code of the project or its packages. Checks that need the
   project's build or tests are `unknown`, so the decision is always a review. See
   [the checks](docs/checks.md#inspecting-without-running-anything).
+- A package whose types hold a namespace that exports itself, such as `postcss` 8.5.35 and `iconv-lite`
+  0.7.4, can be compared again. The API check ended with "Maximum call stack size exceeded".
+  Interfaces that such a namespace lists are now compared too.
+- Fixed a false `breaking`: a function that became a constant holding the same function, as in
+  `@vitejs/plugin-react` 6.4.0, is compared by how it is called.
 - Installing the copies of a pull request no longer starts a program that its `.npmrc` names as `git`.
   `--ignore-scripts` does not cover that.
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
