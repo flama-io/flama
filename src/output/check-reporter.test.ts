@@ -215,6 +215,60 @@ describe("renderCheckReport — one package", () => {
   });
 });
 
+describe("renderCheckReport — this PR is flama", () => {
+  const passed = [result("api-surface", "pass", "nothing broke")];
+  const flama = "This PR is flama";
+  const autoMerge = {
+    enabled: true,
+    stated: false,
+    killSwitch: false,
+    minSecurityPrs: undefined,
+    maxWrongMergeDecisions: undefined,
+  };
+
+  it.each(["proven", "tested"] as const)("says so when a merge is %s", (verdict) => {
+    const output = renderCheckReport(report(entry(passed, verdictOf(verdict, "merge"))));
+    expect(output).toContain(`${flama}\n\nPR verdict: ${verdict} — merge`);
+  });
+
+  it("says so when only a switch holds the merge back", () => {
+    const output = renderCheckReport({
+      ...report(entry(passed, verdictOf("proven", "review"))),
+      runMode: {
+        reportOnly: true,
+        decisionBeforeSwitches: "merge",
+        cappedBy: "report-only",
+        autoMerge,
+      },
+    });
+    expect(output).toContain(flama);
+  });
+
+  it.each([
+    ["a check asked for a review", verdictOf("proven", "review"), {}],
+    ["the tests missed code, even if it may merge", verdictOf("untested", "merge"), {}],
+    ["something broke", verdictOf("breaking", "review"), {}],
+    ["Flama could not tell", verdictOf("inconclusive", "review"), {}],
+    [
+      "a package was not compared on this machine",
+      verdictOf("proven", "merge"),
+      { notInstallable: "made for another operating system" },
+    ],
+  ])("stays quiet when %s", (_why, verdict, extra) => {
+    expect(renderCheckReport(report(entry(passed, verdict, extra)))).not.toContain(flama);
+  });
+
+  it("stays quiet when nothing was checked", () => {
+    const output = renderCheckReport({
+      ...report(entry(passed, verdictOf("proven", "merge"))),
+      status: "no-changes",
+      packages: [],
+      verdict: null,
+    });
+    expect(output).not.toContain(flama);
+  });
+});
+
 describe("renderCheckReport — a run with several packages", () => {
   it("prints one block per package and counts them in the header", () => {
     const first = entry(

@@ -74,6 +74,20 @@ function count(value) {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 ? String(value) : "?";
 }
 
+// The same rule as the terminal report: every package was compared, and the
+// checks asked for a merge.
+function isFlama(value) {
+  const packages = Array.isArray(value.packages) ? value.packages : [];
+  const asked = value.runMode?.decisionBeforeSwitches ?? value.decision;
+  return (
+    value.status === "compared" &&
+    packages.length > 0 &&
+    packages.every((entry) => entry?.notInstallable === undefined) &&
+    (value.verdict === "proven" || value.verdict === "tested") &&
+    asked === "merge"
+  );
+}
+
 let report = null;
 try {
   const parsed = JSON.parse(readFileSync(process.argv[2], "utf8"));
@@ -91,6 +105,7 @@ if (report === null) {
   lines.push("This is **not checked**, which is not the same as safe: nothing here proves");
   lines.push("the upgrade does not break your code.");
 } else {
+  if (isFlama(report)) lines.push("**This PR is flama**", "");
   lines.push("- Verdict: " + known(report.verdict, KNOWN_VERDICTS));
   lines.push("- Decision: " + known(report.decision, KNOWN_DECISIONS));
   lines.push(

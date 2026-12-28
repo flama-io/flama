@@ -13,6 +13,7 @@ import chalk from "chalk";
 import type { ChalkInstance } from "chalk";
 
 import { DISABLE_AUTO_MERGE_ENV } from "../core/env.js";
+import { isFlama } from "../core/verdict.js";
 import type { AutoMergeSummary } from "../types.js";
 import type {
   CheckResult,
@@ -317,6 +318,7 @@ export function renderCheckReport(report: CheckRunReport): string {
   sections.push(
     reasonsBlock(report.reasons),
     ...modeLines(report),
+    ...(isFlama(report) ? [chalk.green.bold("This PR is flama")] : []),
     reportVerdictLine(report),
     ...(report.recorded === undefined ? [] : [recordedLine(report.recorded)]),
   );

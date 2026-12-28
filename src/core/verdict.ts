@@ -1,6 +1,7 @@
 import type {
   CheckCategory,
   CheckResult,
+  CheckRunReport,
   CheckStatus,
   CheckVerdict,
   MergeDecision,
@@ -230,6 +231,27 @@ export function derivePullRequestVerdict(packages: readonly CheckVerdict[]): Che
     : "merge";
 
   return { verdict, decision, reasons: dedupe(packages.flatMap((entry) => entry.reasons)) };
+}
+
+/**
+ * Whether a pull request passed with flying colours: in Seville, `flama`.
+ *
+ * It takes more than a merge. Every package was compared on this machine and came
+ * out `proven` or `tested`, and no gate asked for a review. An `untested` package
+ * that the repository chose to merge is not flama. A report-only repository, or one
+ * with auto-merge off, can still have a flama pull request: those switches say who
+ * merges, not how good the upgrade is.
+ */
+export function isFlama(
+  report: Pick<CheckRunReport, "status" | "packages" | "verdict" | "decision" | "runMode">,
+): boolean {
+  return (
+    report.status === "compared" &&
+    report.packages.length > 0 &&
+    report.packages.every((entry) => entry.notInstallable === undefined) &&
+    (report.verdict === "proven" || report.verdict === "tested") &&
+    (report.runMode?.decisionBeforeSwitches ?? report.decision) === "merge"
+  );
 }
 
 /**

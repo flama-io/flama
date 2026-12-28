@@ -265,6 +265,21 @@ describe("the report summariser", () => {
     expect(result.stdout).toContain("Reasons recorded: ?");
   });
 
+  it("says the pull request is flama by the same rule as the terminal report", () => {
+    const base = { status: "compared", verdict: "tested", decision: "merge", packages: [{}] };
+    const says = (extra: object): boolean =>
+      runSummariser(JSON.stringify({ ...base, ...extra })).stdout.includes("This PR is flama");
+
+    expect(says({})).toBe(true);
+    expect(says({ decision: "review", runMode: { decisionBeforeSwitches: "merge" } })).toBe(true);
+    expect(says({ decision: "review" })).toBe(false);
+    expect(says({ verdict: "untested" })).toBe(false);
+    expect(says({ status: "no-changes", verdict: null, packages: [] })).toBe(false);
+    expect(says({ packages: [{}, { notInstallable: "another system" }] })).toBe(false);
+    expect(says({ packages: [null] })).toBe(true);
+    expect(says({ packages: "all of them" })).toBe(false);
+  });
+
   it("never runs anything from the report", () => {
     // Text from a report is data. A reason that looks like a command, a
     // markdown link or a shell metacharacter must come out as nothing at all:
