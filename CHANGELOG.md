@@ -4,6 +4,13 @@ Notable changes to Flama. The format follows [Keep a Changelog](https://keepacha
 versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version may contain
 breaking changes.
 
+## Unreleased
+
+- `app-usage` reads the project's source files once per pull request instead of once per package. In a
+  project with 3,177 source files that was about 10 seconds for every changed package.
+- When `build-test` fails and the pull request changes several packages, the report now says that they
+  were tested together and that the failure does not show which one caused it.
+
 ## 0.2.0 (2026-12-28)
 
 The first version on npm.

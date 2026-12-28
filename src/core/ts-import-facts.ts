@@ -23,7 +23,7 @@ import {
 } from "ts-morph";
 
 import { importerFormOf, packageTypeOf, type UsageImport } from "./app-usage.js";
-import { resolveImport, type TsProject } from "./ts-project.js";
+import { resolveImport, type ImportResolution, type TsProject } from "./ts-project.js";
 
 /**
  * Extensions that name an asset rather than code.
@@ -340,14 +340,37 @@ export function readImports(
   return { imports, computed };
 }
 
-/** Reads one file's imports and sorts them into direct uses, edges and re-exports. */
-export function readFacts(
-  project: TsProject,
-  sourceFile: SourceFile,
+/** Every import of one file and what it resolves to, whichever package is asked about. */
+export interface ResolvedImports {
+  readonly imports: readonly { readonly found: RawImport; readonly resolution: ImportResolution }[];
+  /** Lines where the module specifier was not a string literal. */
+  readonly computed: readonly number[];
+}
+
+/**
+ * Reads and resolves one file's imports.
+ *
+ * The answer is plain data that keeps nothing of the parsed file alive, so a run
+ * can hold it for a whole application and ask about one package after another.
+ */
+export function readResolvedImports(project: TsProject, sourceFile: SourceFile): ResolvedImports {
+  const path = sourceFile.getFilePath();
+  const { imports, computed } = readImports(sourceFile, packageTypeOf(path));
+  return {
+    imports: imports.map((found) => ({
+      found,
+      resolution: resolveImport(project, found.specifier, path),
+    })),
+    computed,
+  };
+}
+
+/** Sorts one file's imports into direct uses of a package, edges and re-exports. */
+export function factsAbout(
+  { imports, computed }: ResolvedImports,
   names: ReadonlySet<string>,
   file: string,
 ): FileFacts {
-  const { imports, computed } = readImports(sourceFile, packageTypeOf(sourceFile.getFilePath()));
   const direct: UsageImport[] = [];
   const edges: OwnEdge[] = [];
   const forwarded: Delivery[] = [];
@@ -356,8 +379,7 @@ export function readFacts(
   const packageStars: string[] = [];
   const unresolved: Unresolved[] = [];
 
-  for (const found of imports) {
-    const resolution = resolveImport(project, found.specifier, sourceFile.getFilePath());
+  for (const { found, resolution } of imports) {
     if (resolution.kind === "package") {
       if (!names.has(resolution.name)) {
         continue;

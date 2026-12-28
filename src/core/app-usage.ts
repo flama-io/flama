@@ -278,15 +278,33 @@ function specifierOf(node: { getModuleSpecifierValue(): string | undefined }): s
   }
 }
 
-/** Collects every import of `names` in one parsed file. */
+/** One import as the app writes it, before anyone asks which package it is. */
+type AnyImport = Omit<UsageImport, "subpath">;
+
+/** An import whose specifier is built while the app runs. */
+interface ComputedImport {
+  readonly file: string;
+  readonly line: number;
+  readonly kind: string;
+}
+
+/** Every import of an app's own files. Reading them is the slow part of a scan. */
+export interface AppImports {
+  readonly imports: readonly AnyImport[];
+  readonly computed: readonly ComputedImport[];
+  readonly unreadable: readonly string[];
+  readonly filesRead: number;
+  readonly truncated: boolean;
+}
+
+/** Collects every import in one parsed file, whichever package it names. */
 function readImports(
   sourceFile: SourceFile,
-  names: ReadonlySet<string>,
   root: string,
   packageType: "module" | "commonjs" | "unspecified",
-): { imports: UsageImport[]; reasons: string[] } {
-  const imports: UsageImport[] = [];
-  const reasons: string[] = [];
+): Pick<AppImports, "imports" | "computed"> {
+  const imports: AnyImport[] = [];
+  const computed: ComputedImport[] = [];
   const file = relative(root, sourceFile.getFilePath()).split(sep).join("/");
   const importerForm = importerFormOf(sourceFile.getFilePath(), packageType);
   const lineOf = (node: Node): number => sourceFile.getLineAndColumnAtPos(node.getStart()).line;
@@ -296,15 +314,10 @@ function readImports(
     if (specifier === undefined) {
       continue;
     }
-    const match = matchSpecifier(specifier, names);
-    if (match === undefined) {
-      continue;
-    }
     imports.push({
       file,
       line: lineOf(declaration),
       specifier,
-      subpath: match.subpath,
       form: "static-import",
       importerForm,
       typeOnly: declaration.isTypeOnly(),
@@ -319,16 +332,11 @@ function readImports(
     if (specifier === undefined) {
       continue;
     }
-    const match = matchSpecifier(specifier, names);
-    if (match === undefined) {
-      continue;
-    }
     const named = declaration.getNamedExports();
     imports.push({
       file,
       line: lineOf(declaration),
       specifier,
-      subpath: match.subpath,
       form: "re-export",
       importerForm,
       typeOnly: declaration.isTypeOnly(),
@@ -361,21 +369,14 @@ function readImports(
     if (literal === undefined) {
       // A specifier built at runtime may be this package, and nothing in the
       // file says whether it is. That is an unknown, not a clean bill.
-      reasons.push(
-        `${file}:${String(lineOf(call))}: a ${kind} with a computed specifier; the app may load ${[...names].join(", ")} at runtime`,
-      );
+      computed.push({ file, line: lineOf(call), kind });
       continue;
     }
     const specifier = literal.getLiteralText();
-    const match = matchSpecifier(specifier, names);
-    if (match === undefined) {
-      continue;
-    }
     imports.push({
       file,
       line: lineOf(call),
       specifier,
-      subpath: match.subpath,
       form: isRequire ? "require" : "dynamic-import",
       importerForm: isRequire ? "cjs" : "esm",
       typeOnly: false,
@@ -385,26 +386,15 @@ function readImports(
     });
   }
 
-  return { imports, reasons };
+  return { imports, computed };
 }
 
-/**
- * Scans the app for imports of `packageName`.
- *
- * @param options - App root, package name and any aliases it is installed as.
- * @returns Every import found, and why the scan cannot claim to have seen them all.
- */
-export async function scanAppUsage(options: UsageScanOptions): Promise<UsageScan> {
-  const names = new Set([options.packageName, ...(options.aliases ?? [])]);
-  const { files, truncated } = collectSourceFiles(options.root);
-  const reasons: string[] = [];
-  if (truncated) {
-    reasons.push(
-      `the app has ${String(MAX_SOURCE_FILES)} or more source files, or one larger than ${String(MAX_FILE_BYTES)} bytes; the scan stopped before covering the tree`,
-    );
-  }
-
-  const imports: UsageImport[] = [];
+/** Reads every import of the app at `root`, for any number of {@link scanAppUsage} calls. */
+export function readAppImports(root: string): AppImports {
+  const { files, truncated } = collectSourceFiles(root);
+  const imports: AnyImport[] = [];
+  const computed: ComputedImport[] = [];
+  const unreadable: string[] = [];
   const packageTypeOf = createPackageTypeReader();
   const project = new Project();
   for (const file of files) {
@@ -412,20 +402,48 @@ export async function scanAppUsage(options: UsageScanOptions): Promise<UsageScan
     try {
       sourceFile = project.addSourceFileAtPath(file);
     } catch {
-      reasons.push(
-        `${relative(options.root, file).split(sep).join("/")}: the file could not be parsed and was skipped`,
-      );
+      unreadable.push(relative(root, file).split(sep).join("/"));
       continue;
     }
-    const found = readImports(sourceFile, names, options.root, packageTypeOf(dirname(file)));
+    const found = readImports(sourceFile, root, packageTypeOf(dirname(file)));
     imports.push(...found.imports);
-    reasons.push(...found.reasons);
+    computed.push(...found.computed);
   }
+  return { imports, computed, unreadable, filesRead: files.length, truncated };
+}
 
+/**
+ * Scans the app for imports of `packageName`.
+ *
+ * @param options - App root, package name and any aliases it is installed as.
+ * @param read - The app's imports, when the caller already has them.
+ * @returns Every import found, and why the scan cannot claim to have seen them all.
+ */
+export async function scanAppUsage(
+  options: UsageScanOptions,
+  read: AppImports = readAppImports(options.root),
+): Promise<UsageScan> {
+  const names = new Set([options.packageName, ...(options.aliases ?? [])]);
+  const reasons = [
+    ...(read.truncated
+      ? [
+          `the app has ${String(MAX_SOURCE_FILES)} or more source files, or one larger than ${String(MAX_FILE_BYTES)} bytes; the scan stopped before covering the tree`,
+        ]
+      : []),
+    ...read.unreadable.map((file) => `${file}: the file could not be parsed and was skipped`),
+    ...read.computed.map(
+      ({ file, line, kind }) =>
+        `${file}:${String(line)}: a ${kind} with a computed specifier; the app may load ${[...names].join(", ")} at runtime`,
+    ),
+  ];
+  const imports = read.imports.flatMap((found): UsageImport[] => {
+    const match = matchSpecifier(found.specifier, names);
+    return match === undefined ? [] : [{ ...found, subpath: match.subpath }];
+  });
   return {
     status: reasons.length === 0 ? "determined" : "undetermined",
     imports,
-    filesRead: files.length,
+    filesRead: read.filesRead,
     reasons,
   };
 }

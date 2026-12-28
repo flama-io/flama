@@ -158,6 +158,11 @@ processes receive an allowlisted environment with no tokens or credentials
 (`FLAMA_BUILD_COMMAND`, `FLAMA_TEST_COMMAND` and
 `FLAMA_BUILD_TEST_TIMEOUT_MS` configure it).
 
+All the packages of a pull request are installed, built and tested together, once.
+When it changes several packages and this check fails, the evidence says that it does
+not show which of them caused the failure. Testing them one at a time could need
+versions that do not fit together.
+
 An install that fails only on the PR side is `breaking` when npm says that the
 packages are the cause: peer dependencies that do not fit together (`ERESOLVE`), a
 version that does not exist (`ETARGET`) or a lockfile that does not match

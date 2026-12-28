@@ -64,6 +64,8 @@ export interface CheckContext {
   readonly verbose?: boolean;
   /** Work shared by every package of the run; without it each check does its own. */
   readonly shared?: SharedWork;
+  /** How many packages this run compares, this one included. */
+  readonly packagesTogether?: number;
   /**
    * The merge policy read from the base ref (`core/policy.ts`), or `undefined`
    * when the caller has not read one.
@@ -122,9 +124,12 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
     id: "build-test",
     summary: "the application still builds and its tests still pass",
     // Its answer is about the project, so every package gets the same one.
-    run: (context) =>
-      context.shared?.once("build-test", () => runBuildTestCheck(context)) ??
-      runBuildTestCheck(context),
+    run: async (context) =>
+      withUnknownCause(
+        await (context.shared?.once("build-test", () => runBuildTestCheck(context)) ??
+          runBuildTestCheck(context)),
+        context.packagesTogether ?? 1,
+      ),
     timeoutMs: BUILD_TEST_TIMEOUT_MS,
   },
   {
@@ -187,6 +192,22 @@ export async function runChecks(
     );
   }
   return results;
+}
+
+/**
+ * Says that a failure of the whole project does not point at one package.
+ *
+ * All the packages of a pull request are installed, built and tested together, so
+ * with more than one of them the failure is about the pull request.
+ */
+function withUnknownCause(result: CheckResult, packages: number): CheckResult {
+  if (result.status !== "fail" || packages < 2) return result;
+  return {
+    ...result,
+    evidence:
+      `${result.evidence}. The ${String(packages)} changed packages were tested together, ` +
+      "so this does not show which of them caused it",
+  };
 }
 
 /**
@@ -415,7 +436,7 @@ async function apiUse(context: CheckContext, verification: VerificationResult): 
       lockfilePath: change.lockfilePath,
       changes: verification.breakingChanges,
       readFromTypes: verification.basis !== "javascript",
-      scan: await scanAppUsageForChange(cwd, change),
+      scan: await scanAppUsageForChange(cwd, change, context.shared),
       files: files.ok ? files.value : undefined,
       compilesClean: async () => {
         // Without declarations the compiler has nothing to object to.

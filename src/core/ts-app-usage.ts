@@ -28,11 +28,16 @@
  * read still counts, whatever else was missed.
  */
 
-import { Project, type SourceFile } from "ts-morph";
+import { Project } from "ts-morph";
 
 import type { UsageImport, UsageScan } from "./app-usage.js";
 import { createSourcePositionMap } from "./source-position.js";
-import { readFacts, type FileFacts } from "./ts-import-facts.js";
+import {
+  factsAbout,
+  readResolvedImports,
+  type FileFacts,
+  type ResolvedImports,
+} from "./ts-import-facts.js";
 import { collectImports, forwardsOfPackage, MAX_PASSES } from "./ts-reexport-chain.js";
 import { loadTsProject, type TsProject } from "./ts-project.js";
 
@@ -45,14 +50,19 @@ export interface TsAppUsageOptions {
   /** Additional names the package is installed as (`npm alias`). */
   readonly aliases?: readonly string[];
   /**
-   * A project the caller already loaded.
-   *
-   * Loading reads the config, lists the source tree and parses every file for
-   * diagnostics, so a check that reads the project for another reason passes it
-   * in rather than paying for that twice. The source files themselves are still
-   * parsed once more here, to read their imports.
+   * What {@link readTsAppImports} read. Reading every source file is the slow part
+   * and is the same for every package, so a caller that asks about several passes
+   * it in.
    */
-  readonly project?: TsProject;
+  readonly imports?: TsAppImports;
+}
+
+/** Every import of a TypeScript app's own files. */
+export interface TsAppImports {
+  readonly project: TsProject;
+  readonly files: ReadonlyMap<string, ResolvedImports>;
+  /** Files that could not be parsed. */
+  readonly failed: ReadonlySet<string>;
 }
 
 /** A line of the scan, addressed to the file it is about. */
@@ -71,12 +81,9 @@ function reasonAt(file: string, line: number | undefined, reason: string): strin
   return reasonFor(line === undefined ? file : `${file}:${String(line)}`, reason);
 }
 
-/** Reads the app's sources, and says which of them could not be read. */
-function parseSources(project: TsProject): {
-  sources: Map<string, SourceFile>;
-  failed: Set<string>;
-} {
-  const sources = new Map<string, SourceFile>();
+/** Reads the imports of all the app's sources, and says which files could not be read. */
+export function readTsAppImports(project: TsProject): TsAppImports {
+  const files = new Map<string, ResolvedImports>();
   const failed = new Set<string>();
   const parsed = new Project({ useInMemoryFileSystem: false, skipAddingFilesFromTsConfig: true });
   for (const file of project.files) {
@@ -86,23 +93,26 @@ function parseSources(project: TsProject): {
       continue;
     }
     try {
-      sources.set(file.file, parsed.addSourceFileAtPath(file.absolutePath));
+      files.set(
+        file.file,
+        readResolvedImports(project, parsed.addSourceFileAtPath(file.absolutePath)),
+      );
     } catch {
       failed.add(file.file);
     }
   }
-  return { sources, failed };
+  return { project, files, failed };
 }
 
 /**
  * Scans a TypeScript app for imports of `packageName`.
  *
- * @param options - App root, package name, and optionally an already loaded project.
+ * @param options - App root, package name, and optionally the imports already read.
  * @returns Every use found, plus a reason for everything that could not be read.
  */
 export async function scanTsAppUsage(options: TsAppUsageOptions): Promise<UsageScan> {
   const root = options.root ?? process.cwd();
-  const project = options.project ?? loadTsProject(root);
+  const { project, files, failed } = options.imports ?? readTsAppImports(loadTsProject(root));
   const names = new Set([options.packageName, ...(options.aliases ?? [])]);
   // Where a line the scan read was really written. Build output — a `.js` file
   // inside the app's `outDir` — is read for what it imports and reported at the
@@ -120,10 +130,9 @@ export async function scanTsAppUsage(options: TsAppUsageOptions): Promise<UsageS
       : `${problem.file}:${String(problem.line)}: ${problem.reason}`,
   );
 
-  const { sources, failed } = parseSources(project);
   const facts = new Map<string, FileFacts>();
-  for (const [file, sourceFile] of sources) {
-    facts.set(file, readFacts(project, sourceFile, names, file));
+  for (const [file, imports] of files) {
+    facts.set(file, factsAbout(imports, names, file));
   }
 
   const { exportsOf, wildcards, settled } = forwardsOfPackage(facts);
@@ -218,7 +227,7 @@ export async function scanTsAppUsage(options: TsAppUsageOptions): Promise<UsageS
   return {
     status: reasons.length === 0 ? "determined" : "undetermined",
     imports,
-    filesRead: sources.size,
+    filesRead: files.size,
     reasons,
   };
 }

@@ -216,6 +216,8 @@ function inconclusiveReport(
 /** Everything {@link checkPackage} needs beyond the change itself. */
 interface PackageCheckDeps {
   readonly shared: SharedWork;
+  /** How many of the changed packages this machine can compare. */
+  readonly packagesTogether: number;
   /** False for a package made for another operating system or processor. */
   readonly installable: boolean;
   readonly check: NonNullable<CheckDeps["check"]>;
@@ -269,6 +271,7 @@ async function checkPackage(
     policy: deps.policy,
     verbose: deps.verbose,
     shared: deps.shared,
+    packagesTogether: deps.packagesTogether,
     ...(deps.registryUrl === undefined ? {} : { registryUrl: deps.registryUrl }),
     log: (message) => {
       if (deps.verbose) {
@@ -541,6 +544,9 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
 
   const packages: PackageCheckReport[] = [];
   const otherMachines = packagesForOtherMachines(cwd, detected.changes);
+  const packagesTogether = detected.changes.filter(
+    (change) => !otherMachines.has(change.lockfilePath),
+  ).length;
   const shared = new SharedWork();
   try {
     for (const change of detected.changes) {
@@ -554,6 +560,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
           allowUncoveredMerge,
           policy,
           shared,
+          packagesTogether,
           installable: !otherMachines.has(change.lockfilePath),
           ...(flags.registry === undefined ? {} : { registryUrl: flags.registry }),
         }),
