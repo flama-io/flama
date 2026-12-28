@@ -6,6 +6,9 @@ breaking changes.
 
 ## Unreleased
 
+- `coverage` no longer counts npm's own copy of a package as code your tests ran. For packages npm
+  ships itself, such as `semver`, `chalk` or `debug`, an upgrade could come out `tested` when the
+  tests never ran it.
 - Fixed a false `breaking`: when a function only takes fewer arguments than before, it now counts as
   broken only if the project passes one of those arguments, or if its calls cannot be read.
 - Fixed false type errors in projects that use `paths` or `types` in `tsconfig.json`: the two copies

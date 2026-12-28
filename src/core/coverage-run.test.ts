@@ -107,18 +107,18 @@ describe("the coverage runs", () => {
         "base:npm ci --ignore-scripts --no-audit --no-fund",
         "base:npm run test",
       ]);
-      // Each command gets its own directory, created before it runs, and the two
+      // Each test run gets its own directory, created before it starts, and the two
       // sides never share one: coverage from the baseline would be the new
-      // version's and vice versa.
+      // version's and vice versa. The installs are not recorded: they are npm's work.
       const [prInstall, prTest, baseInstall, baseTest] = observed;
-      expect(prInstall?.coverageDir).toBe(runs.pr?.coverageDir);
+      expect(prInstall?.coverageDir).toBeUndefined();
       expect(prTest?.coverageDir).toBe(runs.pr?.coverageDir);
-      expect(baseInstall?.coverageDir).toBe(runs.base?.coverageDir);
+      expect(baseInstall?.coverageDir).toBeUndefined();
       expect(baseTest?.coverageDir).toBe(runs.base?.coverageDir);
       expect(runs.pr?.coverageDir).not.toBe(runs.base?.coverageDir);
-      for (const entry of observed) {
-        expect(entry.coverageDir).toBeDefined();
-        expect(existsSync(entry.coverageDir ?? "")).toBe(true);
+      for (const entry of [prTest, baseTest]) {
+        expect(entry?.coverageDir).toBeDefined();
+        expect(existsSync(entry?.coverageDir ?? "")).toBe(true);
       }
     } finally {
       cleanup();

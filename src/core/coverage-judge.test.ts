@@ -102,6 +102,9 @@ function exportUnit(): ChangedUnit {
   };
 }
 
+/** The copy of the application every made-up run happened in. */
+const APP_DIR = join(tmpdir(), "coverage-judge-app");
+
 /** A scanned package holding `files`, as scanPackage would return it. */
 function scannedWith(files: Record<string, string>) {
   const dir = temp();
@@ -128,7 +131,7 @@ function coverageDirFor(
   fnRanges: readonly { start: number; end: number; count: number }[],
 ): string {
   const dir = temp();
-  const url = pathToFileURL(join(temp(), "node_modules", "dep", "lib", "index.js")).href;
+  const url = pathToFileURL(join(APP_DIR, "node_modules", "dep", "lib", "index.js")).href;
   mkdirSync(join(dir, "sub"), { recursive: true });
   writeFileSync(
     join(dir, "sub", "coverage-0.json"),
@@ -163,7 +166,7 @@ function sideRun(
   coverageDir: string,
   result: RunResult = runResult(),
 ): CoverageSideRun {
-  return { side, appDir: temp(), coverageDir, result, problem: undefined };
+  return { side, appDir: APP_DIR, coverageDir, result, problem: undefined };
 }
 
 type JudgeInput = Parameters<typeof judgeCoverageResult>[0];
@@ -360,7 +363,7 @@ describe("judgeCoverageResult", () => {
 
   it("counts a changed top-level statement as unrun when the module never loaded", () => {
     const dir = temp();
-    const url = pathToFileURL(join(temp(), "node_modules", "dep", "lib", "index.js")).href;
+    const url = pathToFileURL(join(APP_DIR, "node_modules", "dep", "lib", "index.js")).href;
     mkdirSync(join(dir, "sub"), { recursive: true });
     writeFileSync(
       join(dir, "sub", "coverage-0.json"),

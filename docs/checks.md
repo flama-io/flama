@@ -201,7 +201,8 @@ This check answers whether the application's own tests actually ran
 the code the dependency change touched: it lists every function and top-level
 unit that changed between the two versions, keeps the ones in files the
 application can reach, and runs the tests on both versions in throwaway copies
-with V8 coverage recording on — child processes included. Each changed unit is
+with V8 coverage recording on — child processes included. Only the project's own
+copy of a package counts, not one that npm brings for itself. Each changed unit is
 reported as run or not run, with its file and line. An upgrade is `tested` only
 when every changed, reachable unit ran; otherwise it is `untested`, a review.
 Removed code counts as uncovered unless the _base_ test run executed it, and
