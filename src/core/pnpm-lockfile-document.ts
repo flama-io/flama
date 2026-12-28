@@ -12,11 +12,20 @@
  * is `pnpm-lockfile-layout.ts`, and keeping the two apart is why the document
  * here never mentions a `node_modules` path.
  *
- * Nothing in here throws at a bad document: `readDocument` reports `malformed`
- * or `unsupported-version`, because an unreadable lockfile must never become an
- * empty graph, which would diff as "nothing changed".
+ * Nothing in here throws at a bad document: `readDocument` reports `malformed`,
+ * `unsupported-version` or `unresolved-dependency`, because an unreadable
+ * lockfile must never become an empty graph, which would diff as "nothing
+ * changed" — nor a graph with a dependency quietly missing from it.
  */
 
+import {
+  plainVersion,
+  splitAtKey,
+  splitKey,
+  splitSlashedKey,
+  versionOf,
+  type PackageKey,
+} from "./pnpm-lockfile-keys.js";
 import { normalizeDir } from "./pnpm-lockfile-paths.js";
 import { compareVersions, satisfies } from "./semver-range.js";
 import { parseYamlDocument, type YamlValue } from "./yaml-subset.js";
@@ -27,7 +36,14 @@ export type PnpmLockfileVersion = 6 | 9;
 /** Why a `pnpm-lock.yaml` could not be read. */
 export type PnpmParseFailure =
   | { readonly ok: false; readonly kind: "unsupported-version"; readonly lockfileVersion: number }
-  | { readonly ok: false; readonly kind: "malformed"; readonly detail: string };
+  | { readonly ok: false; readonly kind: "malformed"; readonly detail: string }
+  | {
+      readonly ok: false;
+      readonly kind: "unresolved-dependency";
+      readonly name: string;
+      readonly value: string;
+      readonly detail: string;
+    };
 
 /** One dependency declaration, resolved to an instance or a link. */
 export interface Edge {
@@ -74,6 +90,28 @@ export type PnpmDocument =
   | { readonly ok: true; readonly graph: Graph; readonly lockfileVersion: PnpmLockfileVersion }
   | PnpmParseFailure;
 
+/** A declaration this reader could not resolve to anything in the document. */
+interface Problem {
+  /** The package the declaration names. */
+  readonly name: string;
+  /** The version or range the document records for it. */
+  readonly value: string;
+  /** Which manifest or package the declaration was read from. */
+  readonly where: string;
+}
+
+/**
+ * The document's resolutions, plus what could not be resolved against them.
+ *
+ * Resolution problems are collected rather than thrown or dropped: an edge to a
+ * package the file does not contain is a lockfile this reader cannot describe,
+ * and the caller has to be told which name and value went missing.
+ */
+interface Read {
+  readonly packages: Map<string, Package>;
+  readonly problems: Problem[];
+}
+
 /**
  * Reads a `pnpm-lock.yaml` document into the graph it describes. Never throws.
  *
@@ -83,12 +121,13 @@ export type PnpmDocument =
 export function readDocument(raw: string): PnpmDocument {
   const document = parseYamlDocument(raw);
   if (!document.ok) {
-    // pnpm 12 writes a v13 document as JSON with trailing commas, which the
-    // YAML subset here does not read — but the version is still recognisable in
-    // the text, and "v13 is not supported yet" is the true answer where
-    // "malformed" would send the user looking for a broken file. Only a version
-    // of pnpm's that this does not read is answered that way: an npm v3
-    // lockfile, or a v6/v9 file with something wrong in it, is still malformed.
+    // A future pnpm is expected to write a v13 document as JSON with trailing
+    // commas, which the YAML subset here does not read — but the version is
+    // still recognisable in the text, and "v13 is not supported yet" is the
+    // true answer where "malformed" would send the user looking for a broken
+    // file. Only a version of pnpm's that this does not read is answered that
+    // way: an npm v3 lockfile, or a v6/v9 file with something wrong in it, is
+    // still malformed.
     const sniffed = sniffLockfileVersion(raw);
     if (sniffed !== undefined && sniffed >= 6 && !isReadVersion(sniffed)) {
       return { ok: false, kind: "unsupported-version", lockfileVersion: sniffed };
@@ -108,9 +147,13 @@ export function readDocument(raw: string): PnpmDocument {
     return { ok: false, kind: "unsupported-version", lockfileVersion: version };
   }
 
-  let graph: Graph;
+  const read: Read = { packages: new Map(), problems: [] };
   try {
-    graph = version === 6 ? readV6(root) : readV9(root);
+    const graph = version === 6 ? readV6(root, read) : readV9(root, read);
+    if (read.problems.length > 0) {
+      return unresolved(read.problems);
+    }
+    return { ok: true, graph, lockfileVersion: version };
   } catch (cause) {
     return {
       ok: false,
@@ -118,7 +161,27 @@ export function readDocument(raw: string): PnpmDocument {
       detail: cause instanceof Error ? cause.message : String(cause),
     };
   }
-  return { ok: true, graph, lockfileVersion: version };
+}
+
+/**
+ * The answer when a declaration names nothing the document contains.
+ *
+ * The dependency set is unknown, so the lockfile cannot be diffed against
+ * anything: reporting the packages around it as unchanged would be a claim
+ * about a file whose dependencies are only partly read.
+ */
+function unresolved(problems: readonly Problem[]): PnpmParseFailure {
+  const [first, ...rest] = problems;
+  const more = rest.length > 0 ? ` (${rest.length} more)` : "";
+  return {
+    ok: false,
+    kind: "unresolved-dependency",
+    name: first!.name,
+    value: first!.value,
+    detail:
+      `${first!.where} depends on ${first!.name} '${first!.value}', and no version of ` +
+      `${first!.name} in this lockfile satisfies that${more}`,
+  };
 }
 
 /** The major version a `lockfileVersion` names, from `9`, `9.0` or `"9.0"`. */
@@ -152,10 +215,28 @@ function isReadVersion(version: number): version is PnpmLockfileVersion {
   return version === 6 || version === 9;
 }
 
+/**
+ * Adds a package's edges to the graph.
+ *
+ * Several snapshots can share one `name@version` — a package built against two
+ * different peers appears once per peer set — and each may declare its own
+ * dependencies, so the edges of *every* variant are kept. Overwriting them
+ * would drop the last variant's dependencies out of the install entirely: one
+ * real lockfile lost 48 packages that way, `esbuild@0.27.7` and its platform
+ * binaries among them.
+ */
+function addEdges(edges: Map<string, Edge[]>, id: string, added: readonly Edge[]): void {
+  const existing = edges.get(id);
+  edges.set(id, existing === undefined ? [...added] : [...existing, ...added]);
+}
+
 /** The v6 document: one `packages` map with resolution and the whole graph. */
-function readV6(root: Record<string, YamlValue>): Graph {
-  const packages = new Map<string, Package>();
-  const nodes = new Map<string, Record<string, YamlValue>>();
+function readV6(root: Record<string, YamlValue>, read: Read): Graph {
+  const edges = new Map<string, Edge[]>();
+  const nodes = new Map<
+    string,
+    { readonly id: string; readonly node: Record<string, YamlValue> }
+  >();
   for (const [key, value] of Object.entries(asObject(root["packages"]) ?? {})) {
     const identity = splitKey(key);
     if (identity === undefined) {
@@ -163,7 +244,7 @@ function readV6(root: Record<string, YamlValue>): Graph {
     }
     const id = `${identity.name}@${identity.version}`;
     const node = asObject(value) ?? {};
-    packages.set(id, {
+    read.packages.set(id, {
       name: identity.name,
       version: identity.version,
       integrity: textOf(asObject(node["resolution"])?.["integrity"]),
@@ -173,16 +254,15 @@ function readV6(root: Record<string, YamlValue>): Graph {
       os: node["os"],
       cpu: node["cpu"],
     });
-    nodes.set(id, node);
+    nodes.set(id, { id, node });
   }
 
   // Every resolution first, then the graph: the file lists packages by name,
   // not by what depends on what, so a package's own dependency map usually names
   // packages further down. Resolving as each entry is read would leave those
   // edges pointing at nothing.
-  const edges = new Map<string, readonly Edge[]>();
-  for (const [id, node] of nodes) {
-    edges.set(id, readEdges(node, "version", packages));
+  for (const { id, node } of nodes.values()) {
+    addEdges(edges, id, readEdges(read, node, "version", `the package ${id}`));
   }
 
   // A single project writes its dependency maps at the top level; a workspace
@@ -192,11 +272,11 @@ function readV6(root: Record<string, YamlValue>): Graph {
   for (const [dir, value] of Object.entries(asObject(root["importers"]) ?? {})) {
     importers.push({
       dir: normalizeDir(dir),
-      edges: readEdges(asObject(value) ?? {}, "specifier", packages),
+      edges: readEdges(read, asObject(value) ?? {}, "specifier", manifestWhere(dir)),
     });
   }
   if (!importers.some((importer) => importer.dir === "")) {
-    const own = readEdges(root, "specifier", packages);
+    const own = readEdges(read, root, "specifier", ROOT);
     if (own.length > 0) {
       importers.push({ dir: "", edges: own });
     }
@@ -206,19 +286,18 @@ function readV6(root: Record<string, YamlValue>): Graph {
     // all; diffing it would read as "nothing changed".
     throw new Error("the document has no `importers` and no dependency maps");
   }
-  return { packages, importers, edges };
+  return { packages: read.packages, importers, edges };
 }
 
 /** The v9 document: `packages` holds resolution, `snapshots` the graph. */
-function readV9(root: Record<string, YamlValue>): Graph {
-  const packages = new Map<string, Package>();
+function readV9(root: Record<string, YamlValue>, read: Read): Graph {
   for (const [key, value] of Object.entries(asObject(root["packages"]) ?? {})) {
     const identity = splitKey(key);
     if (identity === undefined) {
       continue;
     }
     const node = asObject(value) ?? {};
-    packages.set(`${identity.name}@${identity.version}`, {
+    read.packages.set(`${identity.name}@${identity.version}`, {
       name: identity.name,
       version: identity.version,
       integrity: textOf(asObject(node["resolution"])?.["integrity"]),
@@ -230,29 +309,35 @@ function readV9(root: Record<string, YamlValue>): Graph {
     });
   }
 
-  const edges = new Map<string, readonly Edge[]>();
+  const edges = new Map<string, Edge[]>();
   for (const [key, value] of Object.entries(asObject(root["snapshots"]) ?? {})) {
     const identity = splitKey(key);
     if (identity === undefined) {
       continue;
     }
-    edges.set(
-      `${identity.name}@${identity.version}`,
-      readEdges(asObject(value) ?? {}, "version", packages),
-    );
+    const id = `${identity.name}@${identity.version}`;
+    addEdges(edges, id, readEdges(read, asObject(value) ?? {}, "version", `the package ${id}`));
   }
 
   const importers: Importer[] = [];
   for (const [dir, value] of Object.entries(asObject(root["importers"]) ?? {})) {
     importers.push({
       dir: normalizeDir(dir),
-      edges: readImporterEdges(asObject(value) ?? {}, packages),
+      edges: readImporterEdges(read, asObject(value) ?? {}, manifestWhere(dir)),
     });
   }
   if (importers.length === 0) {
     throw new Error("the `importers` map is missing");
   }
-  return { packages, importers, edges };
+  return { packages: read.packages, importers, edges };
+}
+
+/** How a manifest is named in a problem's reason: the root, or a member. */
+const ROOT = "the project root";
+
+function manifestWhere(dir: string): string {
+  const directory = normalizeDir(dir);
+  return directory === "" ? ROOT : `the workspace member ${directory}`;
 }
 
 /**
@@ -264,9 +349,10 @@ function readV9(root: Record<string, YamlValue>): Graph {
  * a package's own map is always a bare string.
  */
 function readEdges(
+  read: Read,
   node: Record<string, YamlValue>,
   kind: "version" | "specifier",
-  packages: ReadonlyMap<string, Package>,
+  where: string,
 ): readonly Edge[] {
   const edges: Edge[] = [];
   for (const field of DEP_FIELDS) {
@@ -291,7 +377,7 @@ function readEdges(
       if (specifier === undefined && version === undefined) {
         continue;
       }
-      edges.push(edge(declared, field, { specifier, version }, packages));
+      edges.push(edge(read, declared, field, { specifier, version }, where));
     }
   }
   return edges;
@@ -299,8 +385,9 @@ function readEdges(
 
 /** The dependency maps of a v9 importer, where each entry carries both fields. */
 function readImporterEdges(
+  read: Read,
   node: Record<string, YamlValue>,
-  packages: ReadonlyMap<string, Package>,
+  where: string,
 ): readonly Edge[] {
   const edges: Edge[] = [];
   for (const field of DEP_FIELDS) {
@@ -312,10 +399,11 @@ function readImporterEdges(
       const entry = asObject(value) ?? {};
       edges.push(
         edge(
+          read,
           declared,
           field,
           { specifier: textOf(entry["specifier"]), version: textOf(entry["version"]) },
-          packages,
+          where,
         ),
       );
     }
@@ -325,10 +413,11 @@ function readImporterEdges(
 
 /** One declaration: which package it names, and which instance it reaches. */
 function edge(
+  read: Read,
   declared: string,
   field: (typeof DEP_FIELDS)[number],
   value: { readonly specifier: string | undefined; readonly version: string | undefined },
-  packages: ReadonlyMap<string, Package>,
+  where: string,
 ): Edge {
   const link = linkTarget(value.version) ?? linkTarget(value.specifier);
   const dev = field !== "dependencies";
@@ -341,10 +430,38 @@ function edge(
   const stated = value.version ?? value.specifier;
   const slashed =
     stated !== undefined && stated.startsWith("/") ? splitSlashedKey(stated) : undefined;
-  const target = slashed?.name ?? aliasedName(value.specifier) ?? aliasedName(declared) ?? declared;
-  const version = slashed?.version ?? stated;
-  const id = version === undefined ? undefined : resolveTarget(target, version, packages);
+  const aliased = stated === undefined ? undefined : aliasedInstance(stated, read.packages);
+  const target =
+    slashed?.name ??
+    aliased?.name ??
+    aliasedName(value.specifier) ??
+    aliasedName(declared) ??
+    declared;
+  const version = slashed?.version ?? aliased?.version ?? stated;
+  const id = version === undefined ? undefined : resolveTarget(read, target, version, where);
   return { declared, target, id, link: undefined, dev, optional };
+}
+
+/**
+ * The package a recorded version points at when the declaration is an alias.
+ *
+ * An alias's `version` is not a version of the declared name: pnpm writes the
+ * `name@version` of the package it resolved *to* (`typescript57: {specifier:
+ * npm:typescript@5.7, version: typescript@5.7.3}`). Read as a version of the
+ * declared name it matches nothing, and the range fallback then answers with
+ * whichever version of that name sorts highest — the right package at the wrong
+ * version, which is worse than not knowing. So the key is recognised, and only
+ * when the document really holds that instance.
+ */
+function aliasedInstance(
+  stated: string,
+  packages: ReadonlyMap<string, Package>,
+): PackageKey | undefined {
+  const key = splitAtKey(stated);
+  if (key === undefined) {
+    return undefined;
+  }
+  return packages.has(`${key.name}@${key.version}`) ? key : undefined;
 }
 
 /** The package behind an `npm:other@^1.0.0` or `here@npm:other@^1.0.0` spec. */
@@ -384,103 +501,26 @@ function remoteSource(node: Record<string, YamlValue>): string | undefined {
  * pnpm v6 records ranges in most places and v9 records versions, so both are
  * read the same way: an exact version wins when this lockfile has it, and
  * otherwise the value is a range and the resolutions in this same document
- * narrow it. That cannot invent a version the lockfile does not contain.
+ * narrow it. When nothing in the document satisfies it there is no answer, and
+ * the declaration is recorded as a problem rather than answered with the
+ * highest version of that name: that guess names a package version this
+ * lockfile does not install.
  */
-function resolveTarget(
-  name: string,
-  value: string,
-  packages: ReadonlyMap<string, Package>,
-): string | undefined {
+function resolveTarget(read: Read, name: string, value: string, where: string): string | undefined {
   const stated = plainVersion(value.replace(/^npm:/u, ""));
   const exact = `${name}@${stated}`;
-  if (packages.has(exact)) {
+  if (read.packages.has(exact)) {
     return exact;
   }
-  return resolveRange(name, value, packages);
-}
-
-/** The version a recorded value names, without any peer-dependency suffix. */
-function plainVersion(value: string): string {
-  let text = value.trim();
-  for (const marker of ["(", "_"]) {
-    const cut = text.indexOf(marker);
-    if (cut !== -1) {
-      text = text.slice(0, cut);
-    }
+  const candidates = [...read.packages.keys()]
+    .filter((id) => id.slice(0, id.lastIndexOf("@")) === name)
+    .map(versionOf);
+  const matching = candidates.filter((candidate) => satisfies(candidate, stated));
+  if (matching.length > 0) {
+    return `${name}@${[...matching].sort((left, right) => compareVersions(right, left) ?? 0)[0]}`;
   }
-  return text.trim();
-}
-
-/**
- * The instances a range could name, highest first.
- *
- * Every candidate is a real resolution from this same lockfile, so falling
- * back to the highest one when nothing satisfies the range still names a
- * package this document contains rather than a guess from outside it. The
- * fallback is deliberate: pnpm's v6 keys sometimes carry a peer suffix that
- * makes a recorded version look unsatisfiable for its own range, and dropping
- * the dependency there would report a removal that did not happen.
- */
-function resolveRange(
-  name: string,
-  range: string | undefined,
-  packages: ReadonlyMap<string, Package>,
-): string | undefined {
-  const candidates = [...packages.keys()].filter((id) => id.slice(0, id.lastIndexOf("@")) === name);
-  if (candidates.length === 0) {
-    return undefined;
-  }
-  const matching =
-    range === undefined
-      ? candidates
-      : candidates.filter((id) => satisfies(id.slice(id.lastIndexOf("@") + 1), range));
-  const pool = matching.length > 0 ? matching : candidates;
-  return [...pool].sort((left, right) => {
-    const order = compareVersions(versionOf(right), versionOf(left));
-    return order ?? 0;
-  })[0];
-}
-
-/**
- * Splits a lockfile key into a name and a version.
- *
- * Three shapes occur: v9's `name@1.0.0`, v9's peer build
- * `name@1.0.0(react@18.0.0)`, and v6's `/name/1.0.0` — which is what the
- * leading slash means here, because after it a scope's `/` is part of the name.
- */
-function splitKey(key: string): { name: string; version: string } | undefined {
-  const trimmed = key.trim();
-  return trimmed.startsWith("/") ? splitSlashedKey(trimmed) : splitAtKey(trimmed);
-}
-
-/** A v6 key: `/left-pad/1.3.0`, `/@acme/lib/1.0.0_react@18.0.0` or `/x/1.0.0(y@2)`. */
-function splitSlashedKey(key: string): { name: string; version: string } | undefined {
-  const parts = key.slice(1).split("/");
-  const last = parts.pop();
-  const version = last === undefined ? undefined : plainVersion(last);
-  if (version === undefined || version === "" || parts.length === 0) {
-    return undefined;
-  }
-  // A scope is its own segment, so `@acme/lib` is one name and `lib` is not.
-  const name =
-    parts.length >= 2 && parts[0]!.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
-  return { name, version };
-}
-
-/** A v9 key: `name@1.0.0`, `@scope/name@1.0.0`, or with a peer suffix. */
-function splitAtKey(key: string): { name: string; version: string } | undefined {
-  const base = key.split(/[()]/u)[0] ?? "";
-  const at = base.lastIndexOf("@");
-  if (at <= 0) {
-    return undefined;
-  }
-  const version = plainVersion(base.slice(at + 1));
-  return version === "" ? undefined : { name: base.slice(0, at), version };
-}
-
-/** The version part of a `name@version` key. */
-function versionOf(id: string): string {
-  return id.slice(id.lastIndexOf("@") + 1);
+  read.problems.push({ name, value, where });
+  return undefined;
 }
 
 /** A mapping, when the value is one. */

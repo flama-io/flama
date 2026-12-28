@@ -44,10 +44,19 @@ repository decides, taking the lockfiles in registry order, so a checkout holdin
 pnpm 9+'s v9; workspaces are followed through the importers, and a dependency's peer-suffixed
 variants (`1.0.0(react@18.2.0)`) are reported once, as one package. A lockfile version Flama does
 not read makes the run `inconclusive` with the reason, not "nothing changed", and a `pnpm-lock.yaml`
-that cannot be parsed is `inconclusive` too. Newer pnpm writes the file with a document of its own
-first and the project's after a `---`; the last document is the project's lockfile. pnpm 12 writes
-v13 as JSON with trailing commas: reading it is not done yet, and it is reported as a version Flama
-does not read rather than as a file it could not parse.
+that cannot be parsed is `inconclusive` too. Nor is one whose importer depends on a version nothing in
+the file satisfies: that dependency set is unknown, and guessing the highest version in the file would
+name a set the lockfile never recorded. Newer pnpm writes the file with a document of its own
+first and the project's after a `---`; the last document is the project's lockfile. A future pnpm is
+expected to write v13 as JSON with trailing commas: reading it is not done yet, and it is reported as
+a version Flama does not read rather than as a file it could not parse.
+
+What is in the file is read as it is. Every peer variant of one version belongs to that version, so a
+package with two of them keeps the dependencies of both. An alias — `typescript57` declared as
+`npm:typescript@5.7` — is the package it resolved to (`typescript@5.7.3`), read at that version rather
+than at the highest one in the file. And the two sides are matched by package: a version present on
+each side is that one package, unchanged, so a move from two versions to two other versions is
+reported as what moved and not as one package changed and another removed.
 
 Which checks still answer in a pnpm repository depends on whether they need an installed
 `node_modules` tree, and Flama only knows how to install npm's (`npm ci`):

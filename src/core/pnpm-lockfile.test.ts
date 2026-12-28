@@ -184,10 +184,11 @@ packages:
     expect(layout.get("node_modules/vite")?.version).toBe("5.0.11");
   });
 
-  it("picks a range's own version, and the highest one when no version is its own", () => {
-    // Two halves of the same rule, pinned separately: a range that names one of
-    // two resolutions gets that one, and a range that names neither falls back
-    // to the highest resolution the lockfile does contain.
+  it("picks a range's own version, and reports one nothing satisfies", () => {
+    // A range that names one of two resolutions gets that one. A range that
+    // names neither is not a version to guess at: answering with the highest
+    // resolution the file holds names the right package at the wrong version,
+    // which is a claim about a dependency the lockfile never recorded.
     const document = `lockfileVersion: '9.0'
 
 importers:
@@ -214,8 +215,16 @@ packages:
     };
 
     expect(read("^1.0.0")).toBe("1.0.0");
-    // `^99.0.0` is satisfied by nothing here, so the fallback names the highest.
-    expect(read("^99.0.0")).toBe("2.0.0");
+    expect(read("1.0.0")).toBe("1.0.0");
+
+    const refused = parsePnpmLockfile(document.replace(/%/gu, "^99.0.0"));
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.kind).toBe("unresolved-dependency");
+    if (refused.kind !== "unresolved-dependency") return;
+    expect(refused.name).toBe("lib");
+    expect(refused.value).toBe("^99.0.0");
+    expect(refused.detail).toContain("the project root depends on lib '^99.0.0'");
   });
 
   it("falls back to the store path when two packages want one directory", () => {
@@ -260,6 +269,92 @@ packages:
     ]);
     expect(layout.get("node_modules/lib")?.version).toBe("2.0.0");
     expect(layout.get("node_modules/.pnpm/other@1.0.0/node_modules/lib")?.version).toBe("1.0.0");
+  });
+
+  it("reads an alias as the package it resolved to, not as a version", () => {
+    // `typescript57` is `typescript@5.7.3` under another name: TanStack Query
+    // and next.js both ship one. Read as a version of `typescript57` it matches
+    // nothing, and answering with the highest `typescript` in the file would
+    // name the right package at the wrong version.
+    const aliased = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      typescript57:
+        specifier: ${"npm:typescript@5.7"}
+        version: typescript@5.7.3
+
+packages:
+
+  typescript@5.7.3:
+    resolution: {integrity: sha512-aaa=}
+
+  typescript@5.8.2:
+    resolution: {integrity: sha512-bbb=}
+`;
+    const result = parsed(aliased);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const typescript = new Map(result.snapshot.entries).get("node_modules/typescript57");
+    expect(typescript?.name).toBe("typescript");
+    expect(typescript?.version).toBe("5.7.3");
+    expect(typescript?.integrity).toBe("sha512-aaa=");
+  });
+
+  it("keeps the dependencies of both peer variants of one version", () => {
+    // Two peers of the same version are two packages with different dependency
+    // maps under one `name@version`. Overwriting the first map with the second
+    // dropped 48 packages from one prisma lockfile, `esbuild@0.27.7` among them.
+    const peers = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      lib:
+        specifier: 1.0.0
+        version: 1.0.0(react@18.2.0)
+  packages/app:
+    dependencies:
+      lib:
+        specifier: 1.0.0
+        version: 1.0.0(react@18.3.0)
+
+packages:
+
+  lib@1.0.0(react@18.2.0):
+    resolution: {integrity: sha512-aaa=}
+
+  lib@1.0.0(react@18.3.0):
+    resolution: {integrity: sha512-aaa=}
+
+  left-pad@1.3.0:
+    resolution: {integrity: sha512-bbb=}
+
+  vite@5.0.11:
+    resolution: {integrity: sha512-ccc=}
+
+snapshots:
+
+  lib@1.0.0(react@18.2.0):
+    dependencies:
+      left-pad: 1.3.0
+
+  lib@1.0.0(react@18.3.0):
+    dependencies:
+      vite: 5.0.11
+`;
+    const result = parsed(peers);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const lib = new Map(result.snapshot.entries).get("node_modules/lib");
+    // One entry for the version, but the dependencies of both of its variants.
+    expect(lib?.version).toBe("1.0.0");
+    expect([...(lib?.dependencies ?? [])].sort()).toEqual(["left-pad", "vite"]);
   });
 
   it("refuses a lockfile version it does not read", () => {
@@ -321,6 +416,62 @@ describe("a pnpm change, read", () => {
     // The transitives moved their reference but not their instance.
     expect(changes.map((change) => change.name)).not.toContain("@acme/lib");
     expect(changes.map((change) => change.name)).not.toContain("left-pad");
+  });
+
+  it("pairs the acorn that stays with the acorn that stays", () => {
+    // Two dependents pin two versions of acorn; one of them moves and the other
+    // stays. Matching a pnpm instance on the path the layout gave it reported
+    // `8.16.0 became 8.18.0` and `8.18.0 was removed` for that one move.
+    const twoVersions = (versions: readonly [string, string]): string => `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      a:
+        specifier: 1.0.0
+        version: 1.0.0
+      b:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  a@1.0.0:
+    resolution: {integrity: sha512-aaa=}
+
+  b@1.0.0:
+    resolution: {integrity: sha512-bbb=}
+
+  acorn@${versions[0]}:
+    resolution: {integrity: sha512-${versions[0]}}
+
+  acorn@${versions[1]}:
+    resolution: {integrity: sha512-${versions[1]}}
+
+snapshots:
+
+  a@1.0.0:
+    dependencies:
+      acorn: ${versions[0]}
+
+  b@1.0.0:
+    dependencies:
+      acorn: ${versions[1]}
+`;
+    const before = parsed(twoVersions(["8.16.0", "8.18.0"]));
+    const after = parsed(twoVersions(["8.18.0", "8.19.0"]));
+    if (!before.ok || !after.ok) return;
+
+    const acorn = diffLockfiles(before.snapshot, after.snapshot).filter(
+      (change) => change.name === "acorn",
+    );
+    // The 8.18.0 both sides hold is one package and did not move: what is left
+    // to report is the version that did.
+    expect(acorn).toHaveLength(1);
+    expect(acorn[0]?.kind).toBe("changed");
+    expect(acorn[0]?.fromVersion).toBe("8.16.0");
+    expect(acorn[0]?.toVersion).toBe("8.19.0");
   });
 
   it("says so when nothing moved", () => {

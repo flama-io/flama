@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { describeLockfileBlocker } from "./lockfile-blockers.js";
 import { detectChangedPackages } from "./lockfile-diff.js";
 
 /** Scratch directory for the repositories these tests build. */
@@ -102,6 +103,28 @@ packages:
 `;
 }
 
+/**
+ * The workspace lockfile with the member holding `version` of left-pad: the
+ * importer edge, and the package that edge points at, both of them.
+ */
+function workspaceLockfile(version: string): string {
+  return v9Lockfile("1.3.0")
+    .replace(
+      `        version: 1.3.0(react@18.2.0)`,
+      `        version: 1.3.0(react@18.2.0)
+      left-pad:
+        specifier: ^1.3.0
+        version: ${version}`,
+    )
+    .replace(
+      `  vite@5.0.11:`,
+      `  left-pad@${version}:
+    resolution: {integrity: sha512-${version}}
+
+  vite@5.0.11:`,
+    );
+}
+
 describe("detectChangedPackages on a pnpm repository", () => {
   it("reports a v6 version move named by the lockfile", async () => {
     const dir = freshDir("v6");
@@ -148,6 +171,38 @@ describe("detectChangedPackages on a pnpm repository", () => {
     expect(lib[0]?.toVersion).toBe("1.1.0");
   });
 
+  it("will not guess when the head lockfile depends on a version it does not hold", async () => {
+    // The lockfile was hand-edited into a state that names a version nothing in
+    // the file satisfies. Guessing the highest version there would report a
+    // dependency set this lockfile never recorded.
+    const dir = freshDir("unresolved");
+    const baseRef = initRepository(dir, {
+      "package.json": MANIFEST,
+      "pnpm-lock.yaml": v6Lockfile("5.0.11"),
+    });
+
+    edit(
+      dir,
+      "pnpm-lock.yaml",
+      v6Lockfile("5.0.11").replace("    version: 5.0.11", "    version: 9.9.9"),
+    );
+
+    const result = await detectChangedPackages({ baseRef, cwd: dir, lockfile: "pnpm-lock.yaml" });
+
+    expect(result.outcome).toBe("inconclusive");
+    if (result.outcome !== "inconclusive") {
+      return;
+    }
+    expect(result.blockers).toContainEqual({
+      kind: "unresolved-dependency",
+      path: "pnpm-lock.yaml",
+      detail: expect.stringContaining("vite '9.9.9'"),
+    });
+    expect(describeLockfileBlocker(result.blockers[0]!)).toContain(
+      "the dependency set of pnpm-lock.yaml is unknown",
+    );
+  });
+
   it("reads a workspace change from the member's own importer", async () => {
     const dir = freshDir("workspace");
     const baseRef = initRepository(dir, {
@@ -156,51 +211,11 @@ describe("detectChangedPackages on a pnpm repository", () => {
         name: "app",
         dependencies: { "left-pad": "^1.3.0" },
       }),
-      "pnpm-lock.yaml": v9Lockfile("1.3.0").replace(
-        `  packages/app:
-    dependencies:
-      '@acme/lib':
-        specifier: ^1.0.0
-        version: 1.3.0(react@18.2.0)`,
-        `  packages/app:
-    dependencies:
-      '@acme/lib':
-        specifier: ^1.0.0
-        version: 1.3.0(react@18.2.0)
-      left-pad:
-        specifier: ^1.3.0
-        version: 1.3.0`,
-      ),
+      "pnpm-lock.yaml": workspaceLockfile("1.3.0"),
     });
 
     // The member bumps its dependency; the workspace root is untouched.
-    edit(
-      dir,
-      "pnpm-lock.yaml",
-      v9Lockfile("1.3.0")
-        .replace(
-          `  packages/app:
-    dependencies:
-      '@acme/lib':
-        specifier: ^1.0.0
-        version: 1.3.0(react@18.2.0)`,
-          `  packages/app:
-    dependencies:
-      '@acme/lib':
-        specifier: ^1.0.0
-        version: 1.3.0(react@18.2.0)
-      left-pad:
-        specifier: ^1.3.0
-        version: 1.3.1`,
-        )
-        .replace(
-          `  vite@5.0.11:`,
-          `  left-pad@1.3.1:
-    resolution: {integrity: sha512-ddd}
-
-  vite@5.0.11:`,
-        ),
-    );
+    edit(dir, "pnpm-lock.yaml", workspaceLockfile("1.3.1"));
 
     const result = await detectChangedPackages({ baseRef, cwd: dir, lockfile: "pnpm-lock.yaml" });
 
@@ -208,9 +223,12 @@ describe("detectChangedPackages on a pnpm repository", () => {
     if (result.outcome !== "compared") {
       return;
     }
+    // The member's copy of left-pad moved: one change, not a removal and an
+    // addition, even though the instance's version is not the one it was.
     const leftPad = result.changes.filter((change) => change.name === "left-pad");
     expect(leftPad).toHaveLength(1);
-    expect(leftPad[0]?.kind).toBe("added");
+    expect(leftPad[0]?.kind).toBe("changed");
+    expect(leftPad[0]?.fromVersion).toBe("1.3.0");
     expect(leftPad[0]?.toVersion).toBe("1.3.1");
   });
 

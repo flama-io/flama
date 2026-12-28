@@ -7,9 +7,11 @@
  * already handles. Nothing outside this module needs to know which of the two it
  * is talking to.
  *
- * A lockfile of a version this does not read is `unsupported-version`, and one
- * that cannot be read at all is `malformed` — never an empty snapshot, which
- * would diff as "nothing changed".
+ * A lockfile of a version this does not read is `unsupported-version`, one that
+ * cannot be read at all is `malformed`, and one that records a dependency no
+ * entry of the file satisfies is `unresolved-dependency` — never an empty
+ * snapshot, which would diff as "nothing changed", nor one with a dependency
+ * quietly missing from it.
  */
 
 import type { LockfileSnapshot } from "./lockfile-snapshot.js";
@@ -35,7 +37,14 @@ export type PnpmParseResult =
       readonly lockfileVersion: PnpmLockfileVersion;
     }
   | { readonly ok: false; readonly kind: "unsupported-version"; readonly lockfileVersion: number }
-  | { readonly ok: false; readonly kind: "malformed"; readonly detail: string };
+  | { readonly ok: false; readonly kind: "malformed"; readonly detail: string }
+  | {
+      readonly ok: false;
+      readonly kind: "unresolved-dependency";
+      readonly name: string;
+      readonly value: string;
+      readonly detail: string;
+    };
 
 /** Reads a `pnpm-lock.yaml` document. Never throws. */
 export function parsePnpmLockfile(raw: string): PnpmParseResult {

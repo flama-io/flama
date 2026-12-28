@@ -28,6 +28,7 @@ export type LockfileBlocker =
       readonly manifests: readonly string[];
       readonly path: string;
     }
+  | { readonly kind: "unresolved-dependency"; readonly path: string; readonly detail: string }
   | { readonly kind: "unpublishable-dependency"; readonly names: readonly string[] };
 
 /** One blocker as a sentence that says what to do about it. */
@@ -60,6 +61,8 @@ export function describeLockfileBlocker(blocker: LockfileBlocker): string {
         `${blocker.manifests.join(", ")} changed but ${blocker.path} did not, so the manifest and the lockfile ` +
         "disagree; run `npm install` and commit the updated lockfile"
       );
+    case "unresolved-dependency":
+      return `${blocker.detail}, so the dependency set of ${blocker.path} is unknown; run \`pnpm install\` and commit the lockfile it writes`;
     case "unpublishable-dependency":
       return (
         `${blocker.names.join(", ")} come from a git or file source, which has no single published version to check; ` +

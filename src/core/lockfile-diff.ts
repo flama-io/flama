@@ -36,6 +36,7 @@ import {
   gitShowFile,
   isSafeRef,
 } from "./git.js";
+import { pairInstances } from "./lockfile-instances.js";
 import {
   aliasOf,
   isRemoteDependency,
@@ -224,10 +225,7 @@ export function diffLockfiles(
   head: LockfileSnapshot,
   rootManifestKeys?: ReadonlySet<string>,
 ): PackageChange[] {
-  const paths = new Set<string>(base.entries.keys());
-  for (const path of head.entries.keys()) {
-    paths.add(path);
-  }
+  const groups = pairInstances(base, head);
 
   const provided = new Set(
     [...head.entries].flatMap(([path, entry]) => (isLinkedPath(path) ? [...entry.commands] : [])),
@@ -235,13 +233,9 @@ export function diffLockfiles(
   const changes: PackageChange[] = [];
   // Head first: an instance that only the base has is looked up there instead.
   const sides: readonly ReadonlyMap<string, LockfileEntry>[] = [head.entries, base.entries];
-  for (const path of paths) {
-    if (path === "") {
-      // The project itself: not a dependency of anything.
-      continue;
-    }
-    const before = base.entries.get(path);
-    const after = head.entries.get(path);
+  for (const group of groups) {
+    const { before, after } = group;
+    const path = group.headPath ?? group.basePath ?? group.key;
     if (before !== undefined && after !== undefined) {
       const change = changedInstance(path, before, after, sides, rootManifestKeys);
       if (change !== undefined) {
@@ -430,16 +424,21 @@ function parseLockfileOrBlocker(
 ):
   | { readonly ok: true; readonly snapshot: LockfileSnapshot }
   | { readonly ok: false; readonly blocker: LockfileBlocker } {
-  const parsed = basename(path) === PNPM_LOCKFILE ? parsePnpm(raw) : parseNpm(raw);
+  const parsed = basename(path) === PNPM_LOCKFILE ? parsePnpm(raw, path) : parseNpm(raw, path);
   return parsed.ok
     ? { ok: true, snapshot: parsed.snapshot }
-    : { ok: false, blocker: { kind: "lockfile-unsupported", path, detail: parsed.detail } };
+    : { ok: false, blocker: parsed.blocker };
 }
 
-/** A read that did not produce a snapshot, with the fix in `detail`. */
+/**
+ * A read that did not produce a snapshot, with the fix in its blocker.
+ *
+ * The path is part of the blocker, so each reader builds it rather than having
+ * the caller guess which kind of failure it got.
+ */
 type ParsedDocument =
   | { readonly ok: true; readonly snapshot: LockfileSnapshot }
-  | { readonly ok: false; readonly detail: string };
+  | { readonly ok: false; readonly blocker: LockfileBlocker };
 
 /**
  * npm's reader, with the two versions npm writes named in the failure.
@@ -447,39 +446,36 @@ type ParsedDocument =
  * v1 has no `packages` map to read a path from, so the fix is to regenerate it
  * rather than to support it.
  */
-function parseNpm(raw: string): ParsedDocument {
+function parseNpm(raw: string, path: string): ParsedDocument {
   const parsed = parseLockfile(raw);
   if (parsed.ok) {
     return parsed;
   }
-  if (parsed.kind !== "unsupported-version") {
-    return { ok: false, detail: parsed.detail };
-  }
-  return {
-    ok: false,
-    detail:
-      parsed.lockfileVersion === 1
+  const detail =
+    parsed.kind !== "unsupported-version"
+      ? parsed.detail
+      : parsed.lockfileVersion === 1
         ? "lockfileVersion 1 has no `packages` map; regenerate it with `npm install --lockfile-version=3` and commit the result"
-        : `lockfileVersion ${parsed.lockfileVersion} is not supported yet; Flama reads v2 and v3`,
-  };
+        : `lockfileVersion ${parsed.lockfileVersion} is not supported yet; Flama reads v2 and v3`;
+  return { ok: false, blocker: { kind: "lockfile-unsupported", path, detail } };
 }
 
 /** pnpm's reader, with the versions pnpm writes named in the failure. */
-function parsePnpm(raw: string): ParsedDocument {
+function parsePnpm(raw: string, path: string): ParsedDocument {
   const parsed = parsePnpmLockfile(raw);
   if (parsed.ok) {
     return parsed;
   }
-  if (parsed.kind !== "unsupported-version") {
-    return { ok: false, detail: parsed.detail };
+  if (parsed.kind === "unresolved-dependency") {
+    return { ok: false, blocker: { kind: "unresolved-dependency", path, detail: parsed.detail } };
   }
-  return {
-    ok: false,
-    detail:
-      parsed.lockfileVersion < 6
+  const detail =
+    parsed.kind !== "unsupported-version"
+      ? parsed.detail
+      : parsed.lockfileVersion < 6
         ? `pnpm-lock.yaml v${parsed.lockfileVersion} has no workspace or peer-dependency record Flama can read; regenerate it with pnpm 8 or newer and commit the result`
-        : `pnpm-lock.yaml v${parsed.lockfileVersion} is not supported yet; Flama reads v6 and v9`,
-  };
+        : `pnpm-lock.yaml v${parsed.lockfileVersion} is not supported yet; Flama reads v6 and v9`;
+  return { ok: false, blocker: { kind: "lockfile-unsupported", path, detail } };
 }
 
 /**
