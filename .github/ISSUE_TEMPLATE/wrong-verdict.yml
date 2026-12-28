@@ -38,6 +38,6 @@ body:
     id: version
     attributes:
       label: Flama and Node.js versions
-      placeholder: flama 0.1.0, node 22.13.0
+      placeholder: flama 0.2.0, node 22.13.0
     validations:
       required: true
