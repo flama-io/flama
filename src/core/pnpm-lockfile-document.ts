@@ -83,6 +83,16 @@ export type PnpmDocument =
 export function readDocument(raw: string): PnpmDocument {
   const document = parseYamlDocument(raw);
   if (!document.ok) {
+    // pnpm 12 writes a v13 document as JSON with trailing commas, which the
+    // YAML subset here does not read — but the version is still recognisable in
+    // the text, and "v13 is not supported yet" is the true answer where
+    // "malformed" would send the user looking for a broken file. Only a version
+    // of pnpm's that this does not read is answered that way: an npm v3
+    // lockfile, or a v6/v9 file with something wrong in it, is still malformed.
+    const sniffed = sniffLockfileVersion(raw);
+    if (sniffed !== undefined && sniffed >= 6 && !isReadVersion(sniffed)) {
+      return { ok: false, kind: "unsupported-version", lockfileVersion: sniffed };
+    }
     return { ok: false, kind: "malformed", detail: document.detail };
   }
   const root = asObject(document.value);
@@ -94,7 +104,7 @@ export function readDocument(raw: string): PnpmDocument {
   if (version === undefined) {
     return { ok: false, kind: "malformed", detail: "`lockfileVersion` is missing or not a number" };
   }
-  if (version !== 6 && version !== 9) {
+  if (!isReadVersion(version)) {
     return { ok: false, kind: "unsupported-version", lockfileVersion: version };
   }
 
@@ -118,13 +128,34 @@ export function lockfileVersionOf(value: YamlValue | undefined): number | undefi
   return major === null ? undefined : Number(major[1]);
 }
 
+/**
+ * The version the raw text names, for a document that would not parse at all.
+ *
+ * The last mention wins, so a version written into a later document of a stream
+ * is the one reported. This is a last resort and reads nothing but the version:
+ * it exists to answer "this version is not supported yet" for a document whose
+ * shape this subset cannot read.
+ */
+function sniffLockfileVersion(raw: string): number | undefined {
+  let found: number | undefined;
+  for (const match of raw.matchAll(/["']?lockfileVersion["']?\s*:\s*["']?(\d+)/gu)) {
+    found = Number(match[1]);
+  }
+  return found;
+}
+
 /** The dependency maps pnpm writes. */
 const DEP_FIELDS = ["dependencies", "devDependencies", "optionalDependencies"] as const;
+
+/** A pnpm lockfile version this reads: pnpm 8's v6, pnpm 9+'s v9. */
+function isReadVersion(version: number): version is PnpmLockfileVersion {
+  return version === 6 || version === 9;
+}
 
 /** The v6 document: one `packages` map with resolution and the whole graph. */
 function readV6(root: Record<string, YamlValue>): Graph {
   const packages = new Map<string, Package>();
-  const edges = new Map<string, readonly Edge[]>();
+  const nodes = new Map<string, Record<string, YamlValue>>();
   for (const [key, value] of Object.entries(asObject(root["packages"]) ?? {})) {
     const identity = splitKey(key);
     if (identity === undefined) {
@@ -142,6 +173,15 @@ function readV6(root: Record<string, YamlValue>): Graph {
       os: node["os"],
       cpu: node["cpu"],
     });
+    nodes.set(id, node);
+  }
+
+  // Every resolution first, then the graph: the file lists packages by name,
+  // not by what depends on what, so a package's own dependency map usually names
+  // packages further down. Resolving as each entry is read would leave those
+  // edges pointing at nothing.
+  const edges = new Map<string, readonly Edge[]>();
+  for (const [id, node] of nodes) {
     edges.set(id, readEdges(node, "version", packages));
   }
 

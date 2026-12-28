@@ -218,6 +218,50 @@ packages:
     expect(read("^99.0.0")).toBe("2.0.0");
   });
 
+  it("falls back to the store path when two packages want one directory", () => {
+    // `lib` aliased to `other` in the root, and a real `lib` in a workspace: the
+    // workspace's takes `node_modules/lib` first, and the aliased one wants the
+    // same directory from the same root. The store path is then the honest
+    // answer over an overwrite.
+    const aliased = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      lib:
+        specifier: ${"npm:"}other@1.0.0
+        version: 1.0.0
+
+  packages/one:
+    dependencies:
+      lib:
+        specifier: 2.0.0
+        version: 2.0.0
+
+packages:
+
+  lib@2.0.0:
+    resolution: {integrity: sha512-bbb=}
+
+  other@1.0.0:
+    resolution: {integrity: sha512-aaa=}
+`;
+    const result = parsed(aliased);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const layout = new Map(result.snapshot.entries);
+    expect([...layout.keys()].sort()).toEqual([
+      "",
+      "node_modules/.pnpm/other@1.0.0/node_modules/lib",
+      "node_modules/lib",
+      "packages/one",
+    ]);
+    expect(layout.get("node_modules/lib")?.version).toBe("2.0.0");
+    expect(layout.get("node_modules/.pnpm/other@1.0.0/node_modules/lib")?.version).toBe("1.0.0");
+  });
+
   it("refuses a lockfile version it does not read", () => {
     for (const version of [1, 4, 5, 7, 10]) {
       const result = parsePnpmLockfile(`lockfileVersion: '${version}.0'\n`);
@@ -303,5 +347,189 @@ describe("a pnpm change, read", () => {
     expect(leftPad[0]?.lockfilePath).toBe("node_modules/left-pad");
     expect(leftPad[0]?.fromVersion).toBe("1.3.0");
     expect(leftPad[0]?.toVersion).toBe("1.3.1");
+  });
+});
+
+describe("a pnpm graph that loops", () => {
+  // Packages depend on each other all the time — vitest, prisma, astro,
+  // tailwindcss, solid and novu all ship such a pair. Reaching them must
+  // terminate, so the closure walk marks what it has visited.
+  const V9_CYCLE = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      a:
+        specifier: 1.0.0
+        version: 1.0.0
+
+packages:
+
+  a@1.0.0:
+    resolution: {integrity: sha512-aaa=}
+
+  b@1.0.0:
+    resolution: {integrity: sha512-bbb=}
+
+snapshots:
+
+  a@1.0.0:
+    dependencies:
+      b: 1.0.0
+
+  b@1.0.0:
+    dependencies:
+      a: 1.0.0
+`;
+
+  const V6_CYCLE = `lockfileVersion: '6.0'
+
+dependencies:
+  a:
+    specifier: 1.0.0
+    version: 1.0.0
+
+packages:
+
+  /a/1.0.0:
+    resolution: {integrity: sha512-aaa=}
+    dependencies:
+      b: /b/1.0.0
+
+  /b/1.0.0:
+    resolution: {integrity: sha512-bbb=}
+    dependencies:
+      a: /a/1.0.0
+`;
+
+  it("reads a v9 pair that depends on each other", () => {
+    const result = parsed(V9_CYCLE);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const layout = new Map(result.snapshot.entries);
+    expect([...layout.keys()].sort()).toEqual(["", "node_modules/a", "node_modules/b"]);
+    expect(layout.get("node_modules/a")?.version).toBe("1.0.0");
+    expect(layout.get("node_modules/b")?.version).toBe("1.0.0");
+  });
+
+  it("reads a v6 pair that depends on each other", () => {
+    const result = parsed(V6_CYCLE);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect([...new Map(result.snapshot.entries).keys()].sort()).toEqual([
+      "",
+      "node_modules/a",
+      "node_modules/b",
+    ]);
+  });
+
+  it("still reports a version moved inside the cycle", () => {
+    const moved = V9_CYCLE.replace("  b@1.0.0:", "  b@1.0.1:").replace(
+      "      b: 1.0.0",
+      "      b: 1.0.1",
+    );
+    const before = parsed(V9_CYCLE);
+    const after = parsed(moved);
+    if (!before.ok || !after.ok) return;
+
+    const changes = diffLockfiles(before.snapshot, after.snapshot);
+    expect(changes.filter((change) => change.name === "b")).toHaveLength(1);
+    expect(changes.map((change) => change.name)).not.toContain("a");
+  });
+});
+
+describe("a pnpm-lock.yaml holding more than one document", () => {
+  // Newer pnpm writes a document of its own first, then `---`, then the
+  // project's. Only the last is the project's lockfile: a stream read as one
+  // mapping would take a key the first document holds and the project does not.
+  const TWO_DOCUMENTS = `# pnpm's own record, written before the project's.
+lockfileVersion: '9.0'
+
+snapshots:
+
+  vite@5.0.11:
+    dependencies:
+      left-pad: 1.3.0
+
+  only-in-pnpm@1.0.0: {}
+
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      vite:
+        specifier: ^5.0.0
+        version: 5.0.11
+
+packages:
+
+  left-pad@1.3.0:
+    resolution: {integrity: sha512-bbb=}
+
+  vite@5.0.11:
+    resolution: {integrity: sha512-ccc=}
+`;
+
+  it("reads the last document as the project's lockfile", () => {
+    const result = parsed(TWO_DOCUMENTS);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.lockfileVersion).toBe(9);
+    expect([...new Map(result.snapshot.entries).keys()].sort()).toEqual(["", "node_modules/vite"]);
+  });
+
+  it("does not report a package only the first document has", () => {
+    // Merging the two documents would give vite a `left-pad` dependency this
+    // project never declared, and report the move of a package it does not have.
+    const before = parsed(TWO_DOCUMENTS);
+    const after = parsed(TWO_DOCUMENTS.replace("left-pad@1.3.0:", "left-pad@1.3.1:"));
+    if (!before.ok || !after.ok) return;
+
+    const names = diffLockfiles(before.snapshot, after.snapshot).map((change) => change.name);
+    expect(names).not.toContain("left-pad");
+    expect(names).not.toContain("only-in-pnpm");
+  });
+
+  it("reads a file that opens with a document marker", () => {
+    const result = parsed(`---\n${V9}`);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.lockfileVersion).toBe(9);
+    expect([...new Map(result.snapshot.entries).keys()]).toContain("packages/app");
+  });
+});
+
+describe("a pnpm lockfile version written in a shape this does not read", () => {
+  // pnpm 12 writes v13 as JSON with trailing commas. Reading that is another
+  // card; what matters here is that the answer names the version instead of
+  // calling the file malformed.
+  const V13_JSON = '{"lockfileVersion":"13.0","importers":{},}';
+
+  it("names v13 when the document parses as YAML", () => {
+    const result = parsePnpmLockfile(`lockfileVersion: "13.0"\nimporters: {}\n`);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe("unsupported-version");
+    if (result.kind !== "unsupported-version") return;
+    expect(result.lockfileVersion).toBe(13);
+  });
+
+  it("names v13 when the document is JSON this subset cannot parse", () => {
+    const result = parsePnpmLockfile(V13_JSON);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe("unsupported-version");
+    if (result.kind !== "unsupported-version") return;
+    expect(result.lockfileVersion).toBe(13);
   });
 });

@@ -15,8 +15,13 @@
  *
  * Anything outside that subset is a parse failure rather than a best guess: a
  * lockfile that could not be read must not be mistaken for one that changed
- * nothing. Anchors, aliases, tags and multi-document streams are not supported,
- * because pnpm does not write them.
+ * nothing. Anchors, aliases and tags are not supported.
+ *
+ * A stream of several documents *is* read: newer pnpm writes a first document
+ * with pnpm itself and the project's own lockfile after a `---`, so
+ * {@link parseYamlDocument} returns the **last** document of the stream. Merging
+ * the documents instead would read the first one's keys as the project's
+ * whenever the project does not override them.
  */
 
 /** A decoded YAML value. */
@@ -43,9 +48,10 @@ interface Block {
 
 /** Reads a YAML document. Never throws. */
 export function parseYamlDocument(text: string): YamlParseResult {
+  const documents = splitYamlDocuments(text);
   let lines: RawLine[];
   try {
-    lines = significantLines(text);
+    lines = significantLines(documents[documents.length - 1] ?? "");
   } catch (cause) {
     return { ok: false, detail: detailOf(cause) };
   }
@@ -62,6 +68,30 @@ export function parseYamlDocument(text: string): YamlParseResult {
   } catch (cause) {
     return { ok: false, detail: detailOf(cause) };
   }
+}
+
+/**
+ * Splits a YAML stream into its documents on the `---` markers.
+ *
+ * Only a marker at column zero starts a new document: a block scalar deeper in
+ * a document can hold a line that reads `---` and is part of that value. A
+ * stream that begins with `---`, and any document that carries no lines, leaves
+ * no document of its own, so those chunks are dropped rather than parsed as
+ * empty.
+ */
+export function splitYamlDocuments(text: string): string[] {
+  const chunks: string[] = [];
+  let current: string[] = [];
+  for (const row of text.split(/\r?\n/u)) {
+    if (/^---(?:\s|$)/u.test(row)) {
+      chunks.push(current.join("\n"));
+      current = [];
+      continue;
+    }
+    current.push(row);
+  }
+  chunks.push(current.join("\n"));
+  return chunks.filter((chunk) => chunk.trim() !== "");
 }
 
 function detailOf(cause: unknown): string {

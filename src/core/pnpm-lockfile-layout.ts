@@ -188,13 +188,24 @@ function collect(graph: Graph): Map<string, Instance> {
   // moved inside a dev dependency's tree is still a change to report, and a v6
   // single project declares everything under `devDependencies`, so this pass
   // is the whole of the graph there.
+  //
+  // The visited set is what makes this finish: packages depend on each other —
+  // vitest's own tree, prisma's, astro's — and without it a cycle keeps pushing
+  // the same two ids until the array runs out of length.
   const closure = [...instances.keys()];
+  const visited = new Set<string>(closure);
   while (closure.length > 0) {
     const id = closure.pop()!;
     for (const edge of graph.edges.get(id) ?? []) {
-      if (edge.id !== undefined) {
-        closure.push(reach(edge.id).id);
+      if (edge.id === undefined) {
+        continue;
       }
+      const instance = reach(edge.id);
+      if (visited.has(instance.id)) {
+        continue;
+      }
+      visited.add(instance.id);
+      closure.push(instance.id);
     }
   }
   return instances;
