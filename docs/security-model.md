@@ -137,15 +137,22 @@ check-trust.ts` fetches the packument and turns the findings into one result. `t
   `invalid-package-name` reason **before** building a request, so a name that could reach a URL
   path (`../`, a query, a control character) never leaves the process; `readBoundedBody` in
   `src/core/download-limits.ts` reads every registry body in chunks and stops at
-  `DEFAULT_MAX_DOWNLOAD_BYTES` (64 MiB) counting what arrived rather than what `content-length`
+  `DEFAULT_MAX_DOWNLOAD_BYTES` (256 MiB) counting what arrived rather than what `content-length`
   claims, and `createDownloadDeadline` gives one download — a packument followed by the archive that
   follows it — one `DEFAULT_DOWNLOAD_DEADLINE_MS` (30 s), created before the first request and shared
   by both, whose abort cuts the body stream underneath a pending read. The time bound is per
   *download*: a check that reads two versions, or the trust check reading a packument of its own,
-  spends one budget per download and can therefore run for several multiples of 30 s. Both limits
-  reach the limits as `DownloadLimitError` kinds `size` and `deadline`, and
+  spends one budget per download and can therefore run for several multiples of 30 s. The byte cap is
+  per *body* for the same reason, so peak memory is a multiple of the cap rather than the cap itself.
+  256 MiB rather than a tighter figure because the largest real registry responses already reach tens
+  of megabytes — the record of `@prisma/client` is 68,714,943 bytes, `prisma` 42 MB, `next` 30 MB,
+  and the archive of `@cloudflare/workerd-linux-64` is 51 MB — and these grow with every release: a
+  cap that refuses today's real packages turns a bound into a bug. Both limits surface as
+  `DownloadLimitError` kinds `size` and `deadline`, the size one carrying which half of the download
+  overran (the package's `record` or its `archive`) so the report can name it, and
   neither is a pass nor retryable: `registryFailureReason` in `src/core/analyzer.ts` turns them into
-  an `unknown` verification result that names the limit. `VerifyOptions.maxDownloadBytes` and
+  an `unknown` verification result that names the limit and its size in MB rather than in bytes.
+  `VerifyOptions.maxDownloadBytes` and
   `VerifyOptions.downloadDeadlineMs` let a caller tighten either bound. Tests: `hostile registries`
   and the download-limit blocks in `src/core/download-limits.test.ts` and
   `src/core/analyzer-registry.test.ts`, which cover an endless response, a slow response, two slow
@@ -225,10 +232,10 @@ fenced in:
   smuggle an unchecked download through — but the hash still does not prove anything about the
   registry that published it.
 - A determined package author can still make the analyzer slow or produce a large report. The
-  download itself is bounded — 64 MiB per body, 30 s per download, and a name that fails the npm
+  download itself is bounded — 256 MiB per body, 30 s per download, and a name that fails the npm
   rules is refused before a request is made (_Bounded inputs_ above) — but the analysis of a
   well-formed, in-bounds response still costs whatever parsing it costs, so a hostile package can
-  make the machine work hard inside those bounds. The 64 MiB cap is a cap on the wire: it says
+  make the machine work hard inside those bounds. The 256 MiB cap is a cap on the wire: it says
   nothing about how far an archive expands once it is unpacked, and nothing bounds the expanded size.
   The bound is also per download rather than per check, so a run that reads several packages can be
   slow for several times 30 s.

@@ -5,8 +5,15 @@ import Table from "cli-table3";
 import chalk from "chalk";
 import { Command } from "commander";
 
+import { formatBytes } from "../core/format-size.js";
 import { clearCache, getCacheStats, listCachedPackages } from "../storage/cache.js";
 import { getDatabase, resolveDatabasePath, type Database } from "../storage/database.js";
+
+/**
+ * Byte formatting lives with the rest of the core; re-exported here because the
+ * cache command has printed it since before it had a module of its own.
+ */
+export { formatBytes };
 
 /** Output sink for command data (stdout by default). */
 export type Logger = (message?: string) => void;
@@ -29,19 +36,6 @@ export interface CacheCommandOptions {
   warn?: Logger;
   /** Confirmation prompt (defaults to a readline prompt on the terminal). */
   confirm?: ConfirmFn;
-}
-
-/** Formats a byte count as a human-readable size string. */
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  const units = ["KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let unitIndex = -1;
-  do {
-    value /= 1024;
-    unitIndex += 1;
-  } while (value >= 1024 && unitIndex < units.length - 1);
-  return `${value.toFixed(1)} ${units[unitIndex] ?? "TB"}`;
 }
 
 /**

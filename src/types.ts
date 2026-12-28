@@ -477,9 +477,16 @@ export type InconclusiveReason =
   | { readonly kind: "registry-unreachable"; readonly detail: string }
   /**
    * The download passed the size cap and was stopped rather than read whole.
-   * `maxBytes` is the cap it ran into.
+   * `maxBytes` is the cap it ran into, and `part` says which half of the
+   * download was over it — the package's record or its archive — when the caller
+   * knows which one that was.
    */
-  | { readonly kind: "download-size-cap"; readonly packageName: string; readonly maxBytes: number }
+  | {
+      readonly kind: "download-size-cap";
+      readonly packageName: string;
+      readonly maxBytes: number;
+      readonly part?: DownloadPart;
+    }
   /**
    * The download did not finish inside its overall budget and was stopped.
    * `limitMs` is the budget that ran out.
@@ -581,6 +588,7 @@ export type LogLevel = "silent" | "error" | "warn" | "info" | "debug";
 export type CheckStatus = "pass" | "fail" | "differs" | "unknown";
 
 import type { PackageChange } from "./core/lockfile-diff.js";
+import type { DownloadPart } from "./core/resolver-errors.js";
 
 /**
  * The checks Flama knows about, by what they answer.

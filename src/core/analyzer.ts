@@ -810,6 +810,7 @@ function registryFailureReason(
             kind: "download-size-cap",
             packageName,
             maxBytes: current.limit.limitBytes,
+            ...(current.limit.part === undefined ? {} : { part: current.limit.part }),
           }
         : {
             kind: "download-deadline",

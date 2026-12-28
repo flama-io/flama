@@ -11,6 +11,18 @@
  * trusted" (an error, never a skipped check).
  */
 
+import { formatBytes } from "./format-size.js";
+
+/**
+ * Which half of a package download a limit was hit on: the registry's record of
+ * the package (the packument) or the archive that follows it.
+ *
+ * Carried because the two are very different sizes in practice — a record of a
+ * few megabytes against an archive of tens — and a message that only says "the
+ * download was too large" leaves a user unable to tell which one grew.
+ */
+export type DownloadPart = "record" | "archive";
+
 /** Base class for every failure the registry layer raises. */
 export class ResolverError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -108,7 +120,8 @@ export class InvalidPackageNameError extends ResolverError {
  * wait.
  *
  * - `size`: the registry sent more bytes than the cap allows, so reading was
- *   stopped rather than the rest of the body buffered.
+ *   stopped rather than the rest of the body buffered. `part` says whether the
+ *   body was the package's record or its archive, when the caller knows.
  * - `deadline`: the download did not finish within its overall budget, so it
  *   was abandoned rather than waited on.
  *
@@ -119,12 +132,21 @@ export class InvalidPackageNameError extends ResolverError {
  * cap for a deadline, or the other way round.
  */
 export type DownloadLimit =
-  | { readonly kind: "size"; readonly limitBytes: number }
+  | { readonly kind: "size"; readonly limitBytes: number; readonly part?: DownloadPart }
   | { readonly kind: "deadline"; readonly limitMs: number };
+
+/** Which half of the download a size cap was spent on, in words. */
+function describePart(part: DownloadPart | undefined): string {
+  return part === "record"
+    ? "the package's registry record"
+    : part === "archive"
+      ? "the package's archive"
+      : "the download";
+}
 
 function describeLimit(limit: DownloadLimit): string {
   return limit.kind === "size"
-    ? `the registry sent more than the ${String(limit.limitBytes)} byte cap allows`
+    ? `${describePart(limit.part)} is larger than the ${formatBytes(limit.limitBytes)} download cap`
     : `it did not finish within its ${String(limit.limitMs)} ms limit`;
 }
 

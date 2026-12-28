@@ -25,9 +25,14 @@ import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { createDownloadDeadline, readBoundedBody } from "./download-limits.js";
+import {
+  createDownloadDeadline,
+  DEFAULT_MAX_DOWNLOAD_BYTES,
+  readBoundedBody,
+} from "./download-limits.js";
 import { startFakeRegistry, type FakeRegistry, integrityOf, makeTarball } from "./fake-registry.js";
 import { isValidPackageName } from "./package-name.js";
+import { formatBytes } from "./format-size.js";
 import { fetchPackageTarball, fetchPackument } from "./resolver.js";
 import { DownloadLimitError, InvalidPackageNameError, ResolverError } from "./resolver-errors.js";
 
@@ -79,6 +84,7 @@ describe("endless registry responses", () => {
     expect((error as DownloadLimitError).limit).toEqual({
       kind: "size",
       limitBytes: 256 * 1024,
+      part: "record",
     });
   });
 
@@ -96,7 +102,8 @@ describe("endless registry responses", () => {
     );
 
     expect(error).toBeInstanceOf(DownloadLimitError);
-    expect((error as DownloadLimitError).limit.kind).toBe("size");
+    // Which half grew is part of the report: this is the archive that overflows.
+    expect((error as DownloadLimitError).limit).toMatchObject({ kind: "size", part: "archive" });
   });
 });
 
@@ -202,13 +209,14 @@ describe("very slow registry responses", () => {
 });
 
 describe("oversized downloads", () => {
-  it("refuses an archive far larger than the cap before reading it whole", async () => {
+  it("refuses a download far larger than the cap before reading it whole", async () => {
     const bytes = await makeTarball({ "package/index.js": "export const a = 1;\n" });
     await registry.addVersion("heavy", { version: "1.0.0", files: { "index.js": "" } });
     expect(bytes.byteLength).toBeGreaterThan(0);
 
     // The cap is small rather than the archive being huge: the point is that a
-    // cap exists and is applied, not that this fixture is big.
+    // cap exists and is applied, not that this fixture is big. It is far below
+    // the packument as well, so the record is the body that never arrives.
     const error = await fetchPackageTarball("heavy", "1.0.0", {
       ...options(),
       maxDownloadBytes: 32,
@@ -218,7 +226,8 @@ describe("oversized downloads", () => {
     );
 
     expect(error).toBeInstanceOf(DownloadLimitError);
-    expect((error as DownloadLimitError).message).toContain("byte cap");
+    expect((error as DownloadLimitError).message).toContain("download cap");
+    expect((error as DownloadLimitError).limit).toMatchObject({ part: "record" });
   });
 
   it("refuses a body that lies about its own length", async () => {
@@ -234,6 +243,37 @@ describe("oversized downloads", () => {
     );
 
     expect(error).toBeInstanceOf(DownloadLimitError);
+  });
+
+  it("pins the default download cap at 256 MiB", () => {
+    // The registry's record of `@prisma/client` is 68,714,943 bytes today and
+    // grows with every release, so a 64 MiB cap refuses a package that exists.
+    // The largest real records are in the tens of MB (prisma 42 MB, next 30 MB,
+    // firebase 29 MB) and the largest archives close (workerd-linux-64 51 MB,
+    // next 46 MB); 256 MiB takes all of them with room, and still stops an
+    // endless response far short of exhausting the machine.
+    expect(DEFAULT_MAX_DOWNLOAD_BYTES).toBe(256 * 1024 * 1024);
+    // ...and it is reported in a unit that says so: "256.0 MB download cap".
+    expect(formatBytes(DEFAULT_MAX_DOWNLOAD_BYTES)).toBe("256.0 MB");
+  });
+
+  it("reads a body just over the old 64 MiB cap under the default limit", async () => {
+    const chunkBytes = 1024 * 1024;
+    const totalBytes = 65 * chunkBytes;
+    const body = new ReadableStream<Uint8Array>({
+      start(controller): void {
+        for (let sent = 0; sent < totalBytes; sent += chunkBytes) {
+          controller.enqueue(new Uint8Array(chunkBytes).fill(0x61));
+        }
+        controller.close();
+      },
+    });
+
+    const bytes = await readBoundedBody(new Response(body), {
+      maxBytes: DEFAULT_MAX_DOWNLOAD_BYTES,
+    });
+
+    expect(bytes.byteLength).toBe(totalBytes);
   });
 });
 

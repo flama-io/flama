@@ -372,6 +372,28 @@ describe("verifyUpgrade — downloads that outgrow their limits", () => {
     expect(result.breakingChanges).toEqual([]);
   });
 
+  it("names the half of the download that grew and the cap in MB", async () => {
+    const { registry, options } = await setUp();
+    await addVersionPair(registry);
+    registry.streamPath("/left-pad", "endless");
+
+    const result = await verifyUpgrade(
+      "left-pad",
+      "1.0.0",
+      "2.0.0",
+      options({ maxDownloadBytes: 128 * 1024, downloadDeadlineMs: 60_000 }),
+    );
+
+    // "the 131072 byte download cap" says nothing a user can act on; which half
+    // overflowed and how big the cap is in MB does.
+    const message = result.verdict.outcome === "inconclusive" ? result.verdict.message : "";
+    expect(message).toContain("registry record of left-pad");
+    // Sizes are shown in a unit a reader can judge, never in raw bytes: with the
+    // default cap this reads "256.0 MB download cap".
+    expect(message).toContain("128.0 KB download cap");
+    expect(message).not.toContain(String(128 * 1024));
+  });
+
   it("reports a very slow download as inconclusive at the deadline", async () => {
     const { registry, options } = await setUp();
     await addVersionPair(registry);

@@ -7,11 +7,27 @@
  * to the reporter.
  */
 
+import { formatBytes } from "./format-size.js";
 import type { ComparisonSide, InconclusiveReason } from "../types.js";
 
 /** Human name for a comparison side. */
 function sideLabel(side: ComparisonSide): string {
   return side === "installed" ? "installed version" : "candidate version";
+}
+
+/**
+ * What a size cap was hit on: the registry's record of the package, or the
+ * archive that follows it. A reason read from an older cache carries neither,
+ * so it falls back to the download as a whole.
+ */
+function sizeCapSubject(
+  reason: Extract<InconclusiveReason, { kind: "download-size-cap" }>,
+): string {
+  return reason.part === "record"
+    ? `the registry record of ${reason.packageName}`
+    : reason.part === "archive"
+      ? `the archive of ${reason.packageName}`
+      : reason.packageName;
 }
 
 /**
@@ -38,7 +54,10 @@ export function describeInconclusiveReason(reason: InconclusiveReason): string {
     case "registry-unreachable":
       return `registry could not be reached: ${reason.detail}`;
     case "download-size-cap":
-      return `${reason.packageName} did not arrive within the ${String(reason.maxBytes)} byte download cap, so it was stopped and its API was not compared`;
+      // Which half grew is the useful part: a record of a few MB and an archive
+      // of tens of MB are different problems, and the cap is shown in MB so a
+      // reader can tell whether a real package would fit.
+      return `${sizeCapSubject(reason)} did not arrive within the ${formatBytes(reason.maxBytes)} download cap, so it was stopped and its API was not compared`;
     case "download-deadline":
       return `${reason.packageName} did not arrive within its ${String(reason.limitMs)} ms budget, so the download was stopped and its API was not compared`;
     case "invalid-package-name":

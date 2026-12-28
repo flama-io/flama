@@ -11,7 +11,9 @@
  *
  * - **size**: the body is read in chunks and stopped at
  *   {@link DEFAULT_MAX_DOWNLOAD_BYTES} rather than buffered whole, which also
- *   covers a registry that lies about `content-length`;
+ *   covers a registry that lies about `content-length`. The cap is per body: a
+ *   check reads several (two versions, plus the trust packument), so its peak
+ *   memory is a multiple of the cap, not the cap itself;
  * - **time**: one *package download* — that package's metadata and the archive
  *   that follows it — has an overall budget of
  *   {@link DEFAULT_DOWNLOAD_DEADLINE_MS}, and every request made inside it is
@@ -23,14 +25,20 @@
  * pass and neither one is retryable: the caller reports `unknown`.
  */
 
-import { DownloadLimitError } from "./resolver-errors.js";
+import { DownloadLimitError, type DownloadPart } from "./resolver-errors.js";
 
 /**
  * The largest single download Flama will read, in bytes: one packument or one
- * tarball. Generous next to the largest real packages, and far below what an
- * endless or deliberately huge response could push into memory.
+ * tarball.
+ *
+ * 256 MiB rather than 64 MiB because the largest real registry responses are
+ * already past the smaller number: the registry's record of `@prisma/client`
+ * alone is 68,714,943 bytes, and archives such as
+ * `@cloudflare/workerd-linux-64` reach 51 MB. These records grow with every
+ * release, so a cap that refuses today's biggest packages is a bug, not a bound.
+ * 256 MiB still leaves an endless response far short of exhausting a machine.
  */
-export const DEFAULT_MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
+export const DEFAULT_MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 
 /**
  * How long one package download may take in total, in milliseconds.
@@ -81,6 +89,21 @@ export function createDownloadDeadline(
 }
 
 /**
+ * The size limit for a body, carrying which half of the download it was spent on.
+ *
+ * `part` is left out rather than set to `undefined`: the limit is a discriminated
+ * union that callers print, and the two must not read differently over whether a
+ * caller happened to know.
+ */
+function sizeLimit(maxBytes: number, part: DownloadPart | undefined): DownloadLimitError {
+  return new DownloadLimitError(
+    part === undefined
+      ? { kind: "size", limitBytes: maxBytes }
+      : { kind: "size", limitBytes: maxBytes, part },
+  );
+}
+
+/**
  * Reads a response body, refusing to read past `maxBytes`.
  *
  * The body is consumed chunk by chunk and the count is kept by what arrived,
@@ -92,16 +115,16 @@ export function createDownloadDeadline(
  */
 export async function readBoundedBody(
   response: Response,
-  limits: { maxBytes: number; deadline?: DownloadDeadline },
+  limits: { maxBytes: number; deadline?: DownloadDeadline; part?: DownloadPart },
 ): Promise<Uint8Array> {
-  const { maxBytes, deadline } = limits;
+  const { maxBytes, deadline, part } = limits;
   const declared = Number(response.headers.get("content-length"));
   if (Number.isFinite(declared) && declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
-    throw new DownloadLimitError({ kind: "size", limitBytes: maxBytes });
+    throw sizeLimit(maxBytes, part);
   }
   if (response.body === null) {
-    return readWholeBody(response, maxBytes, deadline);
+    return readWholeBody(response, maxBytes, deadline, part);
   }
 
   const reader = response.body.getReader();
@@ -135,7 +158,7 @@ export async function readBoundedBody(
       }
       total += value.byteLength;
       if (total > maxBytes) {
-        throw new DownloadLimitError({ kind: "size", limitBytes: maxBytes });
+        throw sizeLimit(maxBytes, part);
       }
       chunks.push(value);
     }
@@ -166,15 +189,27 @@ export async function readBoundedBody(
   return bytes;
 }
 
-/** Reads a body that arrived without a stream, still bounded. */
+/**
+ * Reads a body that arrived without a stream, still bounded.
+ *
+ * Only reachable when the response carries no body to stream over — a fetch
+ * answer from the network always does — so neither the byte cap nor the
+ * deadline is applied while this waits for the whole buffer. The expired-deadline
+ * check below is what keeps it from reporting a body a finished budget had
+ * already given up on.
+ */
 async function readWholeBody(
   response: Response,
   maxBytes: number,
   deadline: DownloadDeadline | undefined,
+  part: DownloadPart | undefined,
 ): Promise<Uint8Array> {
+  if (deadline?.expired() === true) {
+    throw deadline.reason;
+  }
   const buffer = await response.arrayBuffer();
   if (buffer.byteLength > maxBytes) {
-    throw new DownloadLimitError({ kind: "size", limitBytes: maxBytes });
+    throw sizeLimit(maxBytes, part);
   }
   if (deadline?.expired() === true) {
     throw deadline.reason;

@@ -435,6 +435,9 @@ async function parseBoundedJson(
   const bytes = await readBoundedBody(response, {
     maxBytes: options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES,
     deadline,
+    // The message has to name the half that grew: a record and an archive of the
+    // same package are not remotely the same size.
+    part: "record",
   });
   try {
     return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
@@ -576,6 +579,7 @@ export async function fetchPackageTarball(
     const bytes = await readBoundedBody(response, {
       maxBytes: options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES,
       deadline,
+      part: "archive",
     });
 
     // The published hash is the one that proves what the registry shipped. A
