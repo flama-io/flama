@@ -17,9 +17,11 @@ store or leak, and npm attaches provenance to the package.
 
 ## First release only
 
-npm can only trust a workflow for a package that already exists. Publish `0.1.0` by hand from a clean
-checkout with `npm publish`, then add a trusted publisher in the package settings on npmjs.com:
-organisation `flama-io`, repository `flama`, workflow `release.yml`, environment `npm`.
+npm can only trust a workflow for a package that already exists. Before pushing the tag, publish
+`0.2.0` by hand from a clean checkout of `main` with `npm ci && npm publish`. The workflow sees that
+the version is there, and only creates the GitHub release. Then add a trusted publisher in the package
+settings on npmjs.com: organisation `flama-io`, repository `flama`, workflow `release.yml`,
+environment `npm`.
 
 ## Website
 

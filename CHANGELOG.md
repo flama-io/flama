@@ -4,7 +4,9 @@ Notable changes to Flama. The format follows [Keep a Changelog](https://keepacha
 versions follow [Semantic Versioning](https://semver.org). Before 1.0, a minor version may contain
 breaking changes.
 
-## Unreleased
+## 0.2.0 (2026-12-28)
+
+The first version on npm.
 
 - `coverage` no longer counts npm's own copy of a package as code your tests ran. For packages npm
   ships itself, such as `semver`, `chalk` or `debug`, an upgrade could come out `tested` when the
@@ -33,7 +35,7 @@ breaking changes.
 
 ## 0.1.0 (2026-12-27)
 
-First public version.
+First public version, on GitHub only.
 
 - `flama check` checks every package a branch changed in `package-lock.json`.
 - `flama verify` compares the public API of the installed and a target version.

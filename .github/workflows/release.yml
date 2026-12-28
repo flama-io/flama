@@ -34,7 +34,15 @@ jobs:
       - run: npm ci
       - run: npm run test:real
       # `prepublishOnly` cleans, builds and runs the unit tests.
-      - run: npm publish
+      # The first version of a package has to be published by hand, before its tag.
+      - name: Publish, unless this version is already on npm
+        run: |
+          spec=$(node -p "const p = require('./package.json'); p.name + '@' + p.version")
+          if [ "$(npm view "$spec" version 2>/dev/null)" = "${spec##*@}" ]; then
+            echo "$spec is already on npm"
+          else
+            npm publish
+          fi
 
   github-release:
     name: Create the GitHub release
