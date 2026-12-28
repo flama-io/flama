@@ -16,7 +16,7 @@ import {
   type VerifyFlags,
 } from "./commands/verify.js";
 import { closeDatabase } from "./storage/database.js";
-import { CacheDirError, ensureCacheDir } from "./core/cache-dir.js";
+import { CacheDirError, validateCacheDir } from "./core/cache-dir.js";
 import { parsePullRequestNumber } from "./core/pr-number.js";
 import { COMMAND_NAME, readPackageVersion } from "./version.js";
 import type { PackageTarget } from "./types.js";
@@ -361,10 +361,13 @@ export async function main(
       return 0;
     }
     // Validate the cache directory before any subcommand runs: an invalid
-    // FLAMA_CACHE_DIR is a hard error (exit code 2), never a silent fallback,
-    // and the folder is created owner-only (0o700) before anything writes to it.
+    // FLAMA_CACHE_DIR is a hard error (exit code 2), never a silent fallback.
+    // Only validated here, not created: `--version` and `--help` should leave
+    // no side effects. The first real write creates the folder owner-only
+    // (0o700) through `ensureCacheDir` (`src/storage/database.ts`,
+    // `src/core/tarball-cache.ts`).
     if (process.env["FLAMA_CACHE_DIR"] !== undefined) {
-      ensureCacheDir(process.env["FLAMA_CACHE_DIR"]);
+      validateCacheDir(process.env["FLAMA_CACHE_DIR"]);
     }
     await program.parseAsync(argv);
     return commandExitCode(state);

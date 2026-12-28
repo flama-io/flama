@@ -138,6 +138,26 @@ describe("ensureCacheDir", () => {
     expect(() => ensureCacheDir("relative/cache")).toThrow(CacheDirError);
     expect(() => ensureCacheDir("   ")).toThrow(CacheDirError);
   });
+
+  it("refuses a path under a dangling symlink with a named CacheDirError", () => {
+    // The link itself is dangling, so the nearest existing ancestor (/tmp) is
+    // a real directory; creating through the link would fail with a raw
+    // ENOENT. The dangling link is refused by name instead.
+    const link = join(sandbox, "dangling-link");
+    symlinkSync(join(sandbox, "nowhere"), link);
+    const child = join(link, "cache");
+    expect(() => ensureCacheDir(child)).toThrow(CacheDirError);
+    expect(() => ensureCacheDir(child)).toThrow(/dangling symlink/);
+  });
+
+  it("refuses a dangling symlink as the target itself", () => {
+    // The link exists but its target does not: mkdirSync would fail with a
+    // raw EEXIST. Refused with a message that names the value.
+    const link = join(sandbox, "dangling-target");
+    symlinkSync(join(sandbox, "nowhere"), link);
+    expect(() => ensureCacheDir(link)).toThrow(CacheDirError);
+    expect(() => ensureCacheDir(link)).toThrow(/dangling symlink/);
+  });
 });
 
 describe("cacheDirFromEnv", () => {
@@ -182,5 +202,11 @@ describe("both cache subsystems read FLAMA_CACHE_DIR the same way", () => {
 
   it("an explicit override is validated too", () => {
     expect(() => resolveTarballCacheDir("relative/override")).toThrow(CacheDirError);
+  });
+
+  it("an empty explicit override is an error, like an empty env value", () => {
+    // One variable, one interpretation: "" is an error for the option too,
+    // never "unset".
+    expect(() => resolveTarballCacheDir("")).toThrow(CacheDirError);
   });
 });

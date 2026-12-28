@@ -14,7 +14,8 @@
  * - symlinks are resolved (`fs.realpathSync.native`) so the path used is the
  *   real path a write lands on, not a link someone can repoint later;
  * - the path must be a directory, or creatable (some existing directory is an
- *   ancestor); a path under a file is refused;
+ *   ancestor and no dangling symlink is in the way); a path under a file is
+ *   refused;
  * - when the directory is created here, it gets owner-only permissions
  *   (`0o700`), so another user cannot read or pre-seed what Flama writes.
  *
@@ -25,7 +26,7 @@
  * code 2 at startup rather than falling back to a default.
  */
 
-import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 
@@ -81,19 +82,31 @@ function resolveSymlinks(target: string): string {
 /**
  * True when `path` is creatable: some existing ancestor is a directory.
  * Throws when the nearest existing ancestor is not a directory (a file in the
- * way) or nothing exists at all.
+ * way) or nothing exists at all. A dangling symlink among the ancestors is
+ * refused by name: `mkdirSync` would then fail with a raw ENOENT deep down.
  */
 function assertCreatable(path: string, label: string): void {
   let ancestor = dirname(path);
   for (;;) {
-    let stats;
+    let entry;
     try {
-      stats = statSync(ancestor);
+      entry = lstatSync(ancestor);
     } catch {
-      stats = undefined;
+      entry = undefined;
     }
-    if (stats !== undefined) {
-      if (!stats.isDirectory()) {
+    if (entry !== undefined) {
+      if (entry.isSymbolicLink()) {
+        // `lstat` sees the link itself; only `stat` tells whether its target
+        // is actually there. A dangling link must be refused, not created
+        // through.
+        try {
+          statSync(ancestor);
+        } catch {
+          throw new CacheDirError(
+            `${label}: cannot be created, dangling symlink in the path: ${ancestor}`,
+          );
+        }
+      } else if (!entry.isDirectory()) {
         throw new CacheDirError(`${label}: cannot be created, a file is in the way: ${ancestor}`);
       }
       return;
@@ -136,6 +149,17 @@ export function validateCacheDir(raw: string, label = "FLAMA_CACHE_DIR"): string
     throw new CacheDirError(`${label}: points to a file, not a directory: ${resolved}`);
   }
   if (stats === undefined) {
+    // The path does not exist for `stat`. If `lstat` sees it anyway, it is a
+    // dangling symlink: creating it would fail with a raw EEXIST (or ENOENT
+    // through the link). Refuse it here, where the value is still named.
+    try {
+      lstatSync(resolved);
+      throw new CacheDirError(`${label}: points to a dangling symlink: ${resolved}`);
+    } catch (error) {
+      if (error instanceof CacheDirError) {
+        throw error;
+      }
+    }
     assertCreatable(resolved, label);
   }
   return resolved;
@@ -152,9 +176,17 @@ export function validateCacheDir(raw: string, label = "FLAMA_CACHE_DIR"): string
 export function ensureCacheDir(raw: string, label = "FLAMA_CACHE_DIR"): string {
   const resolved = validateCacheDir(raw, label);
   if (!existsSync(resolved)) {
-    // `recursive` applies the mode to every directory it creates, so the
-    // whole chain Flama adds is owner-only; existing directories keep theirs.
-    mkdirSync(resolved, { recursive: true, mode: CACHE_DIR_MODE });
+    try {
+      // `recursive` applies the mode to every directory it creates, so the
+      // whole chain Flama adds is owner-only; existing directories keep theirs.
+      mkdirSync(resolved, { recursive: true, mode: CACHE_DIR_MODE });
+    } catch (error) {
+      // Dangling symlinks are refused during validation; this wrap catches
+      // anything else creation can hit (permissions, a race), so the CLI
+      // still names the problem instead of "unexpected error".
+      const reason = error instanceof Error ? error.message : String(error);
+      throw new CacheDirError(`${label}: cannot be created: ${reason}`);
+    }
   }
   return resolved;
 }

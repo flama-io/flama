@@ -101,11 +101,13 @@ export interface TarballCache {
  * read-only location surfaces as a degraded cache rather than a thrown error
  * here.
  *
- * @param cacheDir Explicit override, usually from resolver options.
+ * @param cacheDir Explicit override, usually from resolver options. An empty
+ *   string is an error, the same answer an empty `FLAMA_CACHE_DIR` value gets:
+ *   one variable, one interpretation.
  * @returns An absolute path to the tarball cache directory.
  */
 export function resolveTarballCacheDir(cacheDir?: string): string {
-  if (cacheDir !== undefined && cacheDir !== "") {
+  if (cacheDir !== undefined) {
     return validateCacheDir(cacheDir, "cacheDir option");
   }
   const fromEnv = cacheDirFromEnv();
