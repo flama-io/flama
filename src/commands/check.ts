@@ -84,6 +84,7 @@ import {
 } from "../core/check-journal.js";
 import {
   buildPartialReport,
+  packageKey,
   unfinishedFromJournal,
   NEVER_REACHED,
   type JournalEntry,
@@ -615,14 +616,17 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     // The packages that finished already have their report; the journal holds the
     // ones that did not, including the answers of the package the run died on.
     const remaining = detected.changes.filter(
-      (change) => !packages.some((entry) => entry.change.name === change.name),
+      (change) => !packages.some((entry) => packageKey(entry.change) === packageKey(change)),
     );
     return unfinishedFromJournal({ entries: journal.recorded(), changes: remaining, reason });
   };
   const guard = installCheckCrashGuard((reason) => {
     writeErr(`${reason}\n`);
+    // The same shape the run would have printed had it got that far: a machine
+    // reading `--json` gets JSON on a crash too, and a person watching a
+    // cancelled job gets the report they would have read.
     writeOut(
-      renderCheckJson(
+      (flags.json === true ? renderCheckJson : renderCheckReport)(
         buildPartialReport({
           ecosystem: ecosystem.id,
           baseRef: flags.base,

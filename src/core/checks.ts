@@ -43,7 +43,11 @@ import type {
  *
  * Defined in `core/check-budgets.ts`, which is where they are enforced.
  */
-export { CHECK_MEMORY_LIMIT_MB, CHECK_TIMEOUT_MS } from "./check-budgets.js";
+export {
+  CHECK_MEMORY_LIMIT_ENV,
+  CHECK_TIMEOUT_MS,
+  defaultMemoryLimitBytes,
+} from "./check-budgets.js";
 import { withCheckBudgets } from "./check-budgets.js";
 
 /** How long the API comparison may take, and its retry budget. */
@@ -68,9 +72,10 @@ export interface CheckContext {
   /**
    * How much memory one check may use before it is reported as `unknown`.
    *
-   * Defaults to {@link CHECK_MEMORY_LIMIT_MB} megabytes of heap. A check that
-   * crosses it is stopped and reported `unknown`: a run that fills the machine's
-   * memory ends without a report at all.
+   * Defaults to {@link defaultMemoryLimitBytes}: the runtime's heap ceiling,
+   * or `FLAMA_CHECK_MEMORY_MB` when that says otherwise. A check that crosses it
+   * is stopped and reported `unknown`: a run that fills the machine's memory
+   * ends without a report at all.
    */
   readonly checkMemoryLimitBytes?: number;
   /**

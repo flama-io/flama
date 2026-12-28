@@ -13,6 +13,13 @@
  * an uncaught exception arrives, buffered output would be lost with it. It
  * reports once — a run that is dying twice is still one run — and hands back to
  * the process afterwards, exiting with the code of a run that did not finish.
+ *
+ * A synchronous write is not necessarily a whole write. When stdout is a pipe —
+ * the normal case in CI, where another process reads the run's report — the
+ * descriptor is non-blocking and `writeSync` writes only what fits. A report
+ * big enough to need more than one write therefore arrives cut in half, and half
+ * a JSON report is worse than none: it parses as nothing at all. So every write
+ * here loops until all of it is out.
  */
 
 import { writeSync } from "node:fs";
@@ -81,9 +88,38 @@ export function installCheckCrashGuard(
   };
 }
 
+/** How many times a full-but-unwritable pipe is given a chance to drain. */
+export const WRITE_ATTEMPTS = 1000;
+
+/**
+ * Writes all of `text` to a file descriptor, unbuffered.
+ *
+ * `writeSync` writes part of the buffer and reports how much when the descriptor
+ * cannot take the rest at once, so this keeps writing from where it stopped.
+ * `EAGAIN` means the pipe is full and its reader has not caught up; it will,
+ * unless the reader is gone, which is why the retrying is bounded. Any other
+ * error — a closed pipe, a bad descriptor — ends the write: there is nowhere left
+ * to put the rest of the report.
+ */
+export function writeAllSync(fd: number, text: string): void {
+  const bytes = Buffer.from(text, "utf8");
+  let written = 0;
+  let attempts = 0;
+  while (written < bytes.length) {
+    try {
+      const count = writeSync(fd, bytes, written, bytes.length - written);
+      if (count <= 0) break;
+      written += count;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (code !== "EAGAIN" || ++attempts > WRITE_ATTEMPTS) break;
+    }
+  }
+}
+
 /** Writes the report to the process's own streams, unbuffered. */
 export function writeOut(text: string): void {
-  writeSync(1, text);
+  writeAllSync(1, text);
 }
 
 /** Writes a note to the process's stderr, unbuffered. */

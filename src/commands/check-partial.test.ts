@@ -17,8 +17,8 @@ import type { JournalEntry } from "./check-partial.js";
 import type { PackageChange } from "../core/lockfile-diff.js";
 import type { CheckId, CheckResult, CheckStatus } from "../types.js";
 
-/** One changed package. */
-function change(name: string): PackageChange {
+/** One changed package, in the root lockfile unless another is named. */
+function change(name: string, lockfilePath = "package-lock.json"): PackageChange {
   return {
     name,
     kind: "changed",
@@ -27,7 +27,7 @@ function change(name: string): PackageChange {
     workspace: false,
     fromVersion: "1.0.0",
     toVersion: "1.1.0",
-    lockfilePath: "package-lock.json",
+    lockfilePath,
     alias: undefined,
     integrityChanged: true,
   };
@@ -101,6 +101,26 @@ describe("turning a journal back into unfinished packages", () => {
     expect(unfinished[0]?.recorded.map((entry) => entry.check)).toEqual(["api-surface"]);
     // A package the run never reached is not the same as one it started.
     expect(unfinished[1]?.recorded).toEqual([]);
+    expect(unfinished[1]?.reason).toBe(NEVER_REACHED);
+  });
+
+  it("keeps the same package in two lockfiles apart", () => {
+    const root = change("left-pad");
+    const nested = change("left-pad", "node_modules/left-pad/package-lock.json");
+    const entries: JournalEntry[] = [
+      { name: "left-pad", change: nested, result: answer("api-surface", "pass") },
+    ];
+
+    const unfinished = unfinishedFromJournal({ entries, changes: [root, nested], reason: REASON });
+
+    // Keying on the name alone would collapse the two copies into one package and
+    // lose whichever answers belonged to the other.
+    expect(unfinished).toHaveLength(2);
+    expect(unfinished.map((entry) => entry.change.lockfilePath)).toEqual([
+      "node_modules/left-pad/package-lock.json",
+      "package-lock.json",
+    ]);
+    expect(unfinished[0]?.recorded.map((entry) => entry.check)).toEqual(["api-surface"]);
     expect(unfinished[1]?.reason).toBe(NEVER_REACHED);
   });
 

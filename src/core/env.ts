@@ -140,6 +140,30 @@ export function buildTestTimeoutMs(env: NodeJS.ProcessEnv = process.env): number
   return parsed;
 }
 
+/**
+ * How much heap one check may use, in megabytes, or `undefined` for the default.
+ *
+ * The default is the runtime's own heap ceiling less headroom (see
+ * `check-budgets.ts`), which is the right number for most machines; this is the
+ * override for when it is not — a container whose memory limit is far below the
+ * ceiling Node reports would otherwise be killed by the kernel before the
+ * watchdog in the process could say anything. Must be a positive number.
+ *
+ * Read through the literal name, as everywhere else here, so the scan in
+ * `env-example.test.ts` sees it.
+ */
+export function checkMemoryLimitMb(env: NodeJS.ProcessEnv = process.env): number | undefined {
+  const raw = trimmedValue(env["FLAMA_CHECK_MEMORY_MB"]);
+  if (raw === undefined) {
+    return undefined;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return undefined;
+  }
+  return parsed;
+}
+
 /** A string that is present and not whitespace-only, or `undefined`. */
 function trimmedValue(value: string | undefined): string | undefined {
   if (value === undefined) {

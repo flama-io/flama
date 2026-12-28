@@ -9,19 +9,48 @@
  * memory can end without a report at all, which is worse than a report that
  * names the check it could not finish.
  *
- * Both limits are enforced from this process. A check that overruns keeps
- * running in the background — JavaScript gives no way to stop a running
- * function — but its answer is never reported, so nothing it eventually
- * produces can be mistaken for a check that finished.
+ * Both limits are enforced from this process, which is a limit worth stating
+ * plainly. A check that is one long synchronous call — compiling a large app is
+ * — blocks the very timers that would catch it, so the watchdog can only act
+ * once control returns; and a check that reaches the runtime's memory ceiling is
+ * aborted by the runtime, which runs no handler at all. So the budget is the
+ * first line, not the last: every result is appended to the journal as it is
+ * earned (`core/check-journal.ts`) and every write of the report is a synchronous
+ * one (`commands/check-crash-guard.ts`), so a run that is killed for any of these
+ * reasons still leaves the answers it had. What is stopped in the background is
+ * never reported: a check that overran its budget has not been checked.
  */
 
+import { getHeapStatistics } from "node:v8";
+
+import { checkMemoryLimitMb } from "./env.js";
 import type { CheckCategory, CheckId, CheckOverrun, CheckResult } from "../types.js";
 
 /** How long a single check may take before it is reported as `unknown`. */
 export const CHECK_TIMEOUT_MS = 300_000;
 
-/** How much memory one check may use before it is reported as `unknown`. */
-export const CHECK_MEMORY_LIMIT_MB = 2048;
+/**
+ * The environment variable that sets how much memory one check may use, in
+ * megabytes.
+ *
+ * The default is derived from the runtime's heap ceiling rather than fixed, so
+ * the knob is for the case where that ceiling is the wrong number: a container
+ * with a 512 MB limit whose Node reports a far higher ceiling would be
+ * OOM-killed by the kernel long before any in-process watchdog could fire, and
+ * the report would be lost with the process. Read through the literal name in
+ * `core/env.ts`, like every other variable, so `.env.example` stays honest.
+ */
+export const CHECK_MEMORY_LIMIT_ENV = "FLAMA_CHECK_MEMORY_MB";
+
+/**
+ * How much of the runtime's heap ceiling the memory budget leaves free.
+ *
+ * Not the whole ceiling: the check that overran is still running, and the run
+ * still has to assemble and print its report. A budget equal to the ceiling
+ * would make the run itself the thing that gets killed at the moment the
+ * watchdog fires.
+ */
+const MEMORY_HEADROOM_RATIO = 0.9;
 
 /** How often a running check's memory use is sampled. */
 export const CHECK_MEMORY_SAMPLE_MS = 250;
@@ -33,7 +62,10 @@ export interface CheckBudget {
    * absent or `undefined`, because a caller that has no opinion passes `undefined`.
    */
   readonly timeoutMs?: number | undefined;
-  /** How much heap the check may use, in bytes. */
+  /**
+   * How much heap the check may use, in bytes. Defaults to
+   * {@link defaultMemoryLimitBytes}, which reads the runtime's own ceiling.
+   */
   readonly memoryLimitBytes?: number;
   /** How often memory is sampled while the check runs. */
   readonly sampleIntervalMs?: number;
@@ -63,16 +95,18 @@ export async function withCheckBudgets(
   run: () => Promise<CheckResult>,
 ): Promise<CheckResult> {
   const timeoutMs = budget.timeoutMs ?? CHECK_TIMEOUT_MS;
-  const memoryLimitBytes = budget.memoryLimitBytes ?? CHECK_MEMORY_LIMIT_MB * 1024 * 1024;
+  const memoryLimitBytes = budget.memoryLimitBytes ?? defaultMemoryLimitBytes();
   const sampleIntervalMs = budget.sampleIntervalMs ?? CHECK_MEMORY_SAMPLE_MS;
   const memoryUsage = budget.memoryUsage ?? processMemoryUsage;
   const schedule = budget.setSampleInterval ?? defaultInterval;
 
   let exceeded: CheckOverrun | undefined;
   let stopSampling: (() => void) | undefined;
+  // Held out here rather than inside the promise so the `finally` can clear it:
+  // a timer that outlives its check keeps firing at whatever runs next.
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const stopped = new Promise<never>((_resolve, reject) => {
-    const timeout = setTimeout(() => settle("timeout"), timeoutMs);
-    timeout.unref?.();
+    timer = setTimeout(() => settle("timeout"), timeoutMs);
     const sampler = schedule(() => {
       if (memoryUsage().heapUsed > memoryLimitBytes) {
         settle("memory");
@@ -108,7 +142,29 @@ export async function withCheckBudgets(
     };
   } finally {
     stopSampling?.();
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
+}
+
+/**
+ * The per-check memory budget in bytes: {@link CHECK_MEMORY_LIMIT_ENV} when it
+ * holds a usable number, otherwise the runtime's heap ceiling minus headroom.
+ *
+ * A fixed number of megabytes is wrong in both directions. Node started with
+ * `--max-old-space-size=512` can never reach a 2 GB budget, so the watchdog
+ * would never fire and the runtime would kill the process instead; a container
+ * with a 1 GB limit would be OOM-killed long before a 2 GB budget was reached.
+ * Reading the ceiling makes the watchdog agree with the runtime that is actually
+ * there, and the variable is there for when it does not.
+ */
+export function defaultMemoryLimitBytes(env: NodeJS.ProcessEnv = process.env): number {
+  const megabytes = checkMemoryLimitMb(env);
+  if (megabytes !== undefined) {
+    return Math.floor(megabytes * 1024 * 1024);
+  }
+  return Math.floor(getHeapStatistics().heap_size_limit * MEMORY_HEADROOM_RATIO);
 }
 
 /** Whether an error is the runtime running out of memory. */

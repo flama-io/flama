@@ -8,12 +8,15 @@
  * that nothing is left running behind a check that has finished.
  */
 
+import { getHeapStatistics } from "node:v8";
+
 import { describe, expect, it } from "vitest";
 
 import { CHECK_DEFINITIONS } from "./checks.js";
 import {
-  CHECK_MEMORY_LIMIT_MB,
+  CHECK_MEMORY_LIMIT_ENV,
   CHECK_TIMEOUT_MS,
+  defaultMemoryLimitBytes,
   withCheckBudgets,
   type CheckBudget,
 } from "./check-budgets.js";
@@ -122,8 +125,36 @@ describe("the memory limit", () => {
     expect(result.overrun).toBeUndefined();
   });
 
-  it("defaults the limit to a sane number of megabytes", () => {
-    expect(CHECK_MEMORY_LIMIT_MB).toBeGreaterThan(0);
+  it("takes its limit from the runtime's heap ceiling, minus headroom", () => {
+    const limit = defaultMemoryLimitBytes({});
+    expect(limit).toBeGreaterThan(0);
+    expect(limit).toBeLessThanOrEqual(getHeapStatistics().heap_size_limit);
+  });
+
+  it("lets FLAMA_CHECK_MEMORY_MB say otherwise, in megabytes", () => {
+    expect(defaultMemoryLimitBytes({ [CHECK_MEMORY_LIMIT_ENV]: "512" })).toBe(512 * 1024 * 1024);
+  });
+
+  it("ignores a variable that is not a positive number of megabytes", () => {
+    // A typo must not switch the watchdog off or hand a check an unbounded
+    // budget; the runtime's own ceiling is the answer then.
+    const fallback = defaultMemoryLimitBytes({});
+    for (const value of ["", "   ", "0", "-5", "big", "1.5.2"]) {
+      expect(defaultMemoryLimitBytes({ [CHECK_MEMORY_LIMIT_ENV]: value })).toBe(fallback);
+    }
+  });
+
+  it("holds a hanging check open until its budget fires, then clears the timer", async () => {
+    // A budget timer that is unref'd lets the event loop drain, and a process
+    // that exits with no report at all is what the budget exists to prevent. So
+    // the timer holds the loop open while the check runs — and it is cleared
+    // once the check is answered, so nothing keeps firing behind it.
+    const timeouts = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+    const before = timeouts();
+    const result = await withCheckBudgets(ID, CATEGORY, { timeoutMs: 5 }, hangs());
+
+    expect(result.overrun).toBe("timeout");
+    expect(timeouts()).toBeLessThanOrEqual(before);
   });
 });
 

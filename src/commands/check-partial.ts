@@ -41,6 +41,19 @@ export interface UnfinishedPackage {
 export const NEVER_REACHED = "the run stopped before this package was checked";
 
 /**
+ * What tells two packages of a run apart.
+ *
+ * The name alone is not enough: one lockfile can hold the same package twice —
+ * `node_modules/left-pad` and `node_modules/a/node_modules/left-pad` — and a
+ * report keyed by name would merge their answers and drop one of the two entries
+ * out of the report altogether. The lockfile path is the identity of an instance,
+ * so the pair of them is the identity of a package.
+ */
+export function packageKey(change: Pick<PackageChange, "name" | "lockfilePath">): string {
+  return `${change.lockfilePath}\u0000${change.name}`;
+}
+
+/**
  * Fills in the checks that never answered.
  *
  * @param recorded The results the run has, in any order.
@@ -109,24 +122,29 @@ export function unfinishedFromJournal(input: {
   changes: readonly PackageChange[];
   reason: string;
 }): UnfinishedPackage[] {
-  const planned = new Set(input.changes.map((change) => change.name));
-  const byName = new Map<string, UnfinishedPackage>();
+  const planned = new Set(input.changes.map((change) => packageKey(change)));
+  const byKey = new Map<string, UnfinishedPackage>();
   for (const entry of input.entries) {
-    if (!planned.has(entry.name)) continue;
-    const existing = byName.get(entry.name);
+    const key = packageKey(entry.change);
+    if (!planned.has(key)) continue;
+    const existing = byKey.get(key);
     if (existing === undefined) {
-      byName.set(entry.name, { change: entry.change, recorded: [entry.result], reason: input.reason });
+      byKey.set(key, {
+        change: entry.change,
+        recorded: [entry.result],
+        reason: input.reason,
+      });
       continue;
     }
-    byName.set(entry.name, {
+    byKey.set(key, {
       ...existing,
       recorded: [...existing.recorded, entry.result],
     });
   }
   const rest = input.changes
-    .filter((change) => !byName.has(change.name))
+    .filter((change) => !byKey.has(packageKey(change)))
     .map((change) => ({ change, recorded: [] as readonly CheckResult[], reason: NEVER_REACHED }));
-  return [...byName.values(), ...rest];
+  return [...byKey.values(), ...rest];
 }
 
 /** What {@link buildPartialReport} needs: what finished, and how the run ended. */
