@@ -21,22 +21,30 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 A run that dies half way through still owes a report, and a check that cannot finish still owes an
 answer. Three rules cover it:
 
-- **Every check runs under a budget.** A check may take at most five minutes and use at most 2 GB
-  of heap. A check that crosses either limit is reported `unknown` with the reason, and its JSON
-  result carries an `overrun` field — `"timeout"` or `"memory"` — so a machine reader does not have
-  to parse the sentence. JavaScript gives no way to stop a running function, so a check that
-  overruns keeps running in the background, but its answer is never reported: a check that overran
-  its budget has not been checked, and says so.
+- **Every check runs under a budget.** A check may take at most five minutes, and at most the heap
+  this machine actually gives Node minus 10% headroom — or the number `FLAMA_CHECK_MEMORY_MB` names,
+  for a container whose memory limit is far below what Node reports (see
+  [Configuration](configuration.md)). A check that crosses either limit is reported `unknown` with
+  the reason, and its JSON result carries an `overrun` field — `"timeout"` or `"memory"` — so a
+  machine reader does not have to parse the sentence. JavaScript gives no way to stop a running
+  function, and a check that reaches the runtime's own memory ceiling is aborted by the runtime,
+  which runs no handler at all; so the budget is the first line rather than the last, and a check
+  that overruns keeps running in the background with its answer never reported. A check that
+  overran its budget has not been checked, and says so.
 - **Every result is written down as it is earned.** Each check's answer is appended to a journal
   file the moment it finishes, so a run that dies mid-way still leaves the answers of the checks
   before it. The journal is thrown away when the run finishes normally. A journal that cannot be
   created is not a reason to fail a run — the run checks everything and prints its report, it just
   cannot be read back after a crash.
 - **A dying run still prints a report.** A run cut short — by an error, a `SIGTERM`, a `SIGINT`, an
-  uncaught exception or an unhandled rejection — writes a valid report before it leaves: the
-  packages it finished, and for the rest, `unknown` with the reason it stopped, naming the check it
-  never reached for packages it never started. Unfinished checks are never counted as passes, and a
-  partial run is always `review` and always exits `2`: a half-finished run has proven nothing.
+  uncaught exception or an unhandled rejection — writes a valid report before it leaves, in the shape
+  it was asked for (`--json` gives JSON, otherwise the human report), and every byte of it is
+  written unbuffered so a full pipe cannot cut it in half. The report carries the packages it
+  finished, and for the rest, `unknown` with the reason it stopped, naming the check it never
+  reached for packages it never started. Unfinished checks are never counted as passes, and a
+  partial run is always `review` and always exits `2`: a half-finished run has proven nothing. A
+  kernel OOM kill is the one ending no handler can survive — which is why the journal is on disk
+  before the run gets near the limit.
 
 ## Packages that came or went
 
