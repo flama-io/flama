@@ -3,8 +3,25 @@
 An ecosystem is a way of publishing and installing packages, such as npm. Flama's policy, verdicts,
 report and exit codes are shared by all of them. An ecosystem supplies the parts that differ.
 
-Today there is one, `npm`, for JavaScript and TypeScript. The interface has only been used by that
-one implementation, so expect the second to change it. Open an issue before you start.
+Today there are two, `npm` for JavaScript and TypeScript and `python` for projects installed with
+`uv`. The interface has only been used by two implementations, so expect the second to change it.
+Open an issue before you start.
+
+### What `python` has so far
+
+The first step only, and deliberately so:
+
+- `detectChanges` reads `uv.lock` and reports which packages the pull request changed, with the
+  name, the version on each side, whether the project asks for it directly or reaches it through
+  another package, and whether it is for the development or the running project.
+- Every check answers `unknown` with the reason. Without a check the verdict is `inconclusive`,
+  which is the honest answer for a language nothing verifies yet.
+- The lockfile is read by the Python helper with `tomllib` (`helpers/python/uv_lock.py`). Reading
+  it installs, builds and runs nothing: not the packages, not the project.
+- A package that comes from git, a path or a workspace is not on PyPI, and the change says so
+  instead of naming a version to compare.
+- A lockfile that cannot be read, or that names a package nothing in the file depends on, comes
+  back `inconclusive` with what would settle it — never as an empty list of changes.
 
 ## The interface
 
@@ -41,6 +58,8 @@ helper: a small program in that language, in `helpers/<id>/`. `src/core/helper.t
 
 The Python helper needs Python 3.11 or newer and only its standard library. To add a question, write
 a function in a module next to `helpers/python/flama_helper.py` and add it to `QUESTIONS` there.
+`src/core/uv-lock-facts.ts` reads the answer of `read-uv-lock`, and the tests compare it with what
+`tomllib` says when read straight from the file (`src/core/uv-lock-changes.git.test.ts`).
 
 ## What each check has to establish
 

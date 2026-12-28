@@ -56,9 +56,7 @@ type ReadResult =
  * the project depends on, so a lockfile holding no project package is reported
  * rather than guessed at.
  */
-export async function detectUvLockChanges(
-  options: UvLockOptions,
-): Promise<ChangedPackagesResult> {
+export async function detectUvLockChanges(options: UvLockOptions): Promise<ChangedPackagesResult> {
   const cwd = resolve(options.cwd ?? process.cwd());
   const lockfile = options.lockfile ?? UV_LOCKFILE;
 
@@ -107,6 +105,8 @@ export async function detectUvLockChanges(
   return {
     outcome: "compared",
     lockfileVersion: head.value.facts.lockVersion,
+    // `blockersFor` has answered `inconclusive` for a change with no reach, so
+    // every change reaching here says what the project wants it for.
     changes: changes.filter(isReached).map(toPackageChange),
   };
 }
@@ -183,7 +183,7 @@ async function readBaseLockfile(text: string, lockfile: string): Promise<ReadRes
 /** Asks the helper for one lockfile, and turns its answer into entries. */
 async function readLockfile(lockfile: string, path: string): Promise<ReadResult> {
   const answer = await readUvLock(path);
-  if (!answer.ok || answer.facts === undefined) {
+  if (!answer.ok) {
     return {
       ok: false,
       blocker: { kind: "lockfile-unsupported", path: lockfile, detail: answer.reason },
@@ -193,13 +193,16 @@ async function readLockfile(lockfile: string, path: string): Promise<ReadResult>
 }
 
 /** A change whose lockfile says what the project wants it for. */
-function isReached(
-  change: UvLockChange,
-): change is UvLockChange & { readonly role: DependencyRole; readonly scope: DependencyScope } {
+type ReachedChange = UvLockChange & {
+  readonly role: DependencyRole;
+  readonly scope: DependencyScope;
+};
+
+function isReached(change: UvLockChange): change is ReachedChange {
   return change.role !== undefined && change.scope !== undefined;
 }
 
-function toPackageChange(change: UvLockChange): PackageChange {
+function toPackageChange(change: ReachedChange): PackageChange {
   return {
     name: change.name,
     kind: change.kind,
@@ -220,10 +223,7 @@ function toPackageChange(change: UvLockChange): PackageChange {
  * Manifests that differ between the base ref and the working tree, or `undefined`
  * when git could not answer — which is not the same as none.
  */
-async function changedManifests(
-  ref: string,
-  root: string,
-): Promise<readonly string[] | undefined> {
+async function changedManifests(ref: string, root: string): Promise<readonly string[] | undefined> {
   const changed = await gitChangedFiles(ref, root);
   if (!changed.ok) return undefined;
   return changed.value.filter((file) => /(?:^|\/)pyproject\.toml$/u.test(file));

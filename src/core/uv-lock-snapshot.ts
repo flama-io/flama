@@ -75,7 +75,10 @@ const ROLE_RANK: Record<DependencyRole, number> = { development: 0, optional: 1,
  * lowercased, and runs of `-`, `_` and `.` stand for one another.
  */
 export function normalizeName(name: string): string {
-  return name.trim().toLowerCase().replace(/[-_.]+/g, "-");
+  return name
+    .trim()
+    .toLowerCase()
+    .replace(/[-_.]+/g, "-");
 }
 
 /** Turns what the helper read into entries, and works out how each is used. */
@@ -86,8 +89,9 @@ export function toSnapshot(facts: UvLockFacts): UvLockSnapshot {
   for (const read of facts.packages) {
     const entry = toEntry(read);
     // Two tables that name the same package at the same version, from the same
-    // place, for the same markers, are one entry however many times the file
-    // writes them. uv does not write them, so a second copy is noise.
+    // place, for the same markers and pointing at the same bytes, are one entry
+    // however many times the file writes them. uv does not write them, so a
+    // second copy is noise.
     if (held.has(entry.identity)) continue;
     held.set(entry.identity, entry);
     reads.set(entry.identity, read);
@@ -130,7 +134,7 @@ function byNormalizedName(
 function toEntry(read: UvPackageFacts): UvLockEntry {
   const kind = read.source.kind;
   const locator = read.source.url ?? "";
-  const project = kind === "editable" || kind === "virtual";
+  const project = isProjectRoot(kind, locator);
   const markers = read.resolutionMarkers;
   return {
     name: read.name,
@@ -143,8 +147,8 @@ function toEntry(read: UvPackageFacts): UvLockEntry {
     markers,
     published: kind === "registry",
     project,
-    workspace: project && locator !== "" && locator !== ".",
-    identity: identityOf(read.name, read.version, kind, markers),
+    workspace: kind === "editable" || kind === "virtual" ? !project : false,
+    identity: identityOf(read.name, read.version, kind, markers, read),
     label:
       `${read.name}@${read.version ?? "no version"}` +
       (markers.length > 0 ? ` (${markers.join(" and ")})` : ""),
@@ -154,19 +158,44 @@ function toEntry(read: UvPackageFacts): UvLockEntry {
   };
 }
 
-/** The name of an entry: what two lockfiles have to agree on for it to be one entry. */
+/**
+ * Whether a source is the project the lockfile belongs to rather than a package of it.
+ *
+ * uv writes the root project as `virtual = "."` or `editable = "."`, depending on
+ * whether the project is packaged; its workspace members get the same two sources
+ * with a path. Both are the project's own code, but only the root is where the
+ * dependency walk starts.
+ */
+function isProjectRoot(kind: string, locator: string): boolean {
+  return (kind === "editable" || kind === "virtual") && (locator === "" || locator === ".");
+}
+
+/**
+ * The name of an entry: what two lockfiles have to agree on for it to be one entry.
+ *
+ * What it points at belongs in there as well as its name and version. A git entry
+ * moving to another commit and a version whose bytes changed are both changes a
+ * pull request made, and an identity that only held the name and the version would
+ * call the two files the same and report nothing at all. `diffUvLocks` then pairs
+ * the two entries by the resolution they were made for and reports the move.
+ */
 function identityOf(
   name: string,
   version: string | undefined,
   kind: string,
   markers: readonly string[],
+  held: UvPackageFacts,
 ): string {
   const where = markers.length > 0 ? ` [${markers.join(", ")}]` : "";
-  return `${normalizeName(name)}@${version ?? "no version"} (${kind})${where}`;
+  const points = held.source.ref ?? held.artifact?.hash ?? "";
+  return `${normalizeName(name)}@${version ?? "no version"} (${kind})${where} ${points}`;
 }
 
 function allGroups(read: UvPackageFacts): readonly UvDependencyFacts[] {
-  return [...Object.values(read.optionalDependencies), ...Object.values(read.devDependencies)].flat();
+  return [
+    ...Object.values(read.optionalDependencies),
+    ...Object.values(read.devDependencies),
+  ].flat();
 }
 
 /**

@@ -136,7 +136,11 @@ function readPackage(entry: unknown): UvPackageFacts | undefined {
 }
 
 function readSource(value: unknown):
-  | { readonly kind: UvSourceKind; readonly url: string | undefined; readonly ref: string | undefined }
+  | {
+      readonly kind: UvSourceKind;
+      readonly url: string | undefined;
+      readonly ref: string | undefined;
+    }
   | undefined {
   if (value === null || typeof value !== "object") return undefined;
   const source = value as Record<string, unknown>;
@@ -154,10 +158,9 @@ function readSource(value: unknown):
 }
 
 /** `"invalid"` is a third answer: the value is there but its shape is wrong. */
-function readArtifact(value: unknown):
-  | { readonly url: string; readonly hash: string | undefined }
-  | undefined
-  | "invalid" {
+function readArtifact(
+  value: unknown,
+): { readonly url: string; readonly hash: string | undefined } | undefined | "invalid" {
   if (value === null || value === undefined) return undefined;
   if (typeof value !== "object") return "invalid";
   const artifact = value as Record<string, unknown>;
@@ -184,7 +187,9 @@ function readDependencies(value: unknown): readonly UvDependencyFacts[] | undefi
   return edges;
 }
 
-function readGroups(value: unknown): Readonly<Record<string, readonly UvDependencyFacts[]>> | undefined {
+function readGroups(
+  value: unknown,
+): Readonly<Record<string, readonly UvDependencyFacts[]>> | undefined {
   if (value === undefined) return {};
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const groups: Record<string, readonly UvDependencyFacts[]> = {};

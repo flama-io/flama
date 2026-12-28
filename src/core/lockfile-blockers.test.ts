@@ -38,7 +38,7 @@ const BLOCKERS: readonly [LockfileBlocker, RegExp][] = [
   ],
   [
     { kind: "unpublishable-dependency", names: ["tool", "other"] },
-    /tool, other come from a git or file source/,
+    /tool, other come from a git, path or workspace source/,
   ],
 ];
 

@@ -4,11 +4,12 @@ import { posix } from "node:path";
 
 import type { Ecosystem } from "./ecosystem.js";
 import { npm } from "./npm.js";
+import { python } from "./python.js";
 
 export type { Ecosystem } from "./ecosystem.js";
 
 /** Every supported ecosystem. The first one is the default. */
-export const ECOSYSTEMS: readonly [Ecosystem, ...Ecosystem[]] = [npm];
+export const ECOSYSTEMS: readonly [Ecosystem, ...Ecosystem[]] = [npm, python];
 
 /**
  * The ecosystem a lockfile belongs to, decided by its file name.

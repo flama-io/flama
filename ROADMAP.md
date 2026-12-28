@@ -16,7 +16,8 @@ an issue.
 
 ## More languages
 
-- Python first, then others by demand. Each one is an
+- Python: `uv.lock` is read and its changes reported. Nothing is checked yet, so every check answers
+  `unknown`. Then others by demand. Each one is an
   [ecosystem](docs/adding-an-ecosystem.md): the verdicts, policy and report stay the same.
 
 ## Hardening
