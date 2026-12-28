@@ -187,6 +187,27 @@ function blockers(project: TsProject): readonly TsCompileProblem[] {
   return problems;
 }
 
+/**
+ * The source files a program is built over: the app's own, plus the ones the
+ * projects `references` link to.
+ *
+ * TypeScript follows an `import` of a linked project into its sources, so a
+ * program that left them out would report a module that builds locally as
+ * missing, and a type error inside the linked project would go unseen.
+ * `allowJs` is the app's setting for its own files and for the linked ones
+ * alike: handed over by name, a `.js` file the compiler will not read is an
+ * error about the config rather than a file that is silently absent.
+ */
+function compileRoots(project: TsProject, appDir: string): readonly string[] {
+  const covered = [
+    ...project.includedFiles,
+    ...project.referencedFiles.filter((file) => file.included).map((file) => file.file),
+  ];
+  return covered
+    .filter((file) => project.compilerOptions.allowJs || languageOf(file) !== "javascript")
+    .map((file) => join(appDir, file));
+}
+
 /** Opens the app's program, or says why it could not. */
 export function openTsCompileProgram(request: TsCompileRequest): TsCompileProgramOpen {
   const appDir = resolve(request.appDir);
@@ -208,11 +229,7 @@ export function openTsCompileProgram(request: TsCompileRequest): TsCompileProgra
     };
   }
 
-  // TypeScript passes over the JavaScript an `include` covers unless `allowJs` is
-  // on. Handed over by name, the same file is an error about the config.
-  const roots = project.includedFiles
-    .filter((file) => project.compilerOptions.allowJs || languageOf(file) !== "javascript")
-    .map((file) => join(appDir, file));
+  const roots = compileRoots(project, appDir);
   if (roots.length === 0) {
     return {
       status: "problem",

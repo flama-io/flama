@@ -630,7 +630,7 @@ describe("typed problems", () => {
     },
   );
 
-  it("reports project references", () => {
+  it("reports a reference that reaches outside the app directory", () => {
     const project = loadTsProject(
       app({
         ...typescriptApp,
@@ -638,14 +638,31 @@ describe("typed problems", () => {
       }),
     );
 
+    // Only this directory is copied and compiled, so a project next door is not
+    // checked: saying so is the difference between "nothing broke" and "nothing
+    // was looked at", and the report has to make the second one clear.
     expect(project.problems).toHaveLength(1);
     expect(project.problems[0]).toMatchObject({
       kind: "project-references",
       file: "tsconfig.json",
     });
     expect(project.problems[0]?.reason).toContain("../lib");
+    expect(project.problems[0]?.reason).toContain("outside the app directory");
   });
 
+  it("never calls a linked project read when its config is not there", () => {
+    const project = loadTsProject(
+      app({
+        ...typescriptApp,
+        "tsconfig.json": JSON.stringify({ references: [{ path: "./packages/lib" }] }),
+        "packages/lib/src/index.ts": "export const lib = 1;\n",
+      }),
+    );
+
+    expect(project.problems.map(({ kind }) => kind)).toEqual(["project-references"]);
+    expect(project.problems[0]?.reason).toContain("./packages/lib");
+    expect(project.referencedFiles).toEqual([]);
+  });
   it.skipIf(!permissionsAreEnforced())(
     "reports an unreadable source file and keeps it in the list",
     () => {
@@ -735,3 +752,94 @@ describe("a config named by the caller", () => {
 function typescriptAppFixture(): Readonly<Record<string, string>> {
   return { "src/index.ts": "export const index = 1;\n" };
 }
+
+describe("a monorepo linked through project references", () => {
+  /** A root app over `src` that links two packages, the second one to the first. */
+  function monorepo(): Record<string, string> {
+    const projectConfig = JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] });
+    return {
+      ...typescriptAppFixture(),
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true },
+        include: ["src"],
+        references: [{ path: "./packages/beta" }],
+      }),
+      "packages/alpha/tsconfig.json": projectConfig,
+      "packages/alpha/src/index.ts": "export const alpha = 1;\n",
+      "packages/beta/tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true },
+        include: ["src"],
+        references: [{ path: "../alpha" }],
+      }),
+      "packages/beta/src/index.ts":
+        'import { alpha } from "../alpha/src/index";\nexport const beta = alpha;\n',
+      "packages/beta/src/legacy.js": "export const legacy = 1;\n",
+    };
+  }
+
+  it("reads every linked project, however deep the chain goes", () => {
+    const project = loadTsProject(app(monorepo()));
+
+    // `beta` is what the root names, and `alpha` is what `beta` names: a chain is
+    // followed all the way, so a break in either project is a break of this app.
+    expect(namesOf(project.root, project.referencedFiles)).toEqual([
+      "packages/alpha/src/index.ts",
+      "packages/beta/src/index.ts",
+      "packages/beta/src/legacy.js",
+    ]);
+    // Each linked project claims its own files under its own `tsconfig.json`:
+    // `allowJs` is off there, so `legacy.js` is found but not compiled.
+    expect(project.referencedFiles.map((file) => [file.file, file.included])).toEqual([
+      ["packages/alpha/src/index.ts", true],
+      ["packages/beta/src/index.ts", true],
+      ["packages/beta/src/legacy.js", false],
+    ]);
+    // They are not the root app's own sources: its `include` is `src`.
+    expect(project.includedFiles).toEqual(["src/index.ts"]);
+    expect(project.problems).toEqual([]);
+  });
+
+  it("stops at a project it has already read, however the references cycle", () => {
+    const root = app({
+      ...typescriptAppFixture(),
+      "tsconfig.json": JSON.stringify({
+        include: ["src"],
+        references: [{ path: "./packages/beta" }],
+      }),
+      "packages/beta/tsconfig.json": JSON.stringify({
+        include: ["src"],
+        references: [{ path: "../alpha" }],
+      }),
+      "packages/beta/src/index.ts": "export const beta = 1;\n",
+      "packages/alpha/tsconfig.json": JSON.stringify({
+        include: ["src"],
+        references: [{ path: "../beta" }],
+      }),
+      "packages/alpha/src/index.ts": "export const alpha = 1;\n",
+    });
+
+    expect(namesOf(root, loadTsProject(root).referencedFiles)).toEqual([
+      "packages/alpha/src/index.ts",
+      "packages/beta/src/index.ts",
+    ]);
+  });
+
+  it("leaves a project the root config already covers out of the linked list", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({
+        include: ["src", "packages"],
+        references: [{ path: "./packages/beta" }],
+      }),
+      "src/index.ts": "export const index = 1;\n",
+      "packages/beta/tsconfig.json": JSON.stringify({ include: ["src"] }),
+      "packages/beta/src/index.ts": "export const beta = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    // One program over the app roots each file once: the root already compiles
+    // `packages/beta`, so listing it as a linked project as well would name it twice.
+    expect(project.referencedFiles).toEqual([]);
+    expect(project.includedFiles).toContain("packages/beta/src/index.ts");
+  });
+});

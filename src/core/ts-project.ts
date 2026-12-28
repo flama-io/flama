@@ -19,6 +19,14 @@
  * are never the app's source — the file discovery `app-usage.ts` provides says
  * which files those are, and it is the same list used here.
  *
+ * A project that links others through tsconfig `references` is read the way
+ * `tsc --build` reads it: each linked project is walked in its own directory and
+ * claimed by its own `tsconfig.json`, and the files it claims come back as
+ * `referencedFiles` rather than being dropped or re-rooted. A reference that
+ * cannot be read — no `tsconfig.json` there, or one outside the app directory —
+ * comes back as a problem naming it, so the app is never reported as checked
+ * when a linked project was not.
+ *
  * Parsing only: the config is parsed, the sources are parsed, and nothing in
  * the app or in `node_modules` is run.
  */
@@ -36,6 +44,7 @@ import {
   toAppPath,
   UNREADABLE_COMPILER_OPTIONS,
   type TsConfigRead,
+  type TsReferencedProject,
 } from "./ts-config-read.js";
 
 export { type ImportResolution, resolveImport } from "./ts-import-resolution.js";
@@ -158,6 +167,13 @@ export interface TsProject {
   readonly tsConfigPath: string | undefined;
   /** Every app source file, including ones the config does not include. */
   readonly files: readonly TsProjectFile[];
+  /**
+   * The sources of the projects `references` links to, each read under its own
+   * `tsconfig.json` and marked the same way. A file the app's own config
+   * already covers stays out of this list, so a program over the app roots each
+   * file once.
+   */
+  readonly referencedFiles: readonly TsProjectFile[];
   /** The subset of `files` the config's own `include`/`files` covers. */
   readonly includedFiles: readonly string[];
   readonly compilerOptions: TsCompilerOptions;
@@ -256,6 +272,51 @@ function readSource(
 }
 
 /**
+ * The sources of the projects this app links to through `references`.
+ *
+ * Every one is read the way `tsc --build` would read it: the project's own
+ * directory is walked with this repository's rules, and *its* `tsconfig.json`
+ * says which of those files belong to it. A file the app's own config already
+ * claims — a package compiled straight from the root as well — is left out here.
+ *
+ * The walk cannot truncate anything the app has not already reported: a linked
+ * project sits inside the app directory, whose own walk runs first and turns a
+ * truncated tree into a `source-tree-limit` problem that stops the compile.
+ */
+function referencedSourceFiles(
+  appRoot: string,
+  coveredByApp: ReadonlySet<string>,
+  projects: readonly TsReferencedProject[],
+): readonly TsProjectFile[] {
+  const files: TsProjectFile[] = [];
+  const seen = new Set<string>();
+  for (const project of projects) {
+    const directory = dirname(project.configPath);
+    const { files: discovered } = collectSourceFiles(directory);
+    const covered = new Set(
+      filesCoveredByConfig(
+        discovered,
+        project.rawConfig,
+        directory,
+        project.compilerOptions.allowJs,
+        project.compilerOptions.outDir,
+      ),
+    );
+    for (const absolutePath of discovered) {
+      if (coveredByApp.has(absolutePath) || seen.has(absolutePath)) continue;
+      seen.add(absolutePath);
+      files.push({
+        file: toAppPath(appRoot, absolutePath),
+        absolutePath,
+        language: languageOf(absolutePath) ?? "typescript",
+        included: covered.has(absolutePath),
+      });
+    }
+  }
+  return files.sort((left, right) => left.file.localeCompare(right.file));
+}
+
+/**
  * Reads the app's TypeScript project.
  *
  * Never throws for what is wrong with the app: a missing, unreadable, malformed
@@ -288,6 +349,7 @@ export function loadTsProject(root: string, options: TsProjectOptions = {}): TsP
       isTypeScript: false,
       tsConfigPath: undefined,
       files: [],
+      referencedFiles: [],
       includedFiles: [],
       compilerOptions: UNREADABLE_COMPILER_OPTIONS,
       problems: [],
@@ -309,6 +371,7 @@ export function loadTsProject(root: string, options: TsProjectOptions = {}): TsP
       rawConfig: undefined,
       compilerOptions: UNREADABLE_COMPILER_OPTIONS,
       configPath: undefined,
+      referencedProjects: [],
       problems: [problem("tsconfig-missing", missingPath(appRoot, missing), reason)],
     };
   }
@@ -344,6 +407,7 @@ export function loadTsProject(root: string, options: TsProjectOptions = {}): TsP
     isTypeScript: true,
     tsConfigPath,
     files,
+    referencedFiles: referencedSourceFiles(appRoot, covered, read.referencedProjects),
     includedFiles: files.filter((file) => file.included).map((file) => file.file),
     compilerOptions: read.compilerOptions,
     problems: [...problems].sort(

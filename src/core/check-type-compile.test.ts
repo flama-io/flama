@@ -125,6 +125,39 @@ function workingTree(dependencies: readonly string[]): string {
   return tree;
 }
 
+/**
+ * A throwaway working tree holding a monorepo: a root app over `src` whose
+ * `tsconfig.json` links `packages/beta`, and `packages/beta` links `packages/alpha`
+ * in its turn. `widget` is what the linked packages import.
+ */
+function monorepoTree(): string {
+  const tree = mkdtempSync(join(tmpdir(), "flama-type-compile-monorepo-"));
+  tempDirs.push(tree);
+  cpSync(join(FIXTURES, "monorepo"), tree, { recursive: true });
+  writeFileSync(
+    join(tree, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "ts-compile-fixture-monorepo",
+        version: "1.0.0",
+        private: true,
+        dependencies: { widget: "^1.0.0" },
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  writeFileSync(
+    join(tree, "package-lock.json"),
+    `${JSON.stringify(
+      { name: "ts-compile-fixture-monorepo", lockfileVersion: 3, packages: {} },
+      null,
+      2,
+    )}\n`,
+  );
+  return tree;
+}
+
 function contextFor(tree: string, name = "widget", baseRef = "main"): CheckContext {
   return {
     change: change(name),
@@ -516,5 +549,46 @@ describe("what the check leaves behind", () => {
     expect(listing(tree)).toBe(before);
     expect(readdirSync(workRoot)).toEqual([]);
     expect(readFileSync(join(tree, "package.json"), "utf8")).toContain("ts-compile-fixture-app");
+  });
+});
+
+describe("the compile check on a monorepo linked through project references", () => {
+  it("names the file in the package the break is in, not the app's", async () => {
+    const tree = monorepoTree();
+    const options = shared({
+      sides: { base: { widget: "v1" }, pr: { widget: "v2" } },
+      packages: ["widget"],
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    // The break is `render("node")` in `packages/beta`, which links the package
+    // that declares `render`: the report has to point inside that package, with the
+    // path as it reads from the repository root.
+    expect(result.status).toBe("fail");
+    const breaking = (result.findings ?? []).filter((found) => found.status === "breaking");
+    expect(breaking.map((found) => found.locations.join())).toEqual([
+      "packages/beta/src/index.ts:7",
+    ]);
+    const reasons = breaking[0]?.reasons.join(" ") ?? "";
+    expect(reasons).toContain("widget");
+  });
+
+  it("is unknown when a linked project's config cannot be read", async () => {
+    const tree = monorepoTree();
+    // `packages/beta` links `../alpha`, and `alpha`'s config is gone: Flama cannot
+    // read what that project's types say, so it cannot say anything about the app.
+    rmSync(join(tree, "packages", "alpha", "tsconfig.json"));
+    const options = shared({
+      sides: sameSides("v1"),
+      packages: ["widget"],
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    expect(result.status).toBe("unknown");
+    expect(result.evidence + result.reasons?.join(" ")).toContain("packages/beta/tsconfig.json");
+    expect(result.evidence + result.reasons?.join(" ")).toContain("../alpha");
+    expect(result.findings ?? []).toEqual([]);
   });
 });

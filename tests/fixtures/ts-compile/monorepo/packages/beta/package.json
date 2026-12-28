@@ -1,0 +1,10 @@
+{
+  "name": "@mono/beta",
+  "version": "1.0.0",
+  "private": true,
+  "references": [
+    {
+      "path": "../alpha"
+    }
+  ]
+}

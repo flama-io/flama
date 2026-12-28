@@ -11,7 +11,6 @@ an issue.
 ## More JavaScript and TypeScript projects
 
 - Read `pnpm-lock.yaml` and `yarn.lock`.
-- Support monorepos that use TypeScript project references.
 - Install, build and test once per pull request instead of once per changed package.
 
 ## More languages

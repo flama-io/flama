@@ -41,12 +41,13 @@ The app is the directory you run `flama check` from. Flama looks there, then in 
 directories, for the nearest `tsconfig.json`, and uses that file — not a default it invented — to
 decide which files are the app's source and how its imports resolve:
 
-| What the config holds               | What Flama does with it                                                                                                                                           |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `include`, `exclude`, `files`       | They decide the source list. A file the app does not compile is not Flama's business.                                                                             |
-| `paths` (with or without `baseUrl`) | Import shortcuts such as `@/orders` or `@scope/orders` resolve the way they do for the app. Without a `baseUrl` they are read against the config's own directory. |
-| `extends`                           | The options come from the file it extends, and that file is followed.                                                                                             |
-| `compilerOptions`                   | Applied as they are, including `strict`, `jsx` and `moduleResolution`.                                                                                            |
+| What the config holds               | What Flama does with it                                                                                                                                                                                                                                 |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `include`, `exclude`, `files`       | They decide the source list. A file the app does not compile is not Flama's business.                                                                                                                                                                   |
+| `paths` (with or without `baseUrl`) | Import shortcuts such as `@/orders` or `@scope/orders` resolve the way they do for the app. Without a `baseUrl` they are read against the config's own directory.                                                                                       |
+| `extends`                           | The options come from the file it extends, and that file is followed.                                                                                                                                                                                   |
+| `references`                        | The linked projects are read with their own `tsconfig.json` and compiled alongside the app's sources, so a break inside one is reported in that project's own files. A reference that cannot be read makes the check `inconclusive` rather than a pass. |
+| `compilerOptions`                   | Applied as they are, including `strict`, `jsx` and `moduleResolution`.                                                                                                                                                                                  |
 
 Two things it deliberately does **not** do:
 
@@ -151,7 +152,8 @@ code states it:
 | `has a setting TypeScript refuses: … (TSxxxx); fix it, because the app's project cannot be read until then`                                                                                                                                       | Fix that setting. Until the config can be read, the app's project cannot.                                                                                                         |
 | `does not exist, though \`extends\` names \`X\` — create it or point \`extends\` at a config that exists; until then the inherited compiler options and \`paths\` are unknown`                                                                    | Create the file, or point `extends` at a config that exists. Until then the options and `paths` it inherits are unknown.                                                          |
 | `cannot be read: …. Its \`extends\` names …`                                                                                                                                                                                                      | The target exists but is not a readable config (a directory, or unreadable). Fix it.                                                                                              |
-| `declares N project reference(s) (…); Flama loads one project at a time, so the sources of a linked project are not in this list`                                                                                                                 | Run the check in the directory holding the `tsconfig.json` of the project that changed. See _What this does not do_ below.                                                        |
+| `a project reference to \`X\` has no readable \`tsconfig.json\` there — Flama cannot read that project's types, so it cannot say what it makes of this app's`                                                                                     | Create that project's `tsconfig.json`, or point `references` at a project that exists. Until it can be read, Flama cannot say what the linked project makes of the app.           |
+| `a project reference to \`X\` sits outside the app directory, where Flama compiles this directory's files only`                                                                                                                                   | Run the check in a directory that holds both projects, so the linked one is compiled with its own sources.                                                                        |
 | `no node_modules directory was found at or above the app, so its imports cannot resolve and every import would be reported as broken`                                                                                                             | Install the app's dependencies first.                                                                                                                                             |
 | `TypeScript cannot parse this file: … (TSxxxx); nothing in it was checked`                                                                                                                                                                        | Fix the syntax, or take the file out of the project. Usually the file needs a newer compiler than the one Flama ships.                                                            |
 | `could not be parsed (…); nothing in it was checked` / `could not be read (…); it stays listed as app source, but nothing in it was checked`                                                                                                      | Fix the permissions or the encoding of that file.                                                                                                                                 |
@@ -310,11 +312,6 @@ findings are pinned in `src/core/check-type-compile.test.ts`.
 
 ## What this does not do
 
-- **Monorepos with several linked projects.** Flama loads one project at a time. When the
-  `tsconfig.json` it found declares project references, it says so and reports the linked projects'
-  sources as not loaded, because an answer about one project of a reference graph is not an answer
-  about the graph. Run the check in the directory holding the `tsconfig.json` of the project that
-  changed.
 - **TypeScript inside Vue, Svelte or Angular single-file components.** A `.vue` or `.svelte` file is
   not TypeScript source: the `<script>` block inside it is not compiled, and types used only there
   are not checked. Plain `.ts`/`.tsx` files are.

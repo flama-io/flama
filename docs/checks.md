@@ -139,7 +139,7 @@ TypeScript Flama ships rather than the one in your `node_modules`. An app it can
 reports `inconclusive` with the reason and how to fix it, never a pass it did not earn.
 
 See [`docs/typescript.md`](typescript.md) for what it checks, every reason it can come back
-`inconclusive`, real output, and the limits (monorepos with linked projects, Vue/Svelte components,
+`inconclusive`, real output, and the limits (Vue/Svelte components,
 compiler upgrades).
 
 ## Build and test
