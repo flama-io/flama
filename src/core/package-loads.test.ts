@@ -210,7 +210,8 @@ function project(answer: (request: RunRequest) => number | undefined) {
   return { cwd, context, commands, options: { runCommand, readBaseFile, env: process.env } };
 }
 
-describe.skipIf(!isolated)("a real load", () => {
+// In CI these must run: they are what proves that a load has no network.
+describe.skipIf(!isolated && process.env["CI"] === undefined)("a real load", () => {
   const packages = (files: Record<string, string>): string =>
     tree(Object.fromEntries(Object.entries(files).map(([k, v]) => [`node_modules/${k}`, v])));
   const run = (root: string, what: PackageLoad): Promise<LoadOutcome> =>

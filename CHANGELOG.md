@@ -20,7 +20,7 @@ breaking changes.
   compared.
 - `build-test` also loads the packages the project imports on both versions, without network. One that
   loads on the base branch and not on the pull request makes the upgrade `breaking`. This needs Linux
-  with user namespaces; elsewhere nothing is loaded.
+  with user namespaces, which GitHub's runners block by default; without them nothing is loaded.
 
 ## 0.1.0 (2026-12-27)
 
