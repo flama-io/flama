@@ -127,7 +127,7 @@ export function judgeCoverageResult(input: {
     ]);
   }
 
-  const prIndex = indexCoverage(pr.coverageDir, name);
+  const prIndex = indexCoverage(pr.coverageDir, name, pr.appDir);
   const base = input.base;
   // Asymmetric on purpose. The PR side is judged on its *recorded coverage*, so a
   // test suite that ran and then failed still leaves coverage of what it managed
@@ -137,7 +137,8 @@ export function judgeCoverageResult(input: {
   // deleted.
   const baseUsable =
     base !== undefined && !runDidNotFinish(base.result) && base.result.exitCode === 0;
-  const baseIndex = base === undefined ? undefined : indexCoverage(base.coverageDir, name);
+  const baseIndex =
+    base === undefined ? undefined : indexCoverage(base.coverageDir, name, base.appDir);
 
   const measured = input.inScope.map((unit) =>
     judgeUnit(unit, input.scannedCurrent, input.scannedBase, prIndex, baseIndex, baseUsable),

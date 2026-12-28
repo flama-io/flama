@@ -12,7 +12,15 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -107,6 +115,34 @@ function versionSource(root: string, name: string, source: string): string {
 }
 
 describe("coverage Node actually writes", () => {
+  it("does not count another program's copy of the package", () => {
+    const root = temp();
+    const { appDir } = installedApp(root);
+    // npm ships its own `semver`, `chalk` and more, and records coverage as well
+    // when it starts the tests.
+    const npm = installedApp(join(root, "npm"));
+    const coverageDir = join(root, "coverage");
+    mkdirSync(coverageDir, { recursive: true });
+
+    runNode(npm.appDir, coverageDir, `require(${JSON.stringify(npm.file)}).used();`);
+
+    expect(indexCoverage(coverageDir, "dep", npm.appDir).scripts.size).toBe(1);
+    expect(indexCoverage(coverageDir, "dep", appDir).scripts.size).toBe(0);
+  });
+
+  it("finds the package when the application folder is behind a symbolic link", () => {
+    const root = temp();
+    const { appDir } = installedApp(root);
+    const link = join(root, "link");
+    symlinkSync(appDir, link);
+    const coverageDir = join(root, "coverage");
+    mkdirSync(coverageDir, { recursive: true });
+
+    runNode(link, coverageDir, `require("dep/lib/index.js").used();`);
+
+    expect(indexCoverage(coverageDir, "dep", link).scripts.has("lib/index.js")).toBe(true);
+  });
+
   it("tells a function the tests called from one they did not", () => {
     const root = temp();
     const { appDir, file } = installedApp(root);
@@ -115,7 +151,7 @@ describe("coverage Node actually writes", () => {
 
     runNode(appDir, coverageDir, `require(${JSON.stringify(file)}).used();`);
 
-    const index = indexCoverage(coverageDir, "dep");
+    const index = indexCoverage(coverageDir, "dep", appDir);
     expect(index.scripts.has("lib/index.js")).toBe(true);
     // The source that ran is the source on disk; anything else would make every
     // offset suspect.
@@ -163,7 +199,7 @@ describe("coverage Node actually writes", () => {
     );
 
     expect(countDumps(coverageDir)).toBeGreaterThanOrEqual(2);
-    const index = indexCoverage(coverageDir, "dep");
+    const index = indexCoverage(coverageDir, "dep", appDir);
     const source = DEP_SOURCE;
     expect(
       unitCoverage(index.scripts, "lib/index.js", source.length, functionUnit(source, "used"))
@@ -195,7 +231,7 @@ describe("coverage Node actually writes", () => {
     mkdirSync(coverageDir, { recursive: true });
     runNode(appDir, coverageDir, `require(${JSON.stringify(file)});`);
 
-    const index = indexCoverage(coverageDir, "dep");
+    const index = indexCoverage(coverageDir, "dep", appDir);
     const source = DEP_SOURCE;
     for (const change of changes) {
       expect(
@@ -236,7 +272,7 @@ describe("coverage Node actually writes", () => {
     mkdirSync(coverageDir, { recursive: true });
     runNode(appDir, coverageDir, `require(${JSON.stringify(file)}).used();`);
 
-    const index = indexCoverage(coverageDir, "dep");
+    const index = indexCoverage(coverageDir, "dep", appDir);
     expect(index.scripts.get("lib/index.js")?.length).toBe(source.length);
     expect(
       unitCoverage(index.scripts, "lib/index.js", source.length, functionUnit(source, "used"))
@@ -256,7 +292,7 @@ describe("coverage Node actually writes", () => {
 
     runNode(appDir, coverageDir, `require("node:path").join("a", "b");`);
 
-    const index = indexCoverage(coverageDir, "dep");
+    const index = indexCoverage(coverageDir, "dep", appDir);
     expect(index.scripts.has("lib/index.js")).toBe(false);
     expect(
       unitCoverage(

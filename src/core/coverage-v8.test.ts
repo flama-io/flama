@@ -112,6 +112,7 @@ describe("V8 coverage of a package", () => {
     const index = indexCoverage(
       coverageDir([dump(path, script, [{ start: 0, end: script.length, count: 3 }])]),
       "lib",
+      "/tmp/app",
     );
 
     expect(unitCoverage(index.scripts, "index.js", script.length, unit(script, 0))).toEqual({
@@ -125,6 +126,7 @@ describe("V8 coverage of a package", () => {
     const index = indexCoverage(
       coverageDir([dump(path, script, [{ start: 0, end: 5, count: 3 }])]),
       "lib",
+      "/tmp/app",
     );
 
     expect(unitCoverage(index.scripts, "index.js", script.length, unit(script, 10))).toEqual({
@@ -138,6 +140,7 @@ describe("V8 coverage of a package", () => {
     const index = indexCoverage(
       coverageDir([dump(path, script, [{ start: 0, end: script.length, count: 0 }])]),
       "lib",
+      "/tmp/app",
     );
 
     expect(unitCoverage(index.scripts, "index.js", script.length, unit(script, 0))).toEqual({
@@ -146,7 +149,7 @@ describe("V8 coverage of a package", () => {
   });
 
   it("treats a package the run never touched as unknown, not as absent", () => {
-    const index = indexCoverage(coverageDir([]), "lib");
+    const index = indexCoverage(coverageDir([]), "lib", "/tmp/app");
 
     expect(index.scripts.size).toBe(0);
     expect(index.readable).toBe(0);
@@ -161,6 +164,7 @@ describe("V8 coverage of a package", () => {
     const index = indexCoverage(
       coverageDir([dump(path, bundled, [{ start: 0, end: bundled.length, count: 1 }])]),
       "lib",
+      "/tmp/app",
     );
 
     const verdict = unitCoverage(index.scripts, "index.js", script.length, unit(script, 0));
@@ -186,7 +190,7 @@ describe("V8 coverage of a package", () => {
       "utf8",
     );
 
-    const index = indexCoverage(dir, "lib");
+    const index = indexCoverage(dir, "lib", "/tmp/app");
 
     expect(index.readable).toBe(2);
     expect(unitCoverage(index.scripts, "index.js", script.length, unit(script, 0)).state).toBe(
@@ -209,6 +213,7 @@ describe("V8 coverage of a package", () => {
     const index = indexCoverage(
       coverageDir([dump(path, script, [{ start: 20, end: script.length - 1, count: 0 }])]),
       "lib",
+      "/tmp/app",
     );
 
     expect(unitCoverage(index.scripts, "index.js", script.length, topLevelUnit(script))).toEqual({
@@ -223,7 +228,11 @@ describe("V8 coverage of a package", () => {
   it("says a module whose top level never ran left its top-level code unrun", () => {
     const script = 'const VERSION = "1.0.0";\nfunction fn() { return 1; }\n';
     const path = join("/tmp/app", "node_modules", "lib", "index.js");
-    const index = indexCoverage(coverageDir([dump(path, script, [], { count: 0 })]), "lib");
+    const index = indexCoverage(
+      coverageDir([dump(path, script, [], { count: 0 })]),
+      "lib",
+      "/tmp/app",
+    );
 
     expect(unitCoverage(index.scripts, "index.js", script.length, topLevelUnit(script))).toEqual({
       state: "not-run",
@@ -233,7 +242,7 @@ describe("V8 coverage of a package", () => {
   it("cannot claim a top-level unit ran when the dump has no top level", () => {
     const script = 'const VERSION = "1.0.0";\nfunction fn() { return 1; }\n';
     const path = join("/tmp/app", "node_modules", "lib", "index.js");
-    const index = indexCoverage(coverageDir([dump(path, script, [], "none")]), "lib");
+    const index = indexCoverage(coverageDir([dump(path, script, [], "none")]), "lib", "/tmp/app");
 
     const verdict = unitCoverage(index.scripts, "index.js", script.length, topLevelUnit(script));
 
@@ -257,7 +266,7 @@ describe("V8 coverage of a package", () => {
       "utf8",
     );
 
-    const index = indexCoverage(dir, "lib");
+    const index = indexCoverage(dir, "lib", "/tmp/app");
 
     expect(unitCoverage(index.scripts, "index.js", script.length, topLevelUnit(script))).toEqual({
       state: "run",
@@ -274,7 +283,7 @@ describe("V8 coverage of a package", () => {
     const path = join("/tmp/app", "node_modules", "lib", "index.js");
     // Node reports the source's length in code units, which is what a length
     // check against the file has to be compared to.
-    const index = indexCoverage(coverageDir([dump(path, script, [])]), "lib");
+    const index = indexCoverage(coverageDir([dump(path, script, [])]), "lib", "/tmp/app");
 
     expect(index.scripts.get("index.js")?.length).toBe(script.length);
     expect(unitCoverage(index.scripts, "index.js", script.length, topLevelUnit(script))).toEqual({
@@ -285,7 +294,7 @@ describe("V8 coverage of a package", () => {
   it("counts a dump it cannot read as unreadable rather than as nothing", () => {
     const dir = coverageDir(["{ this is not json"]);
 
-    const index = indexCoverage(dir, "lib");
+    const index = indexCoverage(dir, "lib", "/tmp/app");
 
     expect(index.readable).toBe(0);
     expect(index.unreadable).toBe(1);
@@ -297,7 +306,7 @@ describe("V8 coverage of a package", () => {
       result: [{ scriptId: "2", url: "node:internal/process/task_queues", functions: [] }],
     };
 
-    const index = indexCoverage(coverageDir([notAFile, dump(path, "x", [])]), "lib");
+    const index = indexCoverage(coverageDir([notAFile, dump(path, "x", [])]), "lib", "/tmp/app");
 
     expect([...index.scripts.keys()]).toEqual(["index.js"]);
   });

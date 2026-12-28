@@ -32,7 +32,7 @@
  * Both cases above are *unmapped*, and unmapped counts as uncovered.
  */
 
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -201,8 +201,18 @@ export function packageRelative(path: string, packageName: string): string | und
  *
  * Dumps from every process are merged: a range counts as run when any dump
  * recorded a non-zero count for it.
+ *
+ * Only files inside `appDir` count. The test command is usually started by npm,
+ * which records coverage too and brings its own copies of common packages
+ * (`semver`, `chalk`, `debug`): npm running its copy says nothing about the
+ * project's tests.
  */
-export function indexCoverage(directory: string, packageName: string): CoverageIndex {
+export function indexCoverage(
+  directory: string,
+  packageName: string,
+  appDir: string,
+): CoverageIndex {
+  const roots = [appDir, realPath(appDir)].map((root) => root + sep);
   const scripts = new Map<string, ScriptRecord>();
   let unreadable = 0;
   let readable = 0;
@@ -223,7 +233,7 @@ export function indexCoverage(directory: string, packageName: string): CoverageI
     readable += 1;
     for (const dump of dumps) {
       const path = scriptPath(dump.url);
-      if (path === undefined) continue;
+      if (path === undefined || !roots.some((root) => path.startsWith(root))) continue;
       const relativePath = packageRelative(path, packageName);
       if (relativePath === undefined) continue;
       const existing = scripts.get(relativePath);
@@ -250,6 +260,15 @@ export function indexCoverage(directory: string, packageName: string): CoverageI
   }
 
   return { scripts, unreadable, readable };
+}
+
+/** The path without symbolic links, which is how Node names a loaded file. */
+function realPath(path: string): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    return path;
+  }
 }
 
 /** The larger of two counts, where either may be "never recorded". */

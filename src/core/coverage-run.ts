@@ -190,7 +190,8 @@ async function runSide(
     command: "npm",
     args: installArgs,
     cwd: appDir,
-    env: childEnv,
+    // Not recorded: installing is npm's work, not the tests'.
+    env: childEnvironment(env),
     timeoutMs,
   });
   if (install.exitCode !== 0 || install.timedOut || install.crashed) {
