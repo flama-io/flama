@@ -1,4 +1,6 @@
 import { verifyUpgrade } from "./analyzer.js";
+import { categoryOf } from "./check-categories.js";
+import { installRequiredResult, needsInstall } from "./install-support.js";
 import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
 import type { SharedWork } from "./shared-work.js";
 import { assessApiUse, type ApiUse } from "./api-usage.js";
@@ -22,6 +24,7 @@ import type {
   CheckId,
   CheckResult,
   CoverageReport,
+  EcosystemId,
   VerificationResult,
 } from "../types.js";
 
@@ -61,6 +64,14 @@ export interface CheckContext {
   readonly baseRef: string;
   /** Directory the checks run from. */
   readonly cwd: string;
+  /**
+   * The package ecosystem the run is about. Checks that need an installed
+   * `node_modules` tree use it to decide whether Flama can install here at all;
+   * without it the ecosystem is npm, which Flama does install.
+   */
+  readonly ecosystem?: EcosystemId;
+  /** The lockfile the run compares, as a path or a name; npm's when it is not given. */
+  readonly lockfile?: string | undefined;
   /** Called for progress messages, which go to stderr. */
   readonly log: (message: string) => void;
   /** npm registry base URL override, for tests and private mirrors. */
@@ -216,8 +227,17 @@ export async function runChecks(
   only?: (definition: CheckDefinition) => boolean,
 ): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
+  const ecosystem = context.ecosystem ?? "npm";
   for (const definition of CHECK_DEFINITIONS) {
     if (only !== undefined && !only(definition)) continue;
+    // A check that resolves the package through `node_modules` cannot run in an
+    // ecosystem Flama cannot install in: it says `unknown` with the reason, and
+    // never runs against a tree that is not there.
+    if (needsInstall(definition.id, ecosystem)) {
+      context.log(`checking ${definition.id}: ${definition.summary}`);
+      results.push(installRequiredResult(definition.id, ecosystem));
+      continue;
+    }
     const runner = overrides[definition.id] ?? definition.run;
     context.log(`checking ${definition.id}: ${definition.summary}`);
     const result =
@@ -295,28 +315,6 @@ function describeChange(change: BreakingChange): string {
   return change.category === "renamed"
     ? `${change.previousName} -> ${change.newName}`
     : change.symbol;
-}
-
-/** The category a check id belongs to. */
-export function categoryOf(id: CheckId): CheckResult["category"] {
-  switch (id) {
-    case "api-surface":
-    case "app-usage":
-    case "type-compile":
-      return "compatibility";
-    case "build-test":
-      return "build-test";
-    case "reachability":
-      return "reachability";
-    case "build-output":
-      return "build-output";
-    case "coverage":
-      return "coverage";
-    case "trust":
-      return "trust";
-    case "pr-contents":
-      return "pr-contents";
-  }
 }
 
 /**

@@ -89,6 +89,42 @@ Flama checks only where they come from (trust), marks them `not compared on this
 them by name. The verdict is about the packages that can be compared. If you ship to another system
 than the one your CI runs on, run Flama there too.
 
+## pnpm repositories
+
+A repository with a `pnpm-lock.yaml` and no `package-lock.json` is read as a pnpm repository: the
+changed packages come from that lockfile, and Flama never installs into it. With no `--lockfile` the
+repository decides, taking the lockfiles in registry order, so a checkout holding both is an npm run;
+`--lockfile` overrides it. The lockfile versions read are pnpm 8's v6 and
+pnpm 9+'s v9; workspaces are followed through the importers, and a dependency's peer-suffixed
+variants (`1.0.0(react@18.2.0)`) are reported once, as one package. A lockfile version Flama does
+not read makes the run `inconclusive` with the reason, not "nothing changed", and a `pnpm-lock.yaml`
+that cannot be parsed is `inconclusive` too. Nor is one whose importer depends on a version nothing in
+the file satisfies: that dependency set is unknown, and guessing the highest version in the file would
+name a set the lockfile never recorded. Newer pnpm writes the file with a document of its own
+first and the project's after a `---`; the last document is the project's lockfile. A future pnpm is
+expected to write v13 as JSON with trailing commas: reading it is not done yet, and it is reported as
+a version Flama does not read rather than as a file it could not parse.
+
+What is in the file is read as it is. Every peer variant of one version belongs to that version, so a
+package with two of them keeps the dependencies of both. An alias — `typescript57` declared as
+`npm:typescript@5.7` — is the package it resolved to (`typescript@5.7.3`), read at that version rather
+than at the highest one in the file. And the two sides are matched by package: a version present on
+each side is that one package, unchanged, so a move from two versions to two other versions is
+reported as what moved and not as one package changed and another removed.
+
+Which checks still answer in a pnpm repository depends on whether they need an installed
+`node_modules` tree, and Flama only knows how to install npm's (`npm ci`):
+
+- `api-surface`, `trust` and `pr-contents` read the registry, the published tarball and the
+  repository, and resolve nothing through `node_modules`. They answer the same under pnpm.
+- `type-compile`, `app-usage`, `build-test`, `reachability`, `build-output` and `coverage` read the
+  application's installed tree — `reachability` and `build-output` copy the application and `npm ci`
+  it, and `app-usage` typechecks the app and runs its own command. Under pnpm Flama does not run any
+  of them: each answers `unknown` with the reason that it needs an installed pnpm tree Flama cannot
+  install. They never pass or fail on a tree it did not look at.
+- With `--lockfile` naming a `package-lock.json` in a pnpm repository the run is npm's again, and
+  these checks run as usual — the gate follows the ecosystem the named lockfile belongs to.
+
 ## API surface
 
 1. **Detect the installed version.** Flama reads the version actually installed in your
@@ -335,8 +371,8 @@ This check decides whether the pull request itself is
 something a bot may merge. It reads the merge policy from `.flama.json` at
 the **base ref** — the policy a pull request edits is not the policy that judges
 it, and a policy Flama cannot read is an error, not a default — and then looks
-at what the pull request carries: only `package.json`, `package-lock.json` and
-`.snyk` are mergeable; in `package.json` only dependency versions and
+at what the pull request carries: only `package.json`, `.snyk` and the
+lockfile that Flama compares are mergeable, so a second lockfile beside it is a review; in `package.json` only dependency versions and
 `overrides` may move; and a `.snyk` that gains an `ignore` rule, or one that
 contradicts itself, is a review. `reportOnly: true` in that policy is a launch
 mode: the run reports what it would have decided and never says `merge`, so a

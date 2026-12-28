@@ -52,14 +52,22 @@ export interface LockfileEntry {
   readonly cpu: unknown;
 }
 
+/**
+ * The lockfile formats a snapshot may come from.
+ *
+ * npm writes 2 and 3; pnpm writes 6 and 9. A version outside this set is an
+ * unsupported-version result, never a snapshot.
+ */
+export type LockfileVersion = 2 | 3 | 6 | 9;
+
 /** A parsed lockfile: every installed instance, keyed by its path. */
 export interface LockfileSnapshot {
-  readonly lockfileVersion: 2 | 3;
+  readonly lockfileVersion: LockfileVersion;
   /** Keyed by the `packages` path; `""` is the project itself. */
   readonly entries: ReadonlyMap<string, LockfileEntry>;
 }
 
-/** Why a lockfile could not be read as a v2/v3 `package-lock.json`. */
+/** Why a lockfile could not be read as one this supports. */
 export type LockfileParseFailure =
   | { readonly ok: false; readonly kind: "unsupported-version"; readonly lockfileVersion: number }
   | { readonly ok: false; readonly kind: "malformed"; readonly detail: string };

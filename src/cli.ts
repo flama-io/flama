@@ -150,7 +150,7 @@ Examples:
     )
     .option(
       "--lockfile <path>",
-      "lockfile to compare, relative to the repository root (default: package-lock.json)",
+      "lockfile to compare, relative to the repository root (default: the first lockfile the repository has, package-lock.json before pnpm-lock.yaml)",
     )
     .option(
       "--registry <url>",

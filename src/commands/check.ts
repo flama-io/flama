@@ -67,7 +67,8 @@ import type {
   ChangedPackagesResult,
   PackageChange,
 } from "../core/lockfile-diff.js";
-import { categoryOf, type CheckContext, type CheckOverrides } from "../core/checks.js";
+import { categoryOf } from "../core/check-categories.js";
+import type { CheckContext, CheckOverrides } from "../core/checks.js";
 import { packagesForOtherMachines } from "../core/platform.js";
 import { SharedWork } from "../core/shared-work.js";
 import { ecosystemFor } from "../ecosystems/index.js";
@@ -134,7 +135,11 @@ export interface CheckFlags {
   readonly verbose?: boolean;
   /** Run no code of the project or its packages. */
   readonly inspectOnly?: boolean;
-  /** Lockfile path relative to the repository root. Defaults to `package-lock.json`. */
+  /**
+   * Lockfile path relative to the repository root. Defaults to the lockfile the
+   * repository has: the ecosystem's own first one (`package-lock.json` for npm,
+   * `pnpm-lock.yaml` for pnpm).
+   */
   readonly lockfile?: string;
   /** npm registry base URL a check may download from. */
   readonly registry?: string;
@@ -301,12 +306,15 @@ async function checkPackage(
   change: PackageChange,
   baseRef: string,
   cwd: string,
+  ecosystem: { readonly id: EcosystemId; readonly lockfile: string | undefined },
   deps: PackageCheckDeps,
 ): Promise<PackageCheckReport> {
   const context: CheckContext = {
     change,
     baseRef,
     cwd,
+    ecosystem: ecosystem.id,
+    lockfile: ecosystem.lockfile,
     policy: deps.policy,
     verbose: deps.verbose,
     inspectOnly: deps.inspectOnly,
@@ -478,7 +486,11 @@ function decisionRecord(
 export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): Promise<number> {
   const io = deps.io ?? DEFAULT_IO;
   const cwd = deps.cwd ?? process.cwd();
-  const ecosystem = ecosystemFor(flags.lockfile);
+  const ecosystem = ecosystemFor(flags.lockfile, cwd);
+  // The lockfile is named once here, so that what the ecosystem is and what the
+  // comparison reads cannot disagree: a `--lockfile` path is read by the ecosystem
+  // that owns it, and with no path it is the one the repository actually has.
+  const lockfile = flags.lockfile ?? ecosystem.lockfiles[0];
   const detect = deps.detect ?? ecosystem.detectChanges;
   const runChecksFor = deps.check ?? ecosystem.runChecks;
   const checkOverrides = deps.checkOverrides ?? {};
@@ -522,12 +534,13 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   const contents = await (deps.checkContents ?? checkPullRequestContents)({
     baseRef: flags.base,
     cwd,
+    lockfile,
   });
 
   const detected = await detect({
     baseRef: flags.base,
     cwd,
-    ...(flags.lockfile === undefined ? {} : { lockfile: flags.lockfile }),
+    ...(lockfile === undefined ? {} : { lockfile }),
   });
 
   if (detected.outcome === "inconclusive") {
@@ -653,27 +666,33 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
       current = recorded;
       io.stderr(`checking ${change.name} (${change.kind})...\n`);
       packages.push(
-        await checkPackage(change, flags.base, cwd, {
-          check: runChecksFor,
-          checkOverrides,
-          io,
-          verbose: flags.verbose ?? false,
-          inspectOnly: flags.inspectOnly ?? false,
-          allowUncoveredMerge,
-          policy,
-          shared,
-          packagesTogether,
-          installable: !otherMachines.has(change.lockfilePath),
-          record: (result) => {
-            recorded.push(result);
-            try {
-              journal?.record({ name: change.name, change, result });
-            } catch {
-              // A journal that cannot be written is not a reason to stop checking.
-            }
+        await checkPackage(
+          change,
+          flags.base,
+          cwd,
+          { id: ecosystem.id, lockfile },
+          {
+            check: runChecksFor,
+            checkOverrides,
+            io,
+            verbose: flags.verbose ?? false,
+            inspectOnly: flags.inspectOnly ?? false,
+            allowUncoveredMerge,
+            policy,
+            shared,
+            packagesTogether,
+            installable: !otherMachines.has(change.lockfilePath),
+            record: (result) => {
+              recorded.push(result);
+              try {
+                journal?.record({ name: change.name, change, result });
+              } catch {
+                // A journal that cannot be written is not a reason to stop checking.
+              }
+            },
+            ...(flags.registry === undefined ? {} : { registryUrl: flags.registry }),
           },
-          ...(flags.registry === undefined ? {} : { registryUrl: flags.registry }),
-        }),
+        ),
       );
     }
   } catch (error) {
