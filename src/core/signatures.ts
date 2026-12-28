@@ -29,6 +29,7 @@ import type {
 
 import type {
   ApiExport,
+  CallableConstant,
   ClassSignature,
   ConstantSignature,
   EnumSignature,
@@ -400,12 +401,63 @@ export function constantSignature(
   checker: ts.TypeChecker,
   context: RenderContext,
 ): ConstantSignature {
+  const callable = callableOf(declaration, checker, context);
   return {
     kind: "constant",
     name: declaration.getName(),
     valueType: renderType(declaration.getType(), checker, context),
     isMutable: !isConstDeclaration(declaration),
+    ...(callable === undefined ? {} : { callable }),
   };
+}
+
+/**
+ * How a constant is called, when its type is exactly one function.
+ *
+ * With overloads, type parameters or `new` there is more than one way to use
+ * it, and a parameter that cannot be read leaves the answer open. Then there is
+ * no answer here, and the constant is compared by its type as before.
+ */
+function callableOf(
+  declaration: VariableDeclaration,
+  checker: ts.TypeChecker,
+  context: RenderContext,
+): CallableConstant | undefined {
+  const type = declaration.getType();
+  const [signature, ...others] = type.getCallSignatures();
+  if (
+    signature === undefined ||
+    others.length > 0 ||
+    type.getConstructSignatures().length > 0 ||
+    signature.getTypeParameters().length > 0
+  ) {
+    return undefined;
+  }
+  let readable = true;
+  const own: RenderContext = {
+    ...context,
+    log: {
+      add: () => {
+        readable = false;
+      },
+    },
+  };
+  const parameters: Parameter[] = [];
+  for (const symbol of signature.getParameters()) {
+    const parameter = symbol.getValueDeclaration();
+    if (!Node.isParameterDeclaration(parameter)) return undefined;
+    parameters.push(parameterSignature(parameter, checker, own));
+  }
+  const returnType = renderType(signature.getReturnType(), checker, own);
+  const members: Record<string, string> = {};
+  for (const property of type.getProperties()) {
+    members[property.getName()] = renderRawType(
+      checker.getTypeOfSymbol(property.compilerSymbol),
+      checker,
+      own,
+    );
+  }
+  return readable ? { parameters, returnType, members } : undefined;
 }
 
 /** True when the variable is declared with `let`/`var` instead of `const`. */
