@@ -585,6 +585,13 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   // a reason to fail the run: the report is then assembled from what the run holds
   // in memory instead.
   const journal = openJournal(deps.journalPath);
+  // Named while the run is still alive, because the run that finds it is not:
+  // a check that fills the memory is aborted by the runtime without a handler, so
+  // nothing that run prints can point at the answers it left behind. This line is
+  // the only pointer, and it is written before any check can take the process down.
+  if (journal !== undefined) {
+    io.stderr(`recording check results in ${journal.path}\n`);
+  }
   let current: readonly CheckResult[] = [];
   let stoppedAt = 0;
   /** The packages the run had not finished: the one it stopped on, and those behind it. */

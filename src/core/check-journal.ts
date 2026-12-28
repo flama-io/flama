@@ -68,11 +68,22 @@ export function openResultJournalAt<T>(path: string): ResultJournal<T> {
  *
  * Used where the caller does not choose a location: every check run gets its own
  * journal, and a run that finishes normally throws its away, since its results
- * are in the report it printed.
+ * are in the report it printed. Throwing it away takes the folder with it, because
+ * the run made that folder for this journal alone; a caller-chosen path is left
+ * alone beyond its own file, since the folder around it belongs to whoever chose it.
  */
 export function openResultJournal<T>(): ResultJournal<T> {
   const directory = mkdtempSync(join(tmpdir(), "flama-check-"));
-  return openResultJournalAt<T>(join(directory, "results.jsonl"));
+  const journal = openResultJournalAt<T>(join(directory, "results.jsonl"));
+  return {
+    ...journal,
+    discard(): void {
+      journal.discard();
+      // Emptying a run's journal but leaving its folder behind would leave one
+      // `flama-check-XXXXXX` directory in the temp dir per run, for ever.
+      rmSync(directory, { recursive: true, force: true });
+    },
+  };
 }
 
 /**

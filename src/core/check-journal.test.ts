@@ -9,7 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join as joinPath } from "node:path";
+import { dirname, join as joinPath } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -63,6 +63,32 @@ describe("writing results as they finish", () => {
     expect(readResultJournal<Entry>(journal.path)).toEqual([{ name: "one", answer: "pass" }]);
     journal.discard();
     expect(existsSync(journal.path)).toBe(false);
+  });
+
+  it("throws away the folder a run made for its own journal", () => {
+    // A journal is one file in a folder the run created for it alone, so throwing
+    // the file away and leaving the folder would leave an empty flama-check-XXXXXX
+    // behind in the temp dir, one per run.
+    const journal = openResultJournal<Entry>();
+    const directory = dirname(journal.path);
+    journal.record({ name: "one", answer: "pass" });
+
+    journal.discard();
+
+    expect(existsSync(directory)).toBe(false);
+  });
+
+  it("leaves the folder a caller chose alone", () => {
+    // The other half of the rule: the folder around a caller-chosen path belongs to
+    // whoever chose it, so throwing a journal away may only take its own file.
+    const path = joinPath(tempDir(), "mine", "results.jsonl");
+    const journal = openResultJournalAt<Entry>(path);
+    journal.record({ name: "one", answer: "pass" });
+
+    journal.discard();
+
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(dirname(path))).toBe(true);
   });
 
   it("writes one result per line, so a killed run leaves whole results", () => {

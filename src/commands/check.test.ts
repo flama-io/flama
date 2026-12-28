@@ -488,7 +488,12 @@ describe("one changed package", () => {
       deps([change("left-pad")], () => allPass(), io),
     );
 
-    expect(io.err()).toContain("1 changed package since main\nchecking left-pad (changed)...\n");
+    // The journal is named on stderr between the two progress lines, and changes
+    // neither: a check that fills the memory aborts the process without a handler,
+    // so nothing printed later could point at where the answers are going.
+    expect(io.err()).toMatch(
+      /1 changed package since main\nrecording check results in .+\nchecking left-pad \(changed\)\.\.\.\n/,
+    );
     expect(io.out()).toContain("PR verdict: proven — merge (exit 0)");
   });
 

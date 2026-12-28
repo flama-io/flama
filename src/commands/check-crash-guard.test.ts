@@ -13,9 +13,11 @@ import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import {
   installCheckCrashGuard,
-  WRITE_ATTEMPTS,
+  EAGAIN_PAUSE_MS,
   writeAllSync,
+  WRITE_STALL_MS,
   type CrashGuard,
+  type WriteClock,
 } from "./check-crash-guard.js";
 import { EXIT_INCONCLUSIVE } from "./exit-codes.js";
 
@@ -37,6 +39,29 @@ const writeSyncMock = vi.mocked(writeSync) as unknown as Mock<WriteToDescriptor>
 /** An error a syscall reports, with the `code` Node puts on it. */
 function syscallError(code: string): Error {
   return Object.assign(new Error(code), { code });
+}
+
+/**
+ * A clock that moves only when told to.
+ *
+ * The write loop waits on the wall clock, and a test that proves the waiting must
+ * not spend ten real seconds doing it. It also records how long the loop asked to
+ * be blocked, which is the other half of the claim: that it waits at all.
+ */
+function fakeClock(start = 0): WriteClock & { at(time: number): void; slept(): number[] } {
+  let now = start;
+  const sleeps: number[] = [];
+  return {
+    now: () => now,
+    sleep: (ms) => {
+      sleeps.push(ms);
+      now += ms;
+    },
+    at: (time) => {
+      now = time;
+    },
+    slept: () => sleeps,
+  };
 }
 
 /** A write that hands back `size` bytes at a time and remembers what got out. */
@@ -175,6 +200,7 @@ describe("writing the report out", () => {
 
   it("keeps going when the pipe fills and then drains", () => {
     const written: string[] = [];
+    const clock = fakeClock();
     writeSyncMock
       .mockImplementationOnce((_fd, buffer, offset) => {
         written.push(Buffer.from(buffer.subarray(offset, offset + 4)).toString("utf8"));
@@ -185,19 +211,61 @@ describe("writing the report out", () => {
       })
       .mockImplementation(writesInPieces(3, written));
 
-    writeAllSync(1, "0123456789abcde");
+    writeAllSync(1, "0123456789abcde", clock);
 
     expect(written.join("")).toBe("0123456789abcde");
     expect(writeSyncMock).toHaveBeenCalledTimes(6);
+    // The loop waits between tries rather than spinning: a pipe drains at its
+    // reader's pace, and a reader that has not started yet still gets the report.
+    expect(clock.slept()).toEqual([EAGAIN_PAUSE_MS]);
+  });
+
+  it("waits out a reader that has not started yet", () => {
+    // The shape that loses a report when the loop gives up too early: 60 packages
+    // of report go out, the pipe fills at 64 KiB, and the reader starts later.
+    const written: string[] = [];
+    const clock = fakeClock();
+    writeSyncMock.mockImplementation((fd, buffer, offset, length) => {
+      if (clock.now() < 2_000) throw syscallError("EAGAIN");
+      return writesInPieces(16 * 1024, written)(fd, buffer, offset, length);
+    });
+
+    writeAllSync(1, "x".repeat(200 * 1024), clock);
+
+    expect(written.join("")).toHaveLength(200 * 1024);
   });
 
   it("gives up on a pipe that never drains instead of spinning", () => {
+    const clock = fakeClock();
     writeSyncMock.mockImplementation(() => {
       throw syscallError("EAGAIN");
     });
 
-    expect(() => writeAllSync(1, "a report nobody is reading\n")).not.toThrow();
-    expect(writeSyncMock).toHaveBeenCalledTimes(WRITE_ATTEMPTS + 1);
+    expect(() => writeAllSync(1, "a report nobody is reading\n", clock)).not.toThrow();
+    // Bounded by time without progress rather than by tries: a thousand tries are
+    // over in a moment, while a reader may simply be slow to start.
+    expect(writeSyncMock.mock.calls.length).toBeGreaterThan(1);
+    expect(clock.now()).toBeLessThanOrEqual(WRITE_STALL_MS + EAGAIN_PAUSE_MS);
+  });
+
+  it("starts the giving-up clock again after every byte that arrives", () => {
+    const written: string[] = [];
+    const clock = fakeClock();
+    let tries = 0;
+    writeSyncMock.mockImplementation((fd, buffer, offset, length) => {
+      tries += 1;
+      // A reader that never takes two bytes in a row: slow, but very much alive.
+      if (tries % 2 === 0) throw syscallError("EAGAIN");
+      return writesInPieces(4, written)(fd, buffer, offset, length);
+    });
+
+    // The limit is passed with the small value here so the test does not need ten
+    // seconds of waiting; what matters is that progress starts the clock again.
+    expect(() => writeAllSync(1, "y".repeat(400), clock, 100)).not.toThrow();
+    expect(written.join("")).toBe("y".repeat(400));
+    // Past the limit on the wall clock and still going, because every write was
+    // progress: only a pipe that takes nothing is given up on.
+    expect(clock.now()).toBeGreaterThan(100);
   });
 
   it("keeps what got out when the reader is gone halfway", () => {

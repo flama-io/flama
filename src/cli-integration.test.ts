@@ -957,4 +957,56 @@ describe("compiled CLI — a check that is killed still reports", () => {
     expect(run.stdout).toContain("interrupted with SIGINT");
     expect(run.stdout).not.toContain('"schemaVersion"');
   }, 60_000);
+
+  it("keeps the whole report when the pipe's reader is slow to start", async () => {
+    // A report of this size is several pipes full. The reader below is a real
+    // process that starts two seconds after the run begins, so everything the run
+    // writes first lands in a pipe nobody is draining: the descriptor answers
+    // `EAGAIN` until the reader catches up. A writer that gives up there leaves a
+    // third of the report behind, and a third of a JSON report parses as nothing.
+    // It has to be a shell pipeline for the same reason the kill has to be a real
+    // process: a Node reader that stops reading has its unread output thrown away
+    // when the child exits, which would hide exactly what is being measured.
+    const repo = createUpgradeRepository(60);
+    const scratch = mkdtempSync(join(sandbox, "pipe-"));
+    const file = join(scratch, "report.json");
+    const progress = join(scratch, "progress.log");
+    const kill = [
+      // Killed as soon as it starts checking, so the report is written while the
+      // reader is still asleep rather than after it has woken up.
+      `node ${shellQuote(cliShim)} check --base HEAD --json --verbose 2>${shellQuote(progress)} &`,
+      "cli=$!",
+      `{ until grep -q 'checking ' ${shellQuote(progress)}; do sleep 0.05; done; kill -TERM "$cli"; } &`,
+      'wait "$cli"',
+    ].join("\n");
+    const run = spawnSync("sh", ["-c", `( ${kill} ) | ( sleep 2; cat ) > ${shellQuote(file)}`], {
+      cwd: repo,
+      encoding: "utf8",
+      timeout: 90_000,
+      env: {
+        ...process.env,
+        FLAMA_CACHE_DIR: mkdtempSync(join(sandbox, "cache-")),
+        FORCE_COLOR: "0",
+        NO_COLOR: "1",
+        FLAMA_OFFLINE: "1",
+      },
+    });
+
+    const written = readFileSync(file);
+    const report = JSON.parse(written.toString("utf8")) as CheckRunReport & {
+      schemaVersion: number;
+    };
+    // More than one pipe full arrived, which is the whole point: the writer waited
+    // out the sleeping reader instead of leaving early.
+    expect(written.byteLength).toBeGreaterThan(64 * 1024);
+    expect(report.packages).toHaveLength(60);
+    expect(report.status).toBe("inconclusive");
+    expect(report.reasons[0]).toContain("SIGTERM");
+    expect(run.status).toBe(0);
+  }, 90_000);
 });
+
+/** Quotes a path for the shell, so spaces and quotes cannot break the command. */
+function shellQuote(path: string): string {
+  return `'${path.replaceAll("'", `'\\''`)}'`;
+}

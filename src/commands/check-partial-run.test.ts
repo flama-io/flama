@@ -212,6 +212,18 @@ describe("the journal a run writes into", () => {
     expect(report.reasons.join(" ")).toContain(path);
   });
 
+  it("names the journal on stderr before it has checked anything", async () => {
+    const { io, path } = await died();
+
+    // The run that would point at the journal after a crash is the run that died:
+    // a check that fills the memory aborts the process without any handler running,
+    // so nothing printed later can name where the answers are. The run says where
+    // they are being written before it starts checking, not after.
+    const said = io.err().indexOf(path);
+    expect(said).toBeGreaterThanOrEqual(0);
+    expect(said).toBeLessThan(io.err().indexOf("the check worker was killed"));
+  });
+
   it("is thrown away when the run finishes, leaving nothing to explain", async () => {
     const io = makeIo();
     const path = join(tempDir(), "results.jsonl");
