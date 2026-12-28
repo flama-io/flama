@@ -6,6 +6,8 @@ breaking changes.
 
 ## Unreleased
 
+- Installing the copies of a pull request no longer starts a program that its `.npmrc` names as `git`.
+  `--ignore-scripts` does not cover that.
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
   facts about code. The one for .NET finds what an upgrade breaks, with the compiler of the .NET SDK.
   The one for Python follows each use of a package through the source of both versions.
