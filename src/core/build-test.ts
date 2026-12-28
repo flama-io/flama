@@ -32,6 +32,8 @@
  *    error code says the packages are the cause; a lost connection is not;
  *  - the project's lint and type-check scripts are run on both sides too, and a
  *    failure that is new in the PR is `breaking` (`project-scripts.ts`);
+ *  - the packages the project imports are loaded on both sides, without network,
+ *    and one that stops loading is `breaking` (`package-loads.ts`);
  *  - the base side failing, no test script existing anywhere, a test command
  *    that exits `0` without producing any output (zero tests ran), a run that
  *    times out or crashes, and an outcome file that cannot be read back are
@@ -86,6 +88,14 @@ import { childEnvironment } from "./child-env.js";
 import { unknown, type CheckContext } from "./checks.js";
 import type { CheckResult } from "../types.js";
 import { allowedInstallScripts, buildCommand, buildTestTimeoutMs, testCommand } from "./env.js";
+import {
+  canCutNetwork,
+  compareLoads,
+  loadPackage,
+  LOAD_TIMEOUT_MS,
+  packagesToLoad,
+  packagesWithoutTheirScript,
+} from "./package-loads.js";
 import type { MergePolicy } from "./policy.js";
 import { gitShowFile, type GitOutcome } from "./git.js";
 import { checkScriptsOf, compareScripts } from "./project-scripts.js";
@@ -352,14 +362,14 @@ export async function runBuildTestCheck(
   }
 
   const scripts = checkScriptsOf(baseScripts, prScripts);
-  const workspaces = await readWorkspaceManifests(
-    baseLockfile.value,
-    readFileSync(join(cwd, lockfileName), "utf8"),
-    (path) => readBaseFile(path, baseRef, cwd),
+  const prLockfile = readFileSync(join(cwd, lockfileName), "utf8");
+  const workspaces = await readWorkspaceManifests(baseLockfile.value, prLockfile, (path) =>
+    readBaseFile(path, baseRef, cwd),
   );
   const scriptTimeoutMs = Math.min(plan.timeoutMs, SCRIPT_TIMEOUT_MS);
   const scriptsMustStartBy =
     Date.now() + BUILD_TEST_TIMEOUT_MS - SCRIPT_MARGIN_MS - scriptTimeoutMs;
+  const loadsMustStartBy = Date.now() + BUILD_TEST_TIMEOUT_MS - LOAD_TIMEOUT_MS * 2;
 
   // 4. The throwaway copies. The working tree is only ever read from.
   const root = mkdtempSafe(options.workRoot);
@@ -470,6 +480,44 @@ export async function runBuildTestCheck(
         : verdict;
     };
 
+    /** Adds the packages that no longer load. Needs two installed copies, nothing more. */
+    const withLoads = async (
+      verdict: BuildTestVerdict,
+      base: readonly StepRecord[],
+      pr: readonly StepRecord[],
+    ): Promise<BuildTestVerdict> => {
+      const installed = [base, pr].every(
+        ([install, ...rest]) =>
+          install !== undefined &&
+          ![install, ...rest.filter((run) => run.step.startsWith("rebuild:"))].some(isFailed),
+      );
+      if (verdict.status === "fail" || !installed) return verdict;
+      const loads = packagesToLoad(cwd, prDir);
+      if (loads.length === 0) return verdict;
+      const child = { runCommand, env: childEnv };
+      if (!(await canCutNetwork(child, root))) {
+        log("the project's packages were not loaded: this machine cannot run them without network");
+        return verdict;
+      }
+      log(`loading ${String(loads.length)} imported packages in both copies, without network`);
+      const withoutScript = packagesWithoutTheirScript(prLockfile, plan.allowedInstallScripts);
+      let reports = 0;
+      const broken = await compareLoads(loads, async (side, load) => {
+        if (Date.now() > loadsMustStartBy) return undefined;
+        const report = join(root, `load-${String(reports++)}.json`);
+        return loadPackage(child, side === "base" ? baseDir : prDir, load, report, withoutScript);
+      });
+      if (broken.length === 0) return verdict;
+      const named = broken.map(({ specifier }) => `\`${specifier}\``).join(", ");
+      return {
+        status: "fail",
+        evidence: `on the PR ${named} can no longer be loaded, also when tried again; on the base branch it loads`,
+        reasons: broken.map(
+          ({ specifier, message }) => `loading \`${specifier}\` fails: ${message}`,
+        ),
+      };
+    };
+
     /** Runs install, the allowed rebuilds, the build and the test, in order. */
     const runSide = async (
       side: Side,
@@ -553,12 +601,16 @@ export async function runBuildTestCheck(
       const until = built ? "build" : "install";
       const pr = (await runSide("pr", prDir, 1, until)).records;
       const again = pr.some((record) => isFailed(record) && !isInterrupted(record));
-      const verdict = await withScripts(
-        classifyBuildTest({
-          base: baseRun.records,
+      const verdict = await withLoads(
+        await withScripts(
+          classifyBuildTest({
+            base: baseRun.records,
+            pr,
+            ...(again ? { prRerun: (await runSide("pr", prDir, 2, until)).records } : {}),
+          }),
+          baseRun.records,
           pr,
-          ...(again ? { prRerun: (await runSide("pr", prDir, 2, until)).records } : {}),
-        }),
+        ),
         baseRun.records,
         pr,
       );
@@ -592,7 +644,11 @@ export async function runBuildTestCheck(
           prRerun: (await runSide("pr", prDir, 2)).records,
         }
       : { base: baseRun.records, pr: prRun.records };
-    const prVerdict = await withScripts(classifyBuildTest(records), baseRun.records, prRun.records);
+    const prVerdict = await withLoads(
+      await withScripts(classifyBuildTest(records), baseRun.records, prRun.records),
+      baseRun.records,
+      prRun.records,
+    );
     if (prRun.problem !== undefined && prVerdict.status === "pass") {
       // A side that stopped for a reason is never reported as a pass, whatever
       // the classifier made of the records it did get.

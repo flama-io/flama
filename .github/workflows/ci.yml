@@ -48,6 +48,11 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Allow network namespaces
+        # The runner's AppArmor rule stops normal users from making them, and
+        # the tests that prove a package loads without network need one.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Test
         # The Vitest global setup (src/test-global-setup.ts) builds the CLI
         # when dist/ is missing, which it is on a fresh checkout, so the

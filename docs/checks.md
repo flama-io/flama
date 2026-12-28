@@ -168,6 +168,29 @@ fails on the base, keeps watching for changes or does not finish within five
 minutes is left out. This also happens when the project has no tests or its tests
 already fail, but passing scripts never replace tests.
 
+When both sides install, the check also loads each package that your source files
+import, on both sides. One that loads on the base and fails twice on the PR is
+`breaking`: `react` without the `react-dom` that fits it, for example. This works in
+projects without tests too. It only shows that the package loads. A wrong option or a
+class that is gone shows up when your code runs.
+
+Loading runs the package's code, so Flama does it without network, in a Linux network
+namespace (`unshare`). Where it cannot make one (macOS, Windows, and Linux systems that
+do not let normal users create namespaces) it loads nothing, says so in the log and
+gives the answer of the other steps.
+
+GitHub's Ubuntu runners are one of those systems. To load packages there, add this step
+before Flama. It turns off an Ubuntu protection for the rest of that job, which matters
+little on a runner that is thrown away, and more on one of your own:
+
+```yaml
+- run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+```
+
+These failures are left out, because they say
+little about the upgrade: a package that wants a browser, a bundler or the network, a
+compiled add-on, and a package whose install script was not allowed to run.
+
 ## Coverage
 
 This check answers whether the application's own tests actually ran
