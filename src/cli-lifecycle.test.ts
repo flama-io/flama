@@ -16,7 +16,15 @@
  */
 
 import BetterSqlite3 from "better-sqlite3";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -232,5 +240,46 @@ describe("repeated in-process CLI runs", () => {
     expect(second.exitCode).toBe(0);
     expect(second.stdout).toBe(first.stdout);
     expect(readFileSync(dbPath).length).toBeGreaterThan(0);
+  });
+});
+
+describe("startup validation of FLAMA_CACHE_DIR", () => {
+  it("rejects a relative value with exit code 2", async () => {
+    process.env["FLAMA_CACHE_DIR"] = "relative-cache";
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr).toContain("FLAMA_CACHE_DIR");
+    expect(run.stderr).toContain("absolute");
+  });
+
+  it("rejects an empty value with exit code 2", async () => {
+    process.env["FLAMA_CACHE_DIR"] = "";
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr).toContain("FLAMA_CACHE_DIR");
+  });
+
+  it("rejects a whitespace-only value with exit code 2", async () => {
+    process.env["FLAMA_CACHE_DIR"] = "   ";
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr).toContain("FLAMA_CACHE_DIR");
+  });
+
+  it("rejects a path pointing to a file with exit code 2", async () => {
+    const file = join(sandbox, "cache-is-a-file");
+    writeFileSync(file, "x");
+    process.env["FLAMA_CACHE_DIR"] = file;
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr).toContain("file, not a directory");
+  });
+
+  it("creates the cache folder owner-only when it runs", async () => {
+    const dir = join(sandbox, "startup-cache");
+    process.env["FLAMA_CACHE_DIR"] = dir;
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(0);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
   });
 });

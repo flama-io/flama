@@ -14,6 +14,7 @@ import {
   resolveCacheDir,
   resolveDatabasePath,
 } from "./database.js";
+import { CacheDirError } from "../core/cache-dir.js";
 
 describe("resolveCacheDir", () => {
   it("uses ~/.flama by default", () => {
@@ -24,10 +25,9 @@ describe("resolveCacheDir", () => {
     expect(resolveCacheDir({ FLAMA_CACHE_DIR: "/tmp/custom-cache" })).toBe("/tmp/custom-cache");
   });
 
-  it("ignores an empty FLAMA_CACHE_DIR", () => {
-    expect(resolveCacheDir({ FLAMA_CACHE_DIR: "   " })).toBe(
-      join(homedir(), DEFAULT_CACHE_DIR_NAME),
-    );
+  it("refuses an empty or whitespace-only FLAMA_CACHE_DIR instead of falling back", () => {
+    expect(() => resolveCacheDir({ FLAMA_CACHE_DIR: "" })).toThrow(CacheDirError);
+    expect(() => resolveCacheDir({ FLAMA_CACHE_DIR: "   " })).toThrow(CacheDirError);
   });
 });
 

@@ -16,6 +16,7 @@ import {
   type VerifyFlags,
 } from "./commands/verify.js";
 import { closeDatabase } from "./storage/database.js";
+import { CacheDirError, ensureCacheDir } from "./core/cache-dir.js";
 import { parsePullRequestNumber } from "./core/pr-number.js";
 import { COMMAND_NAME, readPackageVersion } from "./version.js";
 import type { PackageTarget } from "./types.js";
@@ -359,9 +360,21 @@ export async function main(
       program.outputHelp();
       return 0;
     }
+    // Validate the cache directory before any subcommand runs: an invalid
+    // FLAMA_CACHE_DIR is a hard error (exit code 2), never a silent fallback,
+    // and the folder is created owner-only (0o700) before anything writes to it.
+    if (process.env["FLAMA_CACHE_DIR"] !== undefined) {
+      ensureCacheDir(process.env["FLAMA_CACHE_DIR"]);
+    }
     await program.parseAsync(argv);
     return commandExitCode(state);
   } catch (error: unknown) {
+    if (error instanceof CacheDirError) {
+      // An invalid cache directory is a configuration error, not a run failure:
+      // reported as-is and mapped to EXIT_CODE_ERROR, never a silent fallback.
+      process.stderr.write(`${COMMAND_NAME}: ${error.message}\n`);
+      return EXIT_CODE_ERROR;
+    }
     if (error instanceof CommanderError) {
       // --help/--version and --help errors are user-initiated, not failures.
       if (error.exitCode === 0) {

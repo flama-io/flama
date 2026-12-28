@@ -31,6 +31,8 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
+import { cacheDirFromEnv, CacheDirError, ensureCacheDir, validateCacheDir } from "./cache-dir.js";
+
 /** Name of the SQLite index file inside the cache directory. */
 export const CACHE_DB_NAME = "resolver.db";
 
@@ -89,7 +91,13 @@ export interface TarballCache {
  * `src/storage/database.ts` uses, with XDG inserted so a sandboxed run does not
  * have to point at the home directory explicitly.
  *
- * Does not create anything: creating the directory is the cache's job, so a
+ * Every caller-supplied or environment value is validated by the shared
+ * function in `src/core/cache-dir.ts` (absolute after `~` expansion, real or
+ * creatable directory, symlinks resolved) and an invalid one raises
+ * {@link CacheDirError} — never a silent fallback. Only the built-in defaults
+ * need no validation.
+ *
+ * Does not create the directory: creating it is the cache's job, so a
  * read-only location surfaces as a degraded cache rather than a thrown error
  * here.
  *
@@ -98,15 +106,15 @@ export interface TarballCache {
  */
 export function resolveTarballCacheDir(cacheDir?: string): string {
   if (cacheDir !== undefined && cacheDir !== "") {
-    return resolve(cacheDir);
+    return validateCacheDir(cacheDir, "cacheDir option");
   }
-  const envDir = process.env["FLAMA_CACHE_DIR"];
-  if (envDir !== undefined && envDir !== "") {
-    return resolve(envDir);
+  const fromEnv = cacheDirFromEnv();
+  if (fromEnv !== undefined) {
+    return fromEnv;
   }
   const xdg = process.env["XDG_CACHE_HOME"];
   if (xdg !== undefined && xdg !== "") {
-    return resolve(xdg, "flama");
+    return validateCacheDir(join(xdg, "flama"), "XDG_CACHE_HOME");
   }
   return resolve(homedir(), ".flama");
 }
@@ -128,7 +136,9 @@ function ephemeralCache(
 /**
  * Opens the tarball cache for a directory.
  *
- * Never throws: an unusable index degrades to a memory-only cache.
+ * Never throws for an unusable index: it degrades to a memory-only cache.
+ * An invalid cache directory is the exception — that raises
+ * {@link CacheDirError}, because degrading would hide a misconfiguration.
  */
 export function openTarballCache(options: TarballCacheOptions = {}): TarballCache {
   const onWarning = options.onWarning;
@@ -136,6 +146,8 @@ export function openTarballCache(options: TarballCacheOptions = {}): TarballCach
   let tarballDir: string;
   try {
     const dir = resolveTarballCacheDir(options.cacheDir);
+    // Creates the cache directory owner-only (0o700) when missing.
+    ensureCacheDir(dir, "cache directory");
     tarballDir = join(dir, TARBALL_DIR_NAME);
     mkdirSync(tarballDir, { recursive: true });
     db = new BetterSqlite3(join(dir, CACHE_DB_NAME));
@@ -151,6 +163,9 @@ export function openTarballCache(options: TarballCacheOptions = {}): TarballCach
        )`,
     );
   } catch (err) {
+    if (err instanceof CacheDirError) {
+      throw err;
+    }
     return ephemeralCache(onWarning, err instanceof Error ? err.message : String(err));
   }
 
