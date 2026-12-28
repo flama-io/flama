@@ -36,12 +36,13 @@ import type { PackageChange } from "./lockfile-diff.js";
 import {
   CHECK_DEFINITIONS,
   CHECK_TIMEOUT_MS,
-  categoryOf,
   runChecks,
   type CheckContext,
   type CheckOverrides,
   type CheckRunner,
 } from "./checks.js";
+import { categoryOf } from "./check-categories.js";
+import { INSTALL_REQUIRED_CHECKS } from "./install-support.js";
 import { deriveCheckVerdict } from "./verdict.js";
 import { makeTarballFromEntries, startFakeRegistry, type FakeRegistry } from "./fake-registry.js";
 import { resetTypeCompileCache, typeCompileComparison } from "./type-compile-cache.js";
@@ -715,3 +716,60 @@ async function publishWidget(registry: FakeRegistry, version: string): Promise<v
     },
   });
 }
+
+describe("checks that need an installed tree", () => {
+  /** Runs the registry with npm's behaviour as the control group. */
+  async function runEcosystem(ecosystem: "npm" | "pnpm"): Promise<CheckResult[]> {
+    const overrides: CheckOverrides = {};
+    for (const definition of CHECK_DEFINITIONS) {
+      overrides[definition.id] = passResult(definition.id);
+    }
+    return runChecks({ ...contextFor(), ecosystem }, overrides);
+  }
+
+  it("answers unknown, with the reason, for every install-requiring check under pnpm", async () => {
+    const results = await runEcosystem("pnpm");
+    const gated = results
+      .filter((result) => result.status === "unknown")
+      .map((result) => result.check);
+    // Exactly the install-requiring ones: `reachability`, `build-output` and
+    // `app-usage` are in this list because they read the app's installed tree,
+    // which only npm's install path produces.
+    expect([...gated].sort()).toEqual([...INSTALL_REQUIRED_CHECKS].sort());
+    for (const result of results.filter((entry) => entry.status === "unknown")) {
+      expect(result.evidence).toContain("pnpm");
+      expect(result.reasons?.length ?? 0).toBeGreaterThan(0);
+    }
+    // The registry-only checks still answer the same way under pnpm.
+    for (const id of ["api-surface", "trust", "pr-contents"] as const) {
+      expect(results.find((entry) => entry.check === id)?.status).toBe("pass");
+    }
+  });
+
+  it("never calls the runner of a check it would not install for", async () => {
+    let called = false;
+    const runner: CheckRunner = async (context) => {
+      called = true;
+      return stub("pass")(context);
+    };
+    await runChecks({ ...contextFor(), ecosystem: "pnpm" }, { coverage: runner });
+    expect(called).toBe(false);
+  });
+
+  it("leaves npm's installs alone: every check runs", async () => {
+    const results = await runEcosystem("npm");
+    for (const id of INSTALL_REQUIRED_CHECKS) {
+      const result = results.find((candidate) => candidate.check === id);
+      expect(result?.status).toBe("pass");
+    }
+  });
+
+  it("defaults to npm when no ecosystem is named", async () => {
+    const results = await runChecks(contextFor(), {});
+    for (const id of INSTALL_REQUIRED_CHECKS) {
+      const result = results.find((candidate) => candidate.check === id);
+      // Whatever it answers, it is the check's own answer, not the install gate.
+      expect(result?.evidence).not.toContain("does not install");
+    }
+  });
+});
