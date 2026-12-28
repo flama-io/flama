@@ -25,6 +25,8 @@ breaking changes.
   projects need less than half the memory, and one that still runs out, or takes over five minutes,
   makes that check `unknown` instead of ending the run without a report.
 - Fixed types reported as changed only because the two versions were read in different folders.
+- A pull request that passes with flying colours now gets the line `This PR is flama`, in the report
+  and in the GitHub Actions summary. Run `flama init` again to update the workflow's summary.
 
 ## 0.1.0 (2026-12-27)
 
