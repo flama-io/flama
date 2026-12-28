@@ -1,0 +1,253 @@
+/**
+ * Registry downloads are bounded: they stop being too large or too slow, and a
+ * name that is not a package name never reaches the network at all.
+ *
+ * Each of these is an attack path with a different shape:
+ *
+ * - an endless response: a registry (or anything answering for one) that keeps
+ *   sending, so a client that buffers what it reads grows without limit;
+ * - a very slow response: the same connection kept alive with a trickle, which
+ *   no per-request timeout sees, because every individual read succeeds;
+ * - an oversized archive: a download past the cap, where reading it whole is the
+ *   damage;
+ * - an invalid package name: input that is not a name, which would otherwise be
+ *   pasted into a request URL and a filesystem path.
+ *
+ * The tests run against the local fake registry rather than a stub, so the real
+ * `fetch`, the real streaming body reader and the real retry loop are the code
+ * under test. The happy-path test at the end is what makes the other four mean
+ * anything: the bounds must refuse the hostile cases and nothing else.
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+
+import { createDownloadDeadline, readBoundedBody } from "./download-limits.js";
+import {
+  startFakeRegistry,
+  type FakeRegistry,
+  integrityOf,
+  makeTarball,
+} from "./fake-registry.js";
+import { isValidPackageName } from "./package-name.js";
+import { fetchPackageTarball, fetchPackument } from "./resolver.js";
+import {
+  DownloadLimitError,
+  InvalidPackageNameError,
+  ResolverError,
+} from "./resolver-errors.js";
+
+let registry: FakeRegistry;
+
+beforeAll(async () => {
+  registry = await startFakeRegistry();
+});
+
+afterAll(async () => {
+  await registry.close();
+});
+
+/**
+ * Options for a download that is expected to hit a limit quickly.
+ *
+ * `maxRetries: 0` keeps the test from watching the retry loop run out its budget
+ * on a limit that is not retryable; the bounds themselves stay at their defaults
+ * unless the case needs a small one.
+ */
+function options() {
+  return { registryUrl: registry.url, baseDelayMs: 1, maxRetries: 0 };
+}
+
+describe("endless registry responses", () => {
+  it("stops a packument that never ends at the byte cap", async () => {
+    registry.streamPath("/never-ends", "endless");
+    const error = await fetchPackument("never-ends", {
+      ...options(),
+      maxDownloadBytes: 256 * 1024,
+      downloadDeadlineMs: 60_000,
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(DownloadLimitError);
+    expect((error as DownloadLimitError).limit).toEqual({
+      kind: "size",
+      limitBytes: 256 * 1024,
+    });
+  });
+
+  it("stops a tarball that never ends at the byte cap", async () => {
+    await registry.addVersion("grows-forever", { version: "1.0.0", files: { "index.js": "" } });
+    registry.streamPath("/grows-forever/-/", "endless");
+
+    const error = await fetchPackageTarball("grows-forever", "1.0.0", {
+      ...options(),
+      maxDownloadBytes: 512 * 1024,
+      downloadDeadlineMs: 60_000,
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(DownloadLimitError);
+    expect((error as DownloadLimitError).limit.kind).toBe("size");
+  });
+});
+
+describe("very slow registry responses", () => {
+  it("stops a download that stays connected but never finishes", async () => {
+    registry.streamPath("/slowpoke", "slow");
+
+    const error = await fetchPackument("slowpoke", {
+      ...options(),
+      // A per-request timeout cannot see this response: it is always answering.
+      // Only the overall budget stops it.
+      timeoutMs: 60_000,
+      downloadDeadlineMs: 600,
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(DownloadLimitError);
+    expect((error as DownloadLimitError).limit).toEqual({
+      kind: "deadline",
+      limitMs: 600,
+    });
+  });
+
+  it("does not retry a download that ran out of time", async () => {
+    registry.streamPath("/slowpoke", "slow");
+    const before = registry.requestCount("/slowpoke");
+
+    await fetchPackument("slowpoke", {
+      registryUrl: registry.url,
+      baseDelayMs: 1,
+      maxRetries: 5,
+      downloadDeadlineMs: 400,
+    }).catch(() => undefined);
+
+    // Retrying a budget that ran out would spend a second budget on it.
+    expect(registry.requestCount("/slowpoke")).toBe(before + 1);
+  });
+
+  it("reports the deadline of a slow download as an unknown, not a pass", async () => {
+    const deadline = createDownloadDeadline(600);
+    registry.streamPath("/slowpoke", "slow");
+    const response = await fetch(`${registry.url}/slowpoke`);
+
+    const error = await readBoundedBody(response, { maxBytes: 1024 * 1024, deadline }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(DownloadLimitError);
+    // The reason the abort carries is the reportable one: same object, no re-wrap.
+    expect(error).toBe(deadline.reason);
+    deadline.cancel();
+  });
+});
+
+describe("oversized downloads", () => {
+  it("refuses an archive far larger than the cap before reading it whole", async () => {
+    const bytes = await makeTarball({ "package/index.js": "export const a = 1;\n" });
+    await registry.addVersion("heavy", { version: "1.0.0", files: { "index.js": "" } });
+    expect(bytes.byteLength).toBeGreaterThan(0);
+
+    // The cap is small rather than the archive being huge: the point is that a
+    // cap exists and is applied, not that this fixture is big.
+    const error = await fetchPackageTarball("heavy", "1.0.0", {
+      ...options(),
+      maxDownloadBytes: 32,
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(DownloadLimitError);
+    expect((error as DownloadLimitError).message).toContain("byte cap");
+  });
+
+  it("refuses a body that lies about its own length", async () => {
+    // `content-length` is checked first as a cheap refusal, so a registry that
+    // under-reports the body has to be caught by counting bytes instead.
+    const response = new Response(new Uint8Array(4096).fill(0x61), {
+      headers: { "content-length": "1" },
+    });
+
+    const error = await readBoundedBody(response, { maxBytes: 128 }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(DownloadLimitError);
+  });
+});
+
+describe("package names", () => {
+  const invalid = ["../evil", "..", ".hidden", "", "a/b/c", "PAD", "pkg name", "@bad/Name"];
+
+  for (const name of invalid) {
+    it(`refuses ${JSON.stringify(name)} before any request is made`, async () => {
+      const before = registry.requests.length;
+
+      const error = await fetchPackument(name, options()).then(
+        () => undefined,
+        (thrown: unknown) => thrown,
+      );
+
+      expect(error).toBeInstanceOf(InvalidPackageNameError);
+      expect((error as InvalidPackageNameError).reason).toBeDefined();
+      // Refused before the request, not after: no bytes left the process.
+      expect(registry.requests.length).toBe(before);
+    });
+  }
+
+  it("refuses an invalid name for the tarball download too", async () => {
+    const before = registry.requests.length;
+
+    const error = await fetchPackageTarball("../../etc/passwd", "1.0.0", options()).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+
+    expect(error).toBeInstanceOf(InvalidPackageNameError);
+    expect(registry.requests.length).toBe(before);
+  });
+
+  it("keeps the names npm actually publishes", () => {
+    for (const name of ["left-pad", "@flama-io/cli", "vue", "estree-toolkit", "a-b_c~d"]) {
+      expect(isValidPackageName(name)).toBe(true);
+    }
+  });
+});
+
+describe("ordinary downloads", () => {
+  it("still fetches a packument and a tarball the same way", async () => {
+    const bytes = await makeTarball({
+      "package/index.js": "export const value = 1;\n",
+      "package/package.json": '{"name":"ordinary","version":"1.0.0"}\n',
+    });
+    await registry.addVersion("ordinary", { version: "1.0.0", files: { "index.js": "" } });
+    registry.clearOverride("/ordinary");
+
+    const packument = await fetchPackument("ordinary", options());
+    expect(packument.name).toBe("ordinary");
+    expect(packument.versions["1.0.0"]?.dist?.integrity).toBe(integrityOf(bytes));
+
+    const tarball = await fetchPackageTarball("ordinary", "1.0.0", {
+      ...options(),
+      expectedIntegrity: integrityOf(bytes),
+    });
+    expect(tarball.packageDir).toBeDefined();
+  });
+
+  it("does not report a limit for a package that arrived whole", async () => {
+    const error = await fetchPackument("ordinary", options()).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    expect(error).toBeUndefined();
+    expect(error).not.toBeInstanceOf(ResolverError);
+  });
+});

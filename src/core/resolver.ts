@@ -24,6 +24,13 @@
  *   bounded retries on network errors, `429` and `5xx` with exponential
  *   backoff, so a hung or hostile registry cannot stall the CLI. `Retry-After`
  *   is honoured when a `429` sends it.
+ * - Every download is bounded twice more (see `download-limits`): a response
+ *   larger than {@link DEFAULT_MAX_DOWNLOAD_BYTES} is refused instead of read,
+ *   and one package download — the packument and the archive that follow it —
+ *   has an overall budget of {@link DEFAULT_DOWNLOAD_DEADLINE_MS}.
+ * - A package name is checked before it is used: a name that is not a package
+ *   name (and the lockfile diff that supplies one is pull request content) is
+ *   refused here, before a request URL or a filesystem path is built from it.
  * - No credentials are ever sent or stored. A registry that answers `401`/`403`
  *   is a registry Flama cannot see into, reported as such.
  * - URLs are redacted before they reach a message or a log line, so a registry
@@ -36,7 +43,17 @@ import { readFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 import {
+  createDownloadDeadline,
+  DEFAULT_DOWNLOAD_DEADLINE_MS,
+  DEFAULT_MAX_DOWNLOAD_BYTES,
+  readBoundedBody,
+  type DownloadDeadline,
+} from "./download-limits.js";
+import { assertPackageName } from "./package-name.js";
+import {
+  DownloadLimitError,
   IntegrityError,
+  InvalidPackageNameError,
   NetworkError,
   PackageNotFoundError,
   RegistryAuthError,
@@ -56,7 +73,9 @@ import {
 } from "./tarball-cache.js";
 
 export {
+  DownloadLimitError,
   IntegrityError,
+  InvalidPackageNameError,
   NetworkError,
   PackageNotFoundError,
   RegistryAuthError,
@@ -64,6 +83,12 @@ export {
   UnsafeTarballError,
   VersionNotFoundError,
 } from "./resolver-errors.js";
+export {
+  DEFAULT_DOWNLOAD_DEADLINE_MS,
+  DEFAULT_MAX_DOWNLOAD_BYTES,
+  type DownloadDeadline,
+} from "./download-limits.js";
+export { isValidPackageName } from "./package-name.js";
 export { resolveTarballCacheDir, type CachedTarball, type TarballCache } from "./tarball-cache.js";
 export type { ExtractedTarball } from "./tarball-extract.js";
 
@@ -146,6 +171,17 @@ export interface ResolverOptions {
   readonly baseDelayMs?: number;
   /** Per-request timeout in milliseconds; defaults to {@link DEFAULT_TIMEOUT_MS}. */
   readonly timeoutMs?: number;
+  /**
+   * Most bytes one download may be, in total. Defaults to
+   * {@link DEFAULT_MAX_DOWNLOAD_BYTES}; a response over it is refused, not read.
+   */
+  readonly maxDownloadBytes?: number;
+  /**
+   * Overall time budget for one package download, in milliseconds: the
+   * packument and the archive share it. Defaults to
+   * {@link DEFAULT_DOWNLOAD_DEADLINE_MS}.
+   */
+  readonly downloadDeadlineMs?: number;
   /** Cache directory override; falls back to `FLAMA_CACHE_DIR`. */
   readonly cacheDir?: string;
   /**
@@ -226,13 +262,21 @@ function retryAfterMs(response: Response): number | undefined {
  * exponential backoff (delay grows as `baseDelayMs * 2^attempt`, or the
  * registry's `Retry-After` when a 429 sends one and it is sane). Each attempt
  * is given its own {@link AbortSignal} so a request that never answers is
- * aborted after `timeoutMs` instead of hanging forever.
+ * aborted after `timeoutMs` instead of hanging forever. Every attempt also
+ * lives under the caller's `deadline`: an attempt is cut short when the overall
+ * budget runs out, and the deadline is never retried, because spending more time
+ * on it is what the budget exists to prevent.
  *
  * @throws {RegistryAuthError} On 401/403 — Flama sends no credentials, so
  *   retrying a registry that demands them cannot succeed.
+ * @throws {DownloadLimitError} When the overall deadline runs out.
  * @throws {NetworkError} When all attempts fail.
  */
-async function fetchWithRetry(url: string, options: ResolverOptions): Promise<Response> {
+async function fetchWithRetry(
+  url: string,
+  options: ResolverOptions,
+  deadline?: DownloadDeadline,
+): Promise<Response> {
   const fetchFn = options.fetchImpl ?? globalThis.fetch;
   const maxRetries = options.maxRetries ?? DEFAULT_MAX_RETRIES;
   const baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
@@ -241,8 +285,15 @@ async function fetchWithRetry(url: string, options: ResolverOptions): Promise<Re
   let lastCause: unknown;
   let attempts = 0;
   for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
+    if (deadline?.expired() === true) {
+      throw deadline.reason;
+    }
     attempts += 1;
     const controller = new AbortController();
+    // The overall deadline ends the attempt too, so a slow sequence of requests
+    // that each stay under `timeoutMs` still cannot outlast the budget.
+    const onDeadline = (): void => controller.abort(deadline?.reason);
+    deadline?.signal.addEventListener("abort", onDeadline, { once: true });
     // Not ref'd: a pending timer must never keep the process alive on its own.
     const timer = setTimeout(
       () =>
@@ -284,8 +335,13 @@ async function fetchWithRetry(url: string, options: ResolverOptions): Promise<Re
       if (error instanceof RegistryAuthError) {
         throw error;
       }
+      // Running out of time is not a failed attempt: it is the budget being spent.
+      if (deadline?.expired() === true) {
+        throw deadline.reason;
+      }
       lastCause = error;
     } finally {
+      deadline?.signal.removeEventListener("abort", onDeadline);
       clearTimeout(timer);
     }
     if (attempt < maxRetries) {
@@ -293,6 +349,9 @@ async function fetchWithRetry(url: string, options: ResolverOptions): Promise<Re
     }
   }
 
+  if (deadline?.expired() === true) {
+    throw deadline.reason;
+  }
   throw new NetworkError(
     // The URL may carry registry credentials (private/mirrored registries), so it is redacted
     // before it reaches an error message. See docs/security-model.md.
@@ -304,17 +363,38 @@ async function fetchWithRetry(url: string, options: ResolverOptions): Promise<Re
 /**
  * Fetches the packument (full package metadata) for a package from the registry.
  *
+ * The response is read under the download limits: a packument larger than
+ * {@link DEFAULT_MAX_DOWNLOAD_BYTES} or slower than
+ * {@link DEFAULT_DOWNLOAD_DEADLINE_MS} is refused rather than read whole.
+ *
+ * @param name A package name; anything else is refused before any request.
+ * @throws {InvalidPackageNameError} When the name is not a package name.
  * @throws {PackageNotFoundError} When the package does not exist (HTTP 404).
  * @throws {RegistryAuthError} When the registry demands credentials.
+ * @throws {DownloadLimitError} When the download is too large or too slow.
  * @throws {NetworkError} When all retries are exhausted.
  */
 export async function fetchPackument(
   name: string,
   options: ResolverOptions = {},
 ): Promise<Packument> {
+  const deadline = createDownloadDeadline(options.downloadDeadlineMs);
+  try {
+    return await readPackument(name, options, deadline);
+  } finally {
+    deadline.cancel();
+  }
+}
+
+async function readPackument(
+  name: string,
+  options: ResolverOptions,
+  deadline: DownloadDeadline,
+): Promise<Packument> {
+  assertPackageName(name);
   const registryUrl = options.registryUrl ?? DEFAULT_REGISTRY_URL;
   const url = `${registryUrl}/${encodeURIComponent(name)}`;
-  const response = await fetchWithRetry(url, options);
+  const response = await fetchWithRetry(url, options, deadline);
 
   if (response.status === 404) {
     throw new PackageNotFoundError(`Package '${name}' was not found in the registry`);
@@ -325,7 +405,7 @@ export async function fetchPackument(
     );
   }
 
-  const data: unknown = await response.json();
+  const data: unknown = await parseBoundedJson(response, name, options, deadline);
   if (
     typeof data !== "object" ||
     data === null ||
@@ -336,6 +416,33 @@ export async function fetchPackument(
     throw new ResolverError(`Registry returned an invalid packument for '${name}'`);
   }
   return data as Packument;
+}
+
+/**
+ * Reads a JSON response under the download limits.
+ *
+ * `response.json()` buffers the whole body, which is exactly what a registry
+ * that never stops talking is for. The body is read in chunks and parsed only
+ * once it is known to be small enough.
+ *
+ * @throws {DownloadLimitError} When the body is too large or too slow.
+ * @throws {ResolverError} When the body is not the JSON a packument is.
+ */
+async function parseBoundedJson(
+  response: Response,
+  name: string,
+  options: ResolverOptions,
+  deadline: DownloadDeadline,
+): Promise<unknown> {
+  const bytes = await readBoundedBody(response, {
+    maxBytes: options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES,
+    deadline,
+  });
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  } catch (error: unknown) {
+    throw new ResolverError(`Registry returned an invalid packument for '${name}'`, { cause: error });
+  }
 }
 
 /** Integrity algorithms Flama can verify a tarball with. */
@@ -415,11 +522,13 @@ function assertIntegrity(
  * - a cached tarball is re-hashed against the hash it was stored with before it
  *   is used, and a cached file that fails that check is dropped and re-fetched.
  *
+ * @throws {InvalidPackageNameError} When the name is not a package name.
  * @throws {PackageNotFoundError} When the package does not exist.
  * @throws {VersionNotFoundError} When the version is not published.
  * @throws {IntegrityError} When the integrity of the tarball cannot be proven.
  * @throws {UnsafeTarballError} When an archive entry could escape the temp dir.
  * @throws {RegistryAuthError} When the registry demands credentials.
+ * @throws {DownloadLimitError} When the download is too large or too slow.
  * @throws {NetworkError} When all retries are exhausted.
  */
 export async function fetchPackageTarball(
@@ -427,6 +536,7 @@ export async function fetchPackageTarball(
   version: string,
   options: ResolverOptions = {},
 ): Promise<ExtractedTarball> {
+  assertPackageName(name);
   const ownsCache = options.tarballCache === undefined;
   const cache =
     options.tarballCache ??
@@ -434,6 +544,7 @@ export async function fetchPackageTarball(
       ...(options.cacheDir === undefined ? {} : { cacheDir: options.cacheDir }),
       ...(options.onWarning === undefined ? {} : { onWarning: options.onWarning }),
     });
+  const deadline = createDownloadDeadline(options.downloadDeadlineMs);
   try {
     const cached = await reuseCachedTarball(name, version, cache, options);
     if (cached !== undefined) {
@@ -450,13 +561,16 @@ export async function fetchPackageTarball(
       );
     }
 
-    const response = await fetchWithRetry(tarballUrl, options);
+    const response = await fetchWithRetry(tarballUrl, options, deadline);
     if (!response.ok) {
       throw new ResolverError(
         `Download of '${name}@${version}' failed with HTTP ${String(response.status)}`,
       );
     }
-    const bytes = new Uint8Array(await response.arrayBuffer());
+    const bytes = await readBoundedBody(response, {
+      maxBytes: options.maxDownloadBytes ?? DEFAULT_MAX_DOWNLOAD_BYTES,
+      deadline,
+    });
 
     // The published hash is the one that proves what the registry shipped. A
     // missing or unsupported value is an error: the check is not skipped.
@@ -476,6 +590,7 @@ export async function fetchPackageTarball(
     // path that another process could have swapped in the meantime.
     return await extractVerifiedBytesToTempDir(bytes);
   } finally {
+    deadline.cancel();
     if (ownsCache) {
       cache.close();
     }

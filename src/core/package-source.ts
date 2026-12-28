@@ -27,6 +27,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 import { ResolverError } from "./resolver-errors.js";
+import { assertPackageName } from "./package-name.js";
 import { fetchPackageTarball, type ResolverOptions, type TarballCache } from "./resolver.js";
 import { removeTempDir, type ExtractedTarball } from "./tarball-extract.js";
 
@@ -70,6 +71,10 @@ export interface PackageSourceOptions {
   readonly maxRetries?: number;
   /** Delay between the first and second attempt, in milliseconds. */
   readonly baseDelayMs?: number;
+  /** Most bytes one download may be; see `download-limits.ts`. */
+  readonly maxDownloadBytes?: number;
+  /** Overall time budget for one download, in milliseconds. */
+  readonly downloadDeadlineMs?: number;
   /**
    * Never contact the network, even when a version is missing locally.
    *
@@ -181,7 +186,9 @@ function readLockfileIntegrity(
  * dependencies are installed, `node_modules` holds the new version, and the old
  * one has to come from the registry.
  *
- * @throws ResolverError when the package cannot be obtained at all.
+ * @throws ResolverError when the package cannot be obtained at all, including
+ *   when the name is not a package name — which is refused here, before
+ *   anything on disk is walked for it or any request is made with it.
  */
 export async function resolvePackage(
   name: string,
@@ -189,6 +196,10 @@ export async function resolvePackage(
   phase: PackagePhase,
   options: PackageSourceOptions = {},
 ): Promise<PackageResolution> {
+  // First, and before the name is joined into a `node_modules` path or a
+  // registry URL: the name comes from the lockfile diff, which is pull request
+  // content. A name that is not a name is refused, not sanitised.
+  assertPackageName(name);
   const cwd = resolve(options.cwd ?? process.cwd());
   const localDir = findInstalledVersion(name, cwd);
 
@@ -226,6 +237,10 @@ export async function resolvePackage(
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
     ...(options.baseDelayMs === undefined ? {} : { baseDelayMs: options.baseDelayMs }),
+    ...(options.maxDownloadBytes === undefined ? {} : { maxDownloadBytes: options.maxDownloadBytes }),
+    ...(options.downloadDeadlineMs === undefined
+      ? {}
+      : { downloadDeadlineMs: options.downloadDeadlineMs }),
     ...(expectedIntegrity === undefined ? {} : { expectedIntegrity }),
   };
 

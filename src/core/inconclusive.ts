@@ -37,6 +37,12 @@ export function describeInconclusiveReason(reason: InconclusiveReason): string {
       return `registry ${reason.registry} refused the request (401/403), so this package is private or token-gated and its API could not be inspected`;
     case "registry-unreachable":
       return `registry could not be reached: ${reason.detail}`;
+    case "download-size-cap":
+      return `${reason.packageName} did not arrive within the ${String(reason.maxBytes)} byte download cap, so it was stopped and its API was not compared`;
+    case "download-deadline":
+      return `${reason.packageName} did not arrive within its ${String(reason.limitMs)} ms budget, so the download was stopped and its API was not compared`;
+    case "invalid-package-name":
+      return `${reason.packageName} is not a package name (${reason.reason}), so it was refused before any request was made and was not compared`;
     default:
       // Unreachable for reasons produced here; a reason read from an older
       // cache still has to render something.

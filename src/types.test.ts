@@ -304,6 +304,12 @@ function reasonKind(reason: InconclusiveReason): string {
       return "registry-auth";
     case "registry-unreachable":
       return "registry-unreachable";
+    case "download-size-cap":
+      return "download-size-cap";
+    case "download-deadline":
+      return "download-deadline";
+    case "invalid-package-name":
+      return "invalid-package-name";
     default: {
       const _exhaustive: never = reason;
       return _exhaustive;

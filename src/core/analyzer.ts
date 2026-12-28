@@ -61,7 +61,13 @@ import {
   type PackagePhase,
   type PackageSourceOptions,
 } from "./package-source.js";
-import { NetworkError, RegistryAuthError, ResolverError } from "./resolver-errors.js";
+import {
+  DownloadLimitError,
+  InvalidPackageNameError,
+  NetworkError,
+  RegistryAuthError,
+  ResolverError,
+} from "./resolver-errors.js";
 import type { TarballCache } from "./resolver.js";
 import type {
   ApiSurface,
@@ -621,7 +627,7 @@ export async function verifyUpgrade(
   } catch (error: unknown) {
     // Nothing about the package could be compared: say so as inconclusive
     // rather than as a failure of the analysis or, worse, as a pass.
-    const reason = registryFailureReason(error);
+    const reason = registryFailureReason(error, packageName);
     if (reason !== undefined) {
       const verdict = {
         outcome: "inconclusive" as const,
@@ -749,11 +755,23 @@ function createDirectoryResolver(
  * to read it as "the upgrade broke something", and reporting it as inconclusive
  * is the honest answer — nothing was compared.
  *
+ * The same goes for the two bounds a download runs into — too large, too slow
+ * — and for a name that is not a package name. Each of them means the bytes
+ * were never compared: the first two because Flama stopped the transfer, the
+ * last because it never started one. Reporting them as errors would say the
+ * analysis failed on something about the package that was never checked.
+ *
  * Everything else (a missing version, a missing integrity hash, bytes that do
  * not match the hash, an unsafe archive) stays an error verdict, because there
  * the tool made a decision about the bytes it got.
+ *
+ * `packageName` is the package being verified: the download errors carry the
+ * limit, not the name of the package the limit was spent on.
  */
-function registryFailureReason(error: unknown): InconclusiveReason | undefined {
+function registryFailureReason(
+  error: unknown,
+  packageName: string,
+): InconclusiveReason | undefined {
   for (let current: unknown = error; current !== undefined; current = causeOf(current)) {
     if (current instanceof RegistryAuthError) {
       const registry: string = current.registryUrl ?? "(unknown)";
@@ -762,6 +780,26 @@ function registryFailureReason(error: unknown): InconclusiveReason | undefined {
     if (current instanceof NetworkError) {
       const detail: string = current.message;
       return { kind: "registry-unreachable", detail };
+    }
+    if (current instanceof InvalidPackageNameError) {
+      return {
+        kind: "invalid-package-name",
+        packageName: current.packageName,
+        reason: current.reason,
+      };
+    }
+    if (current instanceof DownloadLimitError) {
+      return current.limit.kind === "size"
+        ? {
+            kind: "download-size-cap",
+            packageName,
+            maxBytes: current.limit.limitBytes,
+          }
+        : {
+            kind: "download-deadline",
+            packageName,
+            limitMs: current.limit.limitMs,
+          };
     }
   }
   return undefined;
