@@ -12,17 +12,19 @@ resolver that verifies sha256 without ever building or importing a package, an
 `ast`-based app-usage and API reader, and a venv + pytest + coverage runner —
 because the lockfile formats are as machine-readable as `package-lock.json` and
 the Python standard library (`tomllib`, `zipfile`, `ast`) can read all of them
-with no new dependencies. Of the nine checks, five look provable
-(`app-usage`, `reachability`, `trust`, `build-test`, `coverage`) and four need a
-declared `unknown` basis for at least part of the time (`api-surface` where a
-package ships no stubs and uses dynamic surface, `type-compile` where the
-package has no stubs at all, `build-output`, and `pr-contents` for Python
-projects that do not use a lockfile at all). Confidence is high in the
-lockfile, resolver and app-usage parts — I read real `uv.lock`, `poetry.lock`,
+with no new dependencies. Of the nine checks, two look provable
+(`trust`, `build-test`), four are provable in part (`app-usage`, `reachability`,
+`coverage`, `api-surface`), `pr-contents` can be reused where there is a lockfile,
+and two stay `unknown` for now (`type-compile`, `build-output`). Confidence is high in the
+lockfile and resolver parts — I read real `uv.lock`, `poetry.lock`,
 `requirements.txt` and real published wheels in this repository's sandbox and
 the commands are in §2–§5 — and medium in coverage, because `coverage.py` and
 `pytest` are not installed here and the coverage run could not be measured, only
 designed (§6, §10).**
+
+**Decided after review, 2026-12-28:** Flama stays one project. Its core remains in
+Node, and Python code is read by a small helper written in Python (§13). **Recommended,
+not decided:** start building once the JavaScript side has been measured again (§12).
 
 ---
 
@@ -35,27 +37,28 @@ in §10.
 
 Environment, **[observed]**:
 
-| Tool | Result |
-| --- | --- |
-| `python3` | `/usr/bin/python3`, **3.14.8** |
-| `pip3` | `pip 26.1.2 from /usr/lib/python3/dist-packages/pip (python 3.14)` |
-| `uv` | `/home/pedro/.local/bin/uv`, **uv 0.14.0** |
-| `poetry` | **not installed** |
-| `coverage` | **not installed** (`import coverage` → `ModuleNotFoundError`) |
-| `pytest` | binary at `/home/pedro/.local/bin/pytest`, shebang `#!/usr/bin/python3`, **but broken**: running it raises `ModuleNotFoundError: _pytest.config`. Its documented docs URL 200s. |
-| `mypy`, `ruff`, `twine` | **not installed** |
-| `python3 -c "import tomllib"` | works (stdlib TOML reader) |
-| `python3 -m venv venvtest` | exit 0, produces `bin/python` + `bin/pip` |
-| network | `https://pypi.org/pypi/requests/json` → HTTP 200 |
+| Tool                          | Result                                                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `python3`                     | `/usr/bin/python3`, **3.14.8**                                                                                                                                                  |
+| `pip3`                        | `pip 26.1.2 from /usr/lib/python3/dist-packages/pip (python 3.14)`                                                                                                              |
+| `uv`                          | `/home/pedro/.local/bin/uv`, **uv 0.14.0**                                                                                                                                      |
+| `poetry`                      | **not installed**                                                                                                                                                               |
+| `coverage`                    | **not installed** (`import coverage` → `ModuleNotFoundError`)                                                                                                                   |
+| `pytest`                      | binary at `/home/pedro/.local/bin/pytest`, shebang `#!/usr/bin/python3`, **but broken**: running it raises `ModuleNotFoundError: _pytest.config`. Its documented docs URL 200s. |
+| `mypy`, `ruff`, `twine`       | **not installed**                                                                                                                                                               |
+| `python3 -c "import tomllib"` | works (stdlib TOML reader)                                                                                                                                                      |
+| `python3 -m venv venvtest`    | exit 0, produces `bin/python` + `bin/pip`                                                                                                                                       |
+| network                       | `https://pypi.org/pypi/requests/json` → HTTP 200                                                                                                                                |
 
 Two lessons for the implementation, both **[observed]**:
 
 1. A tool on `PATH` is not proof the tool works. `pytest` here is a broken
-   install; the runner must check that the tool *answers*, not that it exists.
+   install; the runner must check that the tool _answers_, not that it exists.
 2. The stdlib can do the whole lockfile job. `tomllib` parses both `uv.lock`
    and `poetry.lock` with no dependency, which matters because
    `docs/adding-an-ecosystem.md` asks the second ecosystem to stay inside the
-   same guarantees as the first.
+   same guarantees as the first. These are Python modules and Flama runs on
+   Node, so using them means running `python3`; §13 says how.
 
 ---
 
@@ -90,7 +93,7 @@ as precise as the npm lockfile reader, and it carries more than the npm one:
 `upload-time` in the lockfile feeds the trust check's minimum-release-age rule
 with no network call at all.
 
-Note the version axis problem: `uv.lock` is *universal* — it records one entry
+Note the version axis problem: `uv.lock` is _universal_ — it records one entry
 per package plus markers, and the interpreter version comes from
 `requires-python`. The same lock resolves differently on 3.11 and 3.14. **[observed]**
 this sandbox resolved with CPython 3.13.12 while `python3` is 3.14.8.
@@ -109,17 +112,17 @@ HTTP 200, 1541 lines) and parsed it with `tomllib`:
   (e.g. `["dev"]`), `markers`, `files`, `dependencies`, `extras`;
 - **dependency edges exist**, in separate `[package.dependencies]` sub-tables
   (33 `[package.*]` sections of that kind), e.g. `requests 2.34.2 -> {certifi,
-  charset_normalizer, idna, urllib3}`, with markers inline:
+charset_normalizer, idna, urllib3}`, with markers inline:
   `{'version': '>=4.6.0', 'markers': 'python_version < "3.15"'}`;
 - `files` is a list of `{file = "requests-2.34.2-py3-none-any.whl", hash =
-  "sha256:2a0d60c1…"}` — **filenames and sha256 only, no URLs**;
+"sha256:2a0d60c1…"}` — **filenames and sha256 only, no URLs**;
 - **no `source` key on any of the 48 packages** (checked with `tomllib`:
   `with source: []`).
 
 Two consequences for the resolver:
 
 - A `poetry.lock` package must be resolved by asking PyPI which file that
-  *filename* is: `GET https://pypi.org/pypi/<name>/<version>/json`, find the
+  _filename_ is: `GET https://pypi.org/pypi/<name>/<version>/json`, find the
   entry whose `filename` matches, then download and check the sha256 from the
   lock. **[observed]** that endpoint works and returns `info.version`,
   `info.requires_python`, `info.requires_dist` (PEP 508 strings) and `urls` with
@@ -142,8 +145,8 @@ mistake the reader will make too.
 produced a 269-line file, 255 lines containing `hash=`, with a header comment
 recording the command that generated it and `# via <parent>` provenance
 comments. `uv pip compile --extra dev` **fails** with
-`error: Requested extra not found: dev`, because dependency *groups* are not
-*extras* — a small trap worth a test.
+`error: Requested extra not found: dev`, because dependency _groups_ are not
+_extras_ — a small trap worth a test.
 
 A pinned requirements file is `name==version` + hashes and no graph (only `via`
 comments), so it is readable for `detectChanges` but weak for everything else.
@@ -156,7 +159,7 @@ generated by any tool, so the ecosystem cannot be identified by filename alone
 `pip-tools` output, `Pipfile.lock`, `conda` env files, and **PEP 751
 `pylock.toml`** (**[observed]** the PEP exists: `https://peps.python.org/pep-0751/`
 → HTTP 200, "A file format to record Python dependencies for installation
-reproducibility"). **[assumed]** `pylock.toml` is the format Flama *wants* — a
+reproducibility"). **[assumed]** `pylock.toml` is the format Flama _wants_ — a
 standard, cross-tool lock — but I found no real-world sample to test against, so
 it is a follow-up, not task one.
 
@@ -165,7 +168,7 @@ it is a follow-up, not task one.
 ## 3. Getting a published version without executing its code
 
 `docs/adding-an-ecosystem.md` states the rule ("reading a package must not run
-it"). Python makes that rule *harder* than npm, because the default install path
+it"). Python makes that rule _harder_ than npm, because the default install path
 for an sdist executes the package's build backend. The guarantee has to be
 chosen, not assumed.
 
@@ -200,9 +203,9 @@ a subsystem.
 Facts worth wiring into the trust check, all **[observed]**:
 
 - PyPI JSON exposes `yanked` and `yanked_reason` per file. `urllib3 2.0.0`'s
-  files are **both yanked**, reason: *"Truncated response bodies when streaming a
+  files are **both yanked**, reason: _"Truncated response bodies when streaming a
   large compressed body. Upgrade to at least 2.0.2 (See:
-  https://github.com/urllib3/urllib3/issues/3009)"*. `src/core/trust-rules.ts`
+  https://github.com/urllib3/urllib3/issues/3009)"_. `src/core/trust-rules.ts`
   has no yanked rule today; this one is nearly free.
 - PyPI JSON exposes `upload_time` per file, and `uv.lock` carries
   `upload-time` per artifact — the minimum-release-age rule has a source in the
@@ -229,11 +232,11 @@ priority order, and each can be missing.
 
 **[observed]**, from three real wheels:
 
-| Package | `py.typed` | `.pyi` files | Reading basis available |
-| --- | --- | --- | --- |
-| `requests 2.32.5` | none | 0 | source only |
-| `PyYAML 6.0.2` | none | 0 | source only |
-| `types-requests 2.32.0.20241016` | `requests-stubs/py.typed` | 17 | stubs, but in a **different distribution** |
+| Package                          | `py.typed`                | `.pyi` files | Reading basis available                    |
+| -------------------------------- | ------------------------- | ------------ | ------------------------------------------ |
+| `requests 2.32.5`                | none                      | 0            | source only                                |
+| `PyYAML 6.0.2`                   | none                      | 0            | source only                                |
+| `types-requests 2.32.0.20241016` | `requests-stubs/py.typed` | 17           | stubs, but in a **different distribution** |
 
 `requests` ships no `py.typed` and no stubs; its typed surface lives in a
 separate `types-requests` distribution (`requests-stubs/*.pyi`, from typeshed),
@@ -271,12 +274,13 @@ from the 2.32.5 wheel:
 
 **Decision I would take for `api-surface`:** define the "basis" explicitly and
 print it in the finding, exactly as `src/core/js-surface.ts` and
-`docs/checks.md` do for TypeScript — *stubs (PEP 561) → `types-*` → source AST*
-— and treat "no basis beyond source AST" as a `partial`, never a `pass`. A
-`pass` for `requests` would mean comparing re-export chains and signature text,
-which catches removals and signature changes but not semantic changes (Django's
-`force_text` → `TextIOWrapper` behaviour changes, PyYAML's default-Loader change:
-neither is visible in a signature).
+`docs/checks.md` do for TypeScript — _stubs (PEP 561) → `types-*` → source AST_
+— and never claim more than the basis shows. Flama has four statuses, `pass`,
+`fail`, `differs` and `unknown`, so there is no "partial" to report: with only the
+source to read, a removed name the app uses is a `fail`, and finding nothing is
+`unknown`, with the reason. Comparing re-export chains and signature text for
+`requests` catches removals and signature changes, but not a function that keeps
+its signature and behaves differently.
 
 ---
 
@@ -306,22 +310,35 @@ That is the shape `src/core/ts-app-usage.ts` produces, and it satisfies
 
 ### 5.2 What it does not settle
 
-Each of these needs an explicit `unknown` note; none may be silently ignored:
+**Two gaps in the prototype itself**, both needed before the check is useful:
+
+- **It lists imports, not uses.** `import numpy as np` is one line; the break is
+  at `np.float`, somewhere else in the file. The scanner has to follow each
+  imported name to the attributes and calls made on it, with the line of each.
+  Most of §9 is only visible that way.
+- **The name you install is not always the name you import.** `PyYAML` is
+  imported as `yaml`. **[observed]** the 6.0.2 wheel has a `top_level.txt`, and
+  its top-level folders are `yaml`, `_yaml` and `PyYAML.libs`. `top_level.txt` is
+  not guaranteed, so read the names from the wheel's `RECORD` and never guess
+  them from the package name.
+
+Beyond those, each of these needs an explicit `unknown` note; none may be silently ignored:
 
 - `from pkg import *` — the set of names cannot be known statically;
 - `importlib.import_module(variable)`, `__import__(expr)` — non-literal
   specifier (the prototype flags these);
 - **entry points and plugin strings**, which live in `pyproject.toml`
-  (`[project.entry-points]`), `setup.cfg`, or a package's own `METADATA`
-  (`Entrypoint` fields), not in `.py` files — a Django app or a pytest plugin is
-  used *by configuration*, so the scan must read those three places too;
+  (`[project.entry-points]`), `setup.cfg`, or an installed package's
+  `entry_points.txt` (**[observed]** in the pytest 8.3.4 wheel), not in `.py`
+  files — a Django app or a pytest plugin is used _by configuration_, so the scan
+  must read those places too;
 - relative imports inside the app's own package (`from . import main`) — belong
   to the app, not the dependency, and must not be counted as usage of a
   same-named local package;
 - conditional imports (`if TYPE_CHECKING:`, `try: import ujson except
-  ImportError:`) — real usage, but optional; dropping one changes nothing at
-  runtime, so a "removed package still imported" finding here should be `partial`
-  with the guard shown, not `breaking`;
+ImportError:`) — real usage, but optional; dropping one changes nothing at
+  runtime, so a "removed package still imported" finding here should be
+  `unknown` with the guard shown, not `breaking`;
 - files that fail to parse (the prototype reports `cannot parse (invalid syntax)`
   and continues — same discipline as the TS scanner).
 
@@ -399,7 +416,7 @@ real file. **[observed]** with `requests/sessions.py` from the 2.32.5 wheel:
 - a naive top-level walk yields **5 units**, and `Session` spans lines 356–816,
   so every line in the class maps to one giant unit — useless;
 - recursing into `ClassDef` bodies yields **30 units**, and picking the
-  *smallest containing* span gives the right answer:
+  _smallest containing_ span gives the right answer:
 
 ```
 line 640 -> ('Session.put', 639, 649)
@@ -415,18 +432,17 @@ I could **not** run it here, so the exact field names and the branch-coverage
 shape are unverified (§10). The line→unit mapping above is verified; the
 coverage-feed is not.
 
-Cost note: coverage.py's numbers are per-line, V8's are per-function. A
-partially covered function must map to `partial` exactly as
-`src/core/coverage-v8.ts` maps a non-zero-but-incomplete count, otherwise the
-diff judge (`src/core/coverage-judge.ts`) will see a different granularity and
-compare apples to oranges.
+Granularity note: coverage.py reports lines, V8 reports ranges with a count.
+`src/core/coverage-v8.ts` has no "partial": a range with a count above zero ran.
+Use the same rule here, and leave out the `def` line itself, because Python runs that
+line when the module is imported, whether or not the function is ever called.
 
 ### 6.3 Build and test
 
 **[assumed]**, because no Python app was built here: for a plain application
 there is often **no build step**, which `check-build-output.ts`'s header already
 anticipates ("An application with no build step passes without `standalone`").
-For a *library*, "build" means PEP 517 (`python -m build`) producing an sdist +
+For a _library_, "build" means PEP 517 (`python -m build`) producing an sdist +
 wheel, which executes the build backend — allowed only inside the throwaway
 copy, and only if the project declares a build backend we trust. Test
 discovery is `pytest` (config in `pyproject.toml` `[tool.pytest.ini_options]` or
@@ -438,21 +454,23 @@ binary, since **[observed]** the binary on this box is broken while
 
 ## 7. Which checks could be proven, and which must say `unknown`
 
-| Check | Verdict for Python | Basis |
-| --- | --- | --- |
-| `app-usage` | **provable** | `ast` over the app's `.py` files gives exact file:line (§5.1, verified). `unknown` only for the §5.2 list, reported per-site. |
-| `reachability` | **provable, easier than TS** | the import graph is explicit (`Import`/`ImportFrom` nodes); no `node_modules` resolution, no bundler config. Reuses `src/core/ts-reachability.ts`'s shape, not its code. |
-| `trust` | **provable, stronger than npm's** | sha256 in every lockfile entry (§2), `yanked` + `yanked_reason` and `upload_time` from PyPI JSON (§3, verified), `requires_python` compatibility. |
-| `build-test` | **provable, with two caveats** | venv + `--no-build` + `coverage run -m pytest` (§6). Caveats: interpreter axis, and sdist-only packages must be refused. |
-| `coverage` | **provable in design, unmeasured here** | line→innermost-unit mapping verified (§6.2); `coverage json` feed unverified. |
-| `api-surface` | **partial, basis must be printed** | stubs when PEP 561 or a `types-*` package exists; otherwise source-AST re-export chains. `requests`-style packages have no stubs (§4). Dynamic surface (PEP 562 `__getattr__`, decorators, C extensions) is `unknown` and must be said. |
-| `type-compile` | **mostly `unknown`** | the npm version compiles with and without the package. Python's analogue needs `mypy` **and** stubs; without stubs mypy says "missing library stubs", which is not a verdict about the package. Do not ship this check until a stub-availability rule is written. |
-| `build-output` | **`unknown`** | Python wheels are not byte-stable across builds/environments and most apps have no build. Compare installed file lists at best; do not claim byte equality. |
-| `pr-contents` | **reuse, with a gap** | language-agnostic, but it keys off lockfiles; a Python project may have no lockfile at all, which must be an `inconclusive` reason, not a pass. |
+| Check          | Verdict for Python                                     | Basis                                                                                                                                                                                                                                                                                    |
+| -------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `app-usage`    | **provable, once uses are followed**                   | `ast` over the app's `.py` files gives exact file:line for imports (§5.1, verified). Following names to their uses and mapping package names to import names (§5.2) is still to be built. `unknown` for the rest of the §5.2 list, reported per-site.                                    |
+| `reachability` | **provable for some apps**                             | the `Import`/`ImportFrom` graph is explicit, but frameworks load modules named in strings: Django's `INSTALLED_APPS`, entry points, `import_module`. Any of those in reach makes the answer `unknown`, so expect that often. Reuses `src/core/ts-reachability.ts`'s shape, not its code. |
+| `trust`        | **provable, stronger than npm's**                      | sha256 in every lockfile entry (§2), `yanked` + `yanked_reason` and `upload_time` from PyPI JSON (§3, verified), `requires_python` compatibility.                                                                                                                                        |
+| `build-test`   | **provable, with two caveats**                         | venv + `--no-build` + `coverage run -m pytest` (§6). Caveats: interpreter axis, and sdist-only packages must be refused.                                                                                                                                                                 |
+| `coverage`     | **provable in design, unmeasured here**                | line→innermost-unit mapping verified (§6.2); `coverage json` feed unverified.                                                                                                                                                                                                            |
+| `api-surface`  | **breaks provable, "nothing changed" often `unknown`** | stubs when PEP 561 or a `types-*` package exists; otherwise source-AST re-export chains. `requests`-style packages have no stubs (§4). Dynamic surface (PEP 562 `__getattr__`, decorators, C extensions) is `unknown` and must be said.                                                  |
+| `type-compile` | **mostly `unknown`**                                   | the npm version compiles with and without the package. Python's analogue needs `mypy` **and** stubs; without stubs mypy says "missing library stubs", which is not a verdict about the package. Do not ship this check until a stub-availability rule is written.                        |
+| `build-output` | **`unknown`**                                          | Python wheels are not byte-stable across builds/environments and most apps have no build. Compare installed file lists at best; do not claim byte equality.                                                                                                                              |
+| `pr-contents`  | **reuse, with a gap**                                  | language-agnostic, but it keys off lockfiles; a Python project may have no lockfile at all, which must be an `inconclusive` reason, not a pass.                                                                                                                                          |
 
-The honest tally for a first Python release: **three solid, two real-but-partial,
-four `unknown`-by-design** — and `docs/adding-an-ecosystem.md` explicitly wants
-that ("add checks one at a time answering `unknown` until real").
+The tally: **two provable** (`trust`, `build-test`), **four provable in part**
+(`app-usage`, `reachability`, `coverage`, `api-surface`), **two that stay `unknown`**
+(`type-compile`, `build-output`), and `pr-contents` reused where there is a lockfile.
+`docs/adding-an-ecosystem.md` explicitly wants that ("add checks one at a time
+answering `unknown` until real").
 
 ---
 
@@ -484,7 +502,7 @@ to change it." Five changes, in the order they bite.
 4. **`PackageChange` carries npm assumptions.** `alias` (npm workspace alias) and
    `integrityChanged` (npm's `integrity` string) have no Python meaning; Python
    needs, at minimum, `sha256` (different algorithm — do not reuse the field
-   without saying so), `requiresPython` change, and *extras/groups/markers*
+   without saying so), `requiresPython` change, and _extras/groups/markers_
    change (a package whose marker now excludes the app's platform is a real
    change with no version change at all). Prefer a per-ecosystem extension
    point over adding Python-only optional fields to the shared type: either an
@@ -508,10 +526,10 @@ Things that need **no** change, which is good news:
   exactly the Python first-release shape in §7.
 - `src/core/package-facts.ts` is npm-shaped by design (`exports`, `engines.node`,
   `peerDependencies`); Python needs its own analogue reading `METADATA`
-  (`Requires-Python`, `Requires-Dist`, `Provides-Extra`, `Entrypoint`) — a new
+  (`Requires-Python`, `Requires-Dist`, `Provides-Extra`) and `entry_points.txt` — a new
   module, not a change to this one.
 - The resolver is npm-protocol-hardcoded: `DEFAULT_REGISTRY_URL =
-  "https://registry.npmjs.org"` (`src/core/resolver.ts:81`), and
+"https://registry.npmjs.org"` (`src/core/resolver.ts:81`), and
   `src/core/fake-registry.ts` exists precisely so tests never hit the real
   registry. A Python resolver therefore needs a **fake PyPI** built the same
   way (localhost, real zip bytes, wrong-hash and yanked switches) before any
@@ -528,44 +546,47 @@ dates come from `https://pypi.org/pypi/<name>/<version>/json` (`upload_time`).
 1. **PyYAML 5.1 → 6.0: `yaml.load()` starts requiring `Loader`.**
    `https://github.com/yaml/pyyaml/blob/main/CHANGES` (fetched). The 5.1 entry
    (2019-03-13) lists PR 257 "Deprecate yaml.load and add FullLoader and
-   UnsafeLoader classes"; the 5.2 entry (2019-12-02) opens with *"Repair
+   UnsafeLoader classes"; the 5.2 entry (2019-12-02) opens with _"Repair
    incompatibilities introduced with 5.1. The default Loader was changed, but
-   several methods like add_constructor still used the old default"*; and the 6.0
-   entry (2021-10-13) lists PR 561 *"always require `Loader` arg to `yaml.load()`"*.
-   This is the single best regression case in the list: a break, a revert, and a
-   re-break two years later, all in one package, with no signature change — so
-   `api-surface` alone would have missed it and only `build-test` catches it.
+   several methods like add_constructor still used the old default"_; and the 6.0
+   entry (2021-10-13) lists PR 561 _"always require `Loader` arg to `yaml.load()`"_.
+   A good regression case for two checks. **[observed]** in the released sources,
+   5.4.1 has `def load(stream, Loader=None)` and 6.0.2 has `def load(stream, Loader)`:
+   an argument became required, so `api-surface` can catch it from the signature, and
+   `app-usage` can name each `yaml.load(x)` call that lacks it. The changed default
+   Loader in 5.1 is the opposite case: same signature, other behaviour, and only the
+   project's own tests can show it.
 2. **NumPy 1.20 → 1.24: the `np.float`-style aliases are removed.**
-   `https://numpy.org/doc/stable/release/1.24.0-notes.html` (fetched): *"The
+   `https://numpy.org/doc/stable/release/1.24.0-notes.html` (fetched): _"The
    deprecation for the aliases np.object, np.bool, np.float, np.complex, np.str,
-   and np.int is expired (introduces NumPy 1.20)"*, plus the removal of the
+   and np.int is expired (introduces NumPy 1.20)"_, plus the removal of the
    `normed` keyword from `np.histogram`. NumPy 1.24.0 released 2022-12-18.
-   Four years of deprecation warnings then a hard `AttributeError` — the case for
-   a check that reads *deprecation* signals, not just removals.
+   Almost two years of deprecation warnings (1.20.0 is from 2021-01-30), then a hard `AttributeError` — the case for
+   a check that reads _deprecation_ signals, not just removals.
 3. **Django 3.2 → 4.0: the `force_text`/`ugettext` family removed.**
-   `https://docs.djangoproject.com/en/stable/releases/4.0/` (fetched): *"Features
+   `https://docs.djangoproject.com/en/stable/releases/4.0/` (fetched): _"Features
    deprecated in 3.0 … are removed in Django 4.0. `django.utils.http.urlquote()`,
    `urlquote_plus()`, `urlunquote()` and `urlunquote_plus()` are removed.
    `django.utils.encoding.force_text()` and `smart_text()` are removed.
-   `django.utils.translation.ugettext()`, `ugettext_lazy()`, … are removed."*
+   `django.utils.translation.ugettext()`, `ugettext_lazy()`, … are removed."_
    Django 4.0 released 2021-12-07. A pure `app-usage` + `api-surface` case: the
    names are gone from the module, and the app imports them by name.
 4. **Flask 2.2 → 2.3: config keys and decorators removed.**
    `https://flask.palletsprojects.com/en/stable/changes/` (fetched), Version
-   2.3.0 (released 2023-04-25): *"The `FLASK_ENV` environment variable, `ENV`
+   2.3.0 (released 2023-04-25): _"The `FLASK_ENV` environment variable, `ENV`
    config key, and `app.env` property are removed. The `JSON_AS_ASCII`,
    `JSON_SORT_KEYS`, … config keys are removed. The `app.before_first_request`
-   and `bp.before_app_first_request` decorators are removed."* Also drops
+   and `bp.before_app_first_request` decorators are removed."_ Also drops
    Python 3.7. Two things Flama must read: removed names **and** removed config
    keys / environment variables, which no import scan sees.
 5. **urllib3 1.26 → 2.0: `HTTPResponse.strict` and friends removed.**
    `https://urllib3.readthedocs.io/en/stable/v2-migration-guide.html` (fetched):
-   *"AttributeError: 'HTTPResponse' object has no attribute 'strict' — The strict
-   parameter is unneeded with Python 3 and should be removed."* urllib3 2.0.0
+   _"AttributeError: 'HTTPResponse' object has no attribute 'strict' — The strict
+   parameter is unneeded with Python 3 and should be removed."_ urllib3 2.0.0
    released 2023-04-26. The extra lesson, **[observed]**: **both 2.0.0 files are
-   yanked** on PyPI with reason *"Truncated response bodies when streaming a
-   large compressed body. Upgrade to at least 2.0.2"*. So this upgrade is both a
-   breakage case *and* a trust case — a resolver that ignores `yanked` would
+   yanked** on PyPI with reason _"Truncated response bodies when streaming a
+   large compressed body. Upgrade to at least 2.0.2"_. So this upgrade is both a
+   breakage case _and_ a trust case — a resolver that ignores `yanked` would
    happily install the broken release.
 
 **Two more candidates, weaker evidence:** pydantic 1 → 2 (released 2023-06-30;
@@ -584,7 +605,7 @@ Stated plainly so nobody builds on these:
 
 - **Coverage numbers.** `coverage.py` and `pytest` are not installed here and I
   did not install them, so §6.2's `coverage json` field names, branch-coverage
-  shape and runtime cost are unmeasured. The line→function mapping *is* measured.
+  shape and runtime cost are unmeasured. The line→function mapping _is_ measured.
 - **`poetry.lock` with a non-PyPI source.** No sample obtained; the "no `source`
   key" finding covers PyPI packages only.
 - **PEP 751 `pylock.toml`.** The PEP exists (HTTP 200); no real file seen.
@@ -603,10 +624,11 @@ Stated plainly so nobody builds on these:
 
 ## 11. Task split
 
-Each task is one day or less, and each can land without the next.
+Most tasks are about a day. T4, T5 and T12 are larger and should be split when they
+are picked up. T1 also sets up the helper of §13, with only the question it needs.
 
 - **T1 — Python lockfile reader (`uv.lock`).** Implement `detectChanges` for
-  `uv.lock` with `tomllib`, returning `name/kind/fromVersion/toVersion` plus the
+  `uv.lock` with `tomllib`, in the Python helper, returning `name/kind/fromVersion/toVersion` plus the
   sha256 and `upload-time` already in the file, and `inconclusive` for anything
   it cannot read.
 - **T2 — `EcosystemId` and the interface changes in §8.** Add `"python"` to
@@ -620,16 +642,18 @@ Each task is one day or less, and each can land without the next.
   `src/core/fake-pypi.ts` the way `fake-registry.ts` builds a fake npm, then a
   resolver that downloads wheel-only, verifies the lock's sha256 and refuses an
   sdist-only package.
-- **T5 — Python app-usage scanner.** Port §5.1 into `src/core/py-app-usage.ts`,
-  including the `unknown` list from §5.2 and entry points from `pyproject.toml` /
+- **T5 — Python app-usage scanner.** Build on §5.1,
+  as part of the Python helper: uses and not only imports, import names from the
+  wheel's `RECORD`, the `unknown` list from §5.2 and entry points from `pyproject.toml` /
   `setup.cfg`.
 - **T6 — `app-usage` check on Python.** Wire T5 to `CheckId "app-usage"` so a
   removed-but-still-imported package reports file:line.
 - **T7 — Public-API reader with a declared basis.** Read stubs → `types-*` →
   source AST, print the basis in the finding, and report `unknown` for PEP 562
   `__getattr__` and C-extension re-exports.
-- **T8 — `api-surface` check on Python.** Wire T7 up, with `partial` (never
-  `pass`) when the basis is source-only.
+- **T8 — `api-surface` check on Python.** Wire T7 up: `fail` for a break in
+  something the app uses, `unknown` and never `pass` when only the source could be
+  read and nothing was found.
 - **T9 — venv + wheel-only install runner.** Temp app copy, `python3 -m venv`,
   `--no-build` install, narrowed child env, and a hard failure when the tool does
   not answer.
@@ -654,19 +678,64 @@ Each task is one day or less, and each can land without the next.
 
 ## 12. Recommendation
 
-**Do it, in this order.** Start with T1–T4: a `uv.lock` reader, the interface
-changes in §8, and a wheel-only PyPI resolver with a fake PyPI for tests. Those
-four are the foundation, they are all verified-feasible with what I ran here, and
-none of them needs a judgement call about Python semantics.
+**Do it, but not yet.** On 2026-12-27 Flama was run on 26 JavaScript upgrades that
+broke a project and were reverted. It caught 3 (12%), under the bar of 1 in 5 set
+beforehand. Most of the others ended `inconclusive` or without a report. Python
+would inherit those causes and add its own. First finish the fixes under way and
+pnpm and yarn support, then measure again on new upgrades. Start Python if that
+clears the bar.
 
-Then ship `app-usage` (T5–T6) and `trust` (T13) as the first two *checks*,
-because both are provable from data I confirmed exists — exact file:line from
-`ast`, and sha256 + yanked + upload-time from PyPI — and both answer questions a
-reviewer actually asks. Do `api-surface` (T7–T8) third and accept that it will
-say `partial` for the long tail of untyped packages.
+Then, in this order:
 
-Leave `type-compile` and `build-output` returning `unknown` until someone has
-measured them on a real app; §7 explains why neither can be honest yet. And build
-the regression suite (T14) from the five verified breakages in §9 rather than
-inventing fixtures — the PyYAML case in particular (break, revert, re-break, no
-signature change) is the one that will decide whether this tool earns trust.
+1. **The foundation, T1–T4:** the `uv.lock` reader with the helper of §13, the
+   interface changes of §8, and a wheel-only PyPI resolver with a fake PyPI.
+2. **`trust` (T13),** which needs only data that is known to exist: sha256, yanked
+   and upload time.
+3. **`build-test` (T9–T10).** Many Python packages ship no types, so the project's
+   own tests are the best evidence there is. They should not wait for the readers.
+4. **`app-usage` (T5–T6), then `api-surface` (T7–T8).**
+5. **`coverage` (T11–T12),** after its field names have been checked against a real run.
+
+Build the regression suite (T14) alongside, one case with each check that should
+catch it. Leave `type-compile` and `build-output` at `unknown` until someone has
+measured them on a real app.
+
+---
+
+## 13. One project, with a helper per language
+
+Decided 2026-12-28, after considering separate projects (`flama-node`,
+`flama-python`, `flama-dotnet`).
+
+**Each language is read with its own tools.** Every working experiment in this
+report uses Python's own `ast` and `tomllib`. Rebuilding those in TypeScript would
+be more work and less exact.
+
+**Flama stays one project.** §8 found that much of it does not depend on the
+language, and the verdicts, policy, report, exit codes and GitHub Action are meant
+to be shared. In separate projects each fix would be made several times, and
+`breaking` could come to mean different things.
+
+- **The core stays in Node and decides everything:** verdicts, policy, reports,
+  downloads, and running installs, builds and tests.
+- **A helper is a small program in the language it reads.** It answers questions such
+  as "what changed in this lockfile?", "what does this package export?" and "where
+  does the project use it?". It gets a job as JSON and gives back facts as JSON,
+  never a verdict. The type check already works this way inside Flama: a separate
+  process gets a job file and returns plain data.
+- **A helper reads code and never imports it.** The Python one uses the standard
+  library only and runs with `python3 -I`, so that no file of the project is loaded
+  in place of a standard module.
+- **No answer is `unknown`.** That covers a missing or too old `python3`, a crash, a
+  time limit and output that does not have the expected form.
+- **All helpers live in this repository,** so that a change to the JSON and to every
+  helper is tested together. The Python scripts ship inside `@flama-io/cli`. A helper
+  that has to be compiled, as a .NET one probably would, may get a package of its own.
+  The command stays `flama check`.
+
+**Costs.** Flama itself needs Node, also in a Python project. If that keeps teams
+away, it can be shipped as a standalone program. `ast` only parses the syntax its own
+Python version knows, so a project must be read with the Python it runs on.
+
+**Still open.** The JSON format is designed with T1, from real needs of two
+languages, not before. How .NET code would be read has not been researched (#98).
