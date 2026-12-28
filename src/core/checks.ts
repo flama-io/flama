@@ -87,6 +87,11 @@ export interface CheckContext {
    * not part of the checking.
    */
   readonly onResult?: (result: CheckResult) => void;
+  /**
+   * Run no code of the project or its packages. Checks that need to are answered with
+   * `unknown`, never left out: a report has to say what nobody looked at.
+   */
+  readonly inspectOnly?: boolean;
   /** Emit per-step detail on stderr. */
   readonly verbose?: boolean;
   /** Work shared by every package of the run; without it each check does its own. */
@@ -115,6 +120,8 @@ export interface CheckDefinition {
   readonly summary: string;
   /** `undefined` while it is unwritten: the check reports `unknown`. */
   readonly run?: CheckRunner;
+  /** It runs the project's build or tests, or code of a package. */
+  readonly runsCode?: true;
   /**
    * How long this check may take, overriding `CheckContext.checkTimeoutMs`.
    * Only the checks that run real commands need one: they run real commands, in
@@ -157,6 +164,7 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
           runBuildTestCheck(context)),
         context.packagesTogether ?? 1,
       ),
+    runsCode: true,
     timeoutMs: BUILD_TEST_TIMEOUT_MS,
   },
   {
@@ -169,12 +177,14 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
     id: "build-output",
     summary: "what the application deploys is identical with the new version",
     run: runBuildOutputCheck,
+    runsCode: true,
     timeoutMs: BUILD_OUTPUT_TIMEOUT_MS,
   },
   {
     id: "coverage",
     summary: "the application's tests ran every changed reachable unit of the new version",
     run: runCoverageCheck,
+    runsCode: true,
     timeoutMs: COVERAGE_TIMEOUT_MS,
   },
   {
@@ -213,17 +223,19 @@ export async function runChecks(
     const result =
       runner === undefined
         ? notImplemented(definition)
-        : await withCheckBudgets(
-            definition.id,
-            categoryOf(definition.id),
-            {
-              timeoutMs: definition.timeoutMs ?? context.checkTimeoutMs,
-              ...(context.checkMemoryLimitBytes === undefined
-                ? {}
-                : { memoryLimitBytes: context.checkMemoryLimitBytes }),
-            },
-            () => runner(context),
-          );
+        : context.inspectOnly === true && definition.runsCode === true
+          ? notRun(definition)
+          : await withCheckBudgets(
+              definition.id,
+              categoryOf(definition.id),
+              {
+                timeoutMs: definition.timeoutMs ?? context.checkTimeoutMs,
+                ...(context.checkMemoryLimitBytes === undefined
+                  ? {}
+                  : { memoryLimitBytes: context.checkMemoryLimitBytes }),
+              },
+              () => runner(context),
+            );
     // Written down before the next check starts, so a run that dies here still
     // leaves this answer behind. See `core/check-journal.ts`.
     try {
@@ -264,6 +276,17 @@ function notImplemented(definition: CheckDefinition): CheckResult {
     status: "unknown",
     evidence: `not checked: the ${definition.id} check is not implemented yet`,
     reasons: ["this check is not implemented yet; nothing was verified"],
+  };
+}
+
+/** The answer of a check that would have run code in a run that only inspects. */
+function notRun(definition: CheckDefinition): CheckResult {
+  return {
+    check: definition.id,
+    category: categoryOf(definition.id),
+    status: "unknown",
+    evidence: `not run: ${definition.id} runs code of the project, and this run only inspects`,
+    reasons: ["run flama check without --inspect-only to answer this"],
   };
 }
 

@@ -6,6 +6,9 @@ breaking changes.
 
 ## Unreleased
 
+- `flama check --inspect-only` runs no code of the project or its packages. Checks that need the
+  project's build or tests are `unknown`, so the decision is always a review. See
+  [the checks](docs/checks.md#inspecting-without-running-anything).
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
   facts about code. The one for .NET finds what an upgrade breaks, with the compiler of the .NET SDK.
   The one for Python follows each use of a package through the source of both versions.

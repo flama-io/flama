@@ -145,6 +145,10 @@ Examples:
     .option("--json", "print the report as JSON on stdout instead of the terminal report")
     .option("--verbose", "print per-step progress messages on stderr")
     .option(
+      "--inspect-only",
+      "run no code of the project or its packages; its build and tests are not run",
+    )
+    .option(
       "--lockfile <path>",
       "lockfile to compare, relative to the repository root (default: package-lock.json)",
     )

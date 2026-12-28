@@ -68,6 +68,7 @@ function temp(files: Files = {}): string {
 async function check(
   count: number,
   test: string,
+  args: readonly string[] = [],
 ): Promise<{ report: CheckRunReport; calls: string[] }> {
   const manifests = (changed: number): Files => {
     const versions = NAMES.map((name, index) => [name, index < changed ? "1.0.1" : "1.0.0"]);
@@ -134,7 +135,17 @@ async function check(
   });
   vi.spyOn(process.stderr, "write").mockReturnValue(true);
   process.chdir(dir);
-  await main(["node", "flama", "check", "--base", "HEAD", "--json", "--registry", registry.url]);
+  await main([
+    "node",
+    "flama",
+    "check",
+    "--base",
+    "HEAD",
+    "--json",
+    "--registry",
+    registry.url,
+    ...args,
+  ]);
   vi.restoreAllMocks();
   return {
     report: JSON.parse(printed) as CheckRunReport,
@@ -174,6 +185,31 @@ describe("a pull request that changes several packages", () => {
       expect(result?.status).toBe("fail");
       expect(result?.evidence).toContain("The 3 changed packages were tested together");
     }
+  }, 120_000);
+
+  it("runs nothing of the project when it only inspects", async () => {
+    const { report, calls } = await check(1, "node fails-on-new.js", ["--inspect-only"]);
+
+    // Installing is all npm is asked to do, and never with install scripts.
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((call) => call === "ci --ignore-scripts")).toBe(true);
+    const answers = Object.fromEntries(
+      report.packages[0]?.checks.map(({ check: id, status }) => [id, status]) ?? [],
+    );
+    expect(answers).toMatchObject({
+      "api-surface": "pass",
+      "type-compile": expect.any(String) as string,
+      "app-usage": "pass",
+      reachability: "differs",
+      "build-test": "unknown",
+      "build-output": "unknown",
+      coverage: "unknown",
+    });
+    // The tests would have failed. Nobody ran them, so the report may not say that they passed.
+    expect(report.verdict).not.toBe("proven");
+    expect(report.verdict).not.toBe("tested");
+    expect(report.decision).toBe("review");
+    expect(JSON.stringify(report)).toContain("this run only inspects");
   }, 120_000);
 
   it("adds no such note when only one package changed", async () => {

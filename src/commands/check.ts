@@ -132,6 +132,8 @@ export interface CheckFlags {
   readonly json?: boolean;
   /** Print per-step progress on stderr. */
   readonly verbose?: boolean;
+  /** Run no code of the project or its packages. */
+  readonly inspectOnly?: boolean;
   /** Lockfile path relative to the repository root. Defaults to `package-lock.json`. */
   readonly lockfile?: string;
   /** npm registry base URL a check may download from. */
@@ -255,6 +257,7 @@ interface PackageCheckDeps {
   readonly checkOverrides: CheckOverrides;
   readonly io: CheckIo;
   readonly verbose: boolean;
+  readonly inspectOnly: boolean;
   readonly allowUncoveredMerge: boolean;
   readonly policy: MergePolicy;
   readonly registryUrl?: string;
@@ -306,6 +309,7 @@ async function checkPackage(
     cwd,
     policy: deps.policy,
     verbose: deps.verbose,
+    inspectOnly: deps.inspectOnly,
     shared: deps.shared,
     packagesTogether: deps.packagesTogether,
     ...(deps.registryUrl === undefined ? {} : { registryUrl: deps.registryUrl }),
@@ -654,6 +658,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
           checkOverrides,
           io,
           verbose: flags.verbose ?? false,
+          inspectOnly: flags.inspectOnly ?? false,
           allowUncoveredMerge,
           policy,
           shared,

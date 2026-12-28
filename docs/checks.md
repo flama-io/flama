@@ -60,6 +60,16 @@ stated rather than hidden:
   also only handled once the running step returns, so a long synchronous step — the type check, for
   one — has to finish before a `SIGTERM` gets its report.
 
+## Inspecting without running anything
+
+`flama check --inspect-only` runs no code of your project or its packages. It answers everything that
+can be read: the API, your use of it, the type check, what your app can load, trust and the contents of
+the pull request. Packages are installed into temporary copies with install scripts off.
+
+`build-test`, `build-output` and `coverage` need to run your build or tests, so they are `unknown` with
+that reason. The verdict can then be `breaking`, `untested` or `inconclusive`, never `tested` or
+`proven`, and the decision is always a review.
+
 ## Packages that came or went
 
 An upgrade often adds or removes packages that your dependencies need. These have no two versions to
