@@ -8,6 +8,7 @@ breaking changes.
 
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
   facts about code. The one for .NET finds what an upgrade breaks, with the compiler of the .NET SDK.
+  The one for Python follows each use of a package through the source of both versions.
   No check uses them yet. See [Adding an ecosystem](docs/adding-an-ecosystem.md).
 - `app-usage` reads the project's source files once per pull request instead of once per package. In a
   project with 3,177 source files that was about 10 seconds for every changed package.
