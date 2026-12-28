@@ -29,7 +29,7 @@
  * this checkout.
  */
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -48,6 +48,7 @@ import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { startFakeRegistry, type TarballFiles } from "./core/fake-registry.js";
+import type { CheckRunReport } from "./types.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 const FIXTURES_DIR = resolve(REPO_ROOT, "tests", "fixtures");
@@ -760,3 +761,317 @@ describe("compiled CLI — registry downloads", () => {
     }
   }, 60_000);
 });
+
+/**
+ * A git repository whose working tree upgrades `count` dependencies against the
+ * base commit, so `check --base HEAD` has that many packages to check. Nothing
+ * is installed and no network is allowed, which keeps the run to the checks that
+ * do not need the packages: enough work to give the run something to be killed
+ * between, and nothing that could reach out.
+ */
+function createUpgradeRepository(count: number): string {
+  const repo = mkdtempSync(join(sandbox, "check-repo-"));
+  const names = Array.from({ length: count }, (_unused, index) => `pkg-${String(index)}`);
+  const git = (...args: readonly string[]): void => {
+    execFileSync(
+      "git",
+      ["-c", "user.email=flama@example.invalid", "-c", "user.name=Flama", ...args],
+      { cwd: repo, stdio: "ignore" },
+    );
+  };
+  const commit = (version: string): void => {
+    const dependencies = Object.fromEntries(names.map((name) => [name, version]));
+    writeFileSync(
+      join(repo, "package.json"),
+      `${JSON.stringify(
+        {
+          name: "app",
+          version: "1.0.0",
+          dependencies,
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    writeFileSync(
+      join(repo, "package-lock.json"),
+      `${JSON.stringify(
+        {
+          name: "app",
+          lockfileVersion: 3,
+          requires: true,
+          packages: {
+            "": { name: "app", version: "1.0.0", dependencies },
+            ...Object.fromEntries(
+              names.map((name) => [
+                `node_modules/${name}`,
+                {
+                  version,
+                  resolved: `https://registry.npmjs.org/${name}/-/${name}-${version}.tgz`,
+                  integrity:
+                    "sha512-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
+                },
+              ]),
+            ),
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  };
+  commit("1.0.0");
+  git("init", "-q", repo);
+  git("add", "-A");
+  git("commit", "-qm", "base");
+  commit("2.0.0");
+  return repo;
+}
+
+/**
+ * Runs `check` in `cwd` and sends `signal` to the process as soon as its
+ * progress output names the `started`-th package — a kill that lands between
+ * two checks, which is where a job timeout or an OOM killer really lands.
+ *
+ * The run cannot be `spawnSync`-ed: watching its output and signalling it needs
+ * the event loop free while it runs.
+ */
+function runCheckSignalled(
+  cwd: string,
+  args: readonly string[],
+  signal: NodeJS.Signals,
+  started: number,
+  countStarted: (stderr: string) => number = countPackagesStarted,
+): Promise<CliRun> {
+  return new Promise((settled) => {
+    const child = spawn(process.execPath, [cliShim, ...args], {
+      cwd,
+      env: {
+        ...process.env,
+        FLAMA_CACHE_DIR: mkdtempSync(join(sandbox, "cache-")),
+        FORCE_COLOR: "0",
+        NO_COLOR: "1",
+        FLAMA_OFFLINE: "1",
+      },
+    });
+    let stdout = "";
+    let stderr = "";
+    let signalled = false;
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+      const packagesStarted = countStarted(stderr);
+      if (!signalled && packagesStarted >= started) {
+        signalled = true;
+        child.kill(signal);
+      }
+    });
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+    });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      settled({ status: -1, stdout, stderr });
+    }, 30_000);
+    child.on("error", (error: Error) => {
+      clearTimeout(timer);
+      throw error;
+    });
+    child.on("close", (status: number | null) => {
+      clearTimeout(timer);
+      settled({ status: status ?? -1, stdout, stderr });
+    });
+  });
+}
+
+/**
+ * A `check` run that is killed — a CI job timeout, an OOM killer, a `Ctrl-C` —
+ * has to leave a whole report behind, not half a line of JSON. Nothing else can
+ * show that: the guard writes with `writeSync` on a descriptor that is still
+ * open, in a process whose event loop is going away, and every one of those is
+ * only true in a real process.
+ *
+ * The run is killed from outside while it is between two packages, which is where
+ * these signals really land.
+ */
+describe("compiled CLI — a check that is killed still reports", () => {
+  it("prints a complete JSON report holding the results it had earned", async () => {
+    const repo = createUpgradeRepository(60);
+
+    const run = await runCheckSignalled(
+      repo,
+      ["check", "--base", "HEAD", "--json", "--verbose"],
+      "SIGTERM",
+      3,
+    );
+
+    // The report the run died in the middle of, and it parses: that is the
+    // difference between a CI job that can read what was found and one that has
+    // to start over.
+    const parsed = JSON.parse(run.stdout) as CheckRunReport & { schemaVersion: number };
+    expect(run.status).toBe(parsed.exitCode);
+    expect(run.status).toBe(2);
+    expect(parsed.status).toBe("inconclusive");
+    expect(parsed.decision).toBe("review");
+    expect(parsed.reasons[0]).toContain("terminated with SIGTERM");
+
+    // Every changed package is in the report, and each one carries an answer for
+    // every check: a package missing from the report would read as "nothing to do".
+    expect(parsed.packages).toHaveLength(60);
+    const checkIds = parsed.packages[0]?.checks.map((result) => result.check);
+    for (const pkg of parsed.packages) {
+      expect(pkg.checks.map((result) => result.check)).toEqual(checkIds);
+    }
+
+    // The results that arrived before the kill are still there...
+    const finished = parsed.packages.filter((pkg) =>
+      pkg.checks.some((result) => result.status !== "unknown"),
+    );
+    expect(finished.length).toBeGreaterThan(0);
+    expect(finished[0]?.checks.some((result) => result.status === "pass")).toBe(true);
+    // ...and nothing that did not run is reported as if it had.
+    for (const pkg of finished) {
+      for (const result of pkg.checks) {
+        if (result.status === "unknown") {
+          expect(result.reasons?.join(" ") ?? "").not.toBe("");
+        }
+      }
+    }
+
+    // The packages the run never reached say so, rather than looking checked.
+    const unreached = parsed.packages.filter((pkg) =>
+      pkg.checks.every((result) => result.status === "unknown"),
+    );
+    expect(unreached.length).toBeGreaterThan(0);
+    expect(unreached[0]?.checks[0]?.reasons?.join(" ")).toContain("stopped before this package");
+    expect(unreached[0]?.verdict.verdict).toBe("inconclusive");
+  }, 60_000);
+
+  it("prints a report for a reader, not JSON, when the run was not asked for JSON", async () => {
+    const repo = createUpgradeRepository(60);
+
+    const run = await runCheckSignalled(repo, ["check", "--base", "HEAD"], "SIGINT", 3);
+
+    // The guard writes what the run would have written for this mode, so a person
+    // watching a killed run sees the same report the JSON consumer gets.
+    expect(run.status).toBe(2);
+    expect(run.stdout).toContain("PR verdict: inconclusive");
+    expect(run.stdout).toContain("interrupted with SIGINT");
+    expect(run.stdout).not.toContain('"schemaVersion"');
+  }, 60_000);
+
+  it("keeps a report for a package it killed half way through", async () => {
+    // The kill above lands between packages, which is where a `SIGTERM` usually
+    // arrives. This one lands inside the first package, after two of its checks
+    // have been answered and journaled: that is the case where the report cannot
+    // be built from finished packages alone, and the answers of the package the
+    // run died on have to be rebuilt from the journal — a half-checked package
+    // that still lists what it did and did not find out.
+    const repo = createUpgradeRepository(10);
+
+    const run = await runCheckSignalled(
+      repo,
+      ["check", "--base", "HEAD", "--json", "--verbose"],
+      "SIGTERM",
+      2,
+      countChecksStarted,
+    );
+
+    expect(run.status).toBe(2);
+    const parsed = JSON.parse(run.stdout) as CheckRunReport & { schemaVersion: number };
+    expect(parsed.status).toBe("inconclusive");
+    expect(parsed.reasons[0]).toContain("terminated with SIGTERM");
+    expect(parsed.packages).toHaveLength(10);
+
+    // Exactly one package is half answered: the one the signal landed in.
+    const half = parsed.packages.filter(
+      (pkg) =>
+        pkg.checks.some((result) => result.status !== "unknown") &&
+        pkg.checks.some((result) => result.status === "unknown"),
+    );
+    expect(half).toHaveLength(1);
+    // At least one answer earned before the signal survived; which check that is
+    // depends on how far the run got, and the point is that any of them did.
+    expect(
+      half[0]?.checks.filter((result) => result.status !== "unknown").length,
+    ).toBeGreaterThanOrEqual(1);
+    // The answers the run had earned survive the kill; the rest of that package
+    // says what stopped it rather than reading as checked.
+    for (const result of half[0]?.checks ?? []) {
+      if (result.status === "unknown") {
+        expect(result.reasons?.join(" ") ?? "").not.toBe("");
+      }
+    }
+
+    // Every package behind it is named as never reached.
+    const unreached = parsed.packages.filter((pkg) =>
+      pkg.checks.every((result) => result.status === "unknown"),
+    );
+    expect(unreached).toHaveLength(9);
+    expect(unreached[0]?.checks[0]?.reasons?.join(" ")).toContain("stopped before this package");
+  }, 60_000);
+
+  it("keeps the whole report when the pipe's reader is slow to start", async () => {
+    // A report of this size is several pipes full. The reader below is a real
+    // process that starts two seconds after the run begins, so everything the run
+    // writes first lands in a pipe nobody is draining: the descriptor answers
+    // `EAGAIN` until the reader catches up. A writer that gives up there leaves a
+    // third of the report behind, and a third of a JSON report parses as nothing.
+    // It has to be a shell pipeline for the same reason the kill has to be a real
+    // process: a Node reader that stops reading has its unread output thrown away
+    // when the child exits, which would hide exactly what is being measured.
+    const repo = createUpgradeRepository(60);
+    const scratch = mkdtempSync(join(sandbox, "pipe-"));
+    const file = join(scratch, "report.json");
+    const progress = join(scratch, "progress.log");
+    const kill = [
+      // Killed as soon as it starts checking, so the report is written while the
+      // reader is still asleep rather than after it has woken up.
+      `node ${shellQuote(cliShim)} check --base HEAD --json --verbose 2>${shellQuote(progress)} &`,
+      "cli=$!",
+      `{ until grep -q 'checking ' ${shellQuote(progress)}; do sleep 0.05; done; kill -TERM "$cli"; } &`,
+      'wait "$cli"',
+    ].join("\n");
+    const run = spawnSync("sh", ["-c", `( ${kill} ) | ( sleep 2; cat ) > ${shellQuote(file)}`], {
+      cwd: repo,
+      encoding: "utf8",
+      timeout: 90_000,
+      env: {
+        ...process.env,
+        FLAMA_CACHE_DIR: mkdtempSync(join(sandbox, "cache-")),
+        FORCE_COLOR: "0",
+        NO_COLOR: "1",
+        FLAMA_OFFLINE: "1",
+      },
+    });
+
+    const written = readFileSync(file);
+    const report = JSON.parse(written.toString("utf8")) as CheckRunReport & {
+      schemaVersion: number;
+    };
+    // More than one pipe full arrived, which is the whole point: the writer waited
+    // out the sleeping reader instead of leaving early.
+    expect(written.byteLength).toBeGreaterThan(64 * 1024);
+    expect(report.packages).toHaveLength(60);
+    expect(report.status).toBe("inconclusive");
+    expect(report.reasons[0]).toContain("SIGTERM");
+    expect(run.status).toBe(0);
+  }, 90_000);
+});
+
+/** Counts the packages a run has started, from the line it prints per package. */
+function countPackagesStarted(stderr: string): number {
+  return (stderr.match(/checking /g) ?? []).length;
+}
+
+/**
+ * Counts the checks a run has started, from the line `runChecks` prints before
+ * each one. Lets a signal land inside a package rather than between packages.
+ */
+function countChecksStarted(stderr: string): number {
+  return (stderr.match(/^checking [a-z][a-z-]*: /gm) ?? []).length;
+}
+
+/** Quotes a path for the shell, so spaces and quotes cannot break the command. */
+function shellQuote(path: string): string {
+  return `'${path.replaceAll("'", `'\\''`)}'`;
+}
