@@ -36,9 +36,12 @@ import {
   type TsCompileProblem,
   type TsCompileProgram,
   type TsCompileRequest,
+  checkerAt,
   checkProgram,
+  compiledSourceFiles,
   openTsCompileProgram,
   packageNameOfFile,
+  sourceFileAt,
 } from "./ts-compile.js";
 import { specifiersOwnedBy } from "./type-only-package.js";
 
@@ -150,6 +153,8 @@ export interface TargetReading {
   /** Linked as far as this side alone can: no old type yet, and not all are new. */
   readonly errors: readonly NewCompileError[];
   readonly uses: readonly (SymbolUse & { readonly reading: SymbolReading })[];
+  /** Projects that went unchecked on this side, each naming itself. */
+  readonly unread: readonly TsCompileProblem[];
 }
 
 /** Everything the comparison needs from the side before it. */
@@ -160,6 +165,8 @@ export interface BaseReading {
   readonly oldTypes: readonly (string | null)[];
   /** One reading per use, `null` when nothing of a changed package is there. */
   readonly readings: readonly (SymbolReading | null)[];
+  /** Projects that went unchecked on this side, each naming itself. */
+  readonly unread: readonly TsCompileProblem[];
 }
 
 /** A side that could not be read. */
@@ -304,8 +311,28 @@ function withoutAppDir(side: TsCompileProgram, text: string): string {
   return text.replaceAll(`${side.appDir.split(sep).join("/")}/`, "");
 }
 
-function typeTextOf(side: TsCompileProgram, symbol: ts.Symbol): string {
-  const checker = side.program.getTypeChecker();
+/**
+ * The checker that read one of the app's files.
+ *
+ * A monorepo is several programs, each with its own options, and a checker only
+ * answers for the files of the program it belongs to. The file names an error,
+ * so the checker is looked up by it rather than taken from one program in
+ * particular — a type read from a checker that never saw the file would be a
+ * guess.
+ */
+function checkerOfFile(
+  side: TsCompileProgram,
+  appRelativeFile: string,
+): ts.TypeChecker | undefined {
+  return checkerAt(side, resolve(side.appDir, appRelativeFile));
+}
+
+/** The source file of one of the app's files, in whichever project holds it. */
+function fileOf(side: TsCompileProgram, appRelativeFile: string): ts.SourceFile | undefined {
+  return sourceFileAt(side, resolve(side.appDir, appRelativeFile));
+}
+
+function typeTextOf(side: TsCompileProgram, checker: ts.TypeChecker, symbol: ts.Symbol): string {
   return withoutAppDir(side, checker.typeToString(checker.getTypeOfSymbol(symbol)));
 }
 
@@ -337,11 +364,11 @@ function factsAt(
   error: TsCompileError,
   changed: ReadonlySet<string>,
 ): AttributionFacts {
-  const source = side.program.getSourceFile(resolve(side.appDir, error.file));
-  if (source === undefined) {
+  const source = fileOf(side, error.file);
+  const checker = checkerOfFile(side, error.file);
+  if (source === undefined || checker === undefined) {
     return { candidates: [], symbol: undefined, declaration: undefined, newType: undefined };
   }
-  const checker = side.program.getTypeChecker();
   const position = positionOf(error, source);
   const scope = statementOf(nodeAtPosition(source, position) ?? source);
   // Changed package name as found on disk, keyed by a lower-cased form so the
@@ -372,7 +399,7 @@ function factsAt(
     candidates,
     symbol,
     declaration: declaration === undefined ? undefined : toAppPath(side.appDir, declaration),
-    newType: typeTextOf(side, symbol),
+    newType: typeTextOf(side, checker, symbol),
   };
 }
 
@@ -389,9 +416,9 @@ function oldTypeAt(
   side: TsCompileProgram,
   { error, name, packageName }: OldTypeQuestion,
 ): string | undefined {
-  const source = side.program.getSourceFile(resolve(side.appDir, error.file));
-  if (source === undefined) return undefined;
-  const checker = side.program.getTypeChecker();
+  const source = fileOf(side, error.file);
+  const checker = checkerOfFile(side, error.file);
+  if (source === undefined || checker === undefined) return undefined;
   const position = positionOf(error, source);
   const scope = statementOf(nodeAtPosition(source, position) ?? source);
   for (const located of symbolsIn(checker, scope, position)) {
@@ -399,7 +426,7 @@ function oldTypeAt(
     const symbol = resolvedSymbolOf(checker, located.node);
     if (symbol === undefined || symbol.getName() !== name) continue;
     if (!samePackage(checker, symbol, packageName.toLowerCase())) continue;
-    return typeTextOf(side, symbol);
+    return typeTextOf(side, checker, symbol);
   }
   return undefined;
 }
@@ -509,7 +536,7 @@ function byModuleSpecifier(
  * rather than the first.
  */
 function moduleSpecifierOf(side: TsCompileProgram, error: TsCompileError): string | undefined {
-  const source = side.program.getSourceFile(resolve(side.appDir, error.file));
+  const source = fileOf(side, error.file);
   if (source === undefined) return undefined;
   const position = positionOf(error, source);
   const hit = nodeAtPosition(source, position);
@@ -574,8 +601,7 @@ export interface ChangedSymbolType {
 /** The app's own source files in a side, as paths relative to its app directory. */
 function appSourceFiles(side: TsCompileProgram): readonly string[] {
   const marker = `${sep}node_modules${sep}`;
-  return side.program
-    .getSourceFiles()
+  return compiledSourceFiles(side)
     .map((file) => file.fileName)
     .filter((file) => file.startsWith(side.appDir) && !file.includes(marker))
     .map((file) => relative(side.appDir, file));
@@ -594,7 +620,9 @@ function readingOf(
   node: ts.Identifier,
   changed: ReadonlySet<string>,
 ): SymbolReading | undefined {
-  const checker = side.program.getTypeChecker();
+  const source = node.getSourceFile();
+  const checker = checkerAt(side, source.fileName);
+  if (checker === undefined) return undefined;
   let symbol = checker.getSymbolAtLocation(node);
   if (symbol === undefined) return undefined;
   try {
@@ -613,7 +641,7 @@ function readingOf(
   if (declaration === undefined || packageName === undefined) return undefined;
   let type: string;
   try {
-    type = typeTextOf(side, symbol);
+    type = typeTextOf(side, checker, symbol);
   } catch {
     return undefined;
   }
@@ -656,7 +684,7 @@ export function readTargetSide(
   const changed = lowerCased(changedPackages);
   const uses: (SymbolUse & { reading: SymbolReading })[] = [];
   for (const file of changed.size === 0 ? [] : appSourceFiles(side)) {
-    const source = side.program.getSourceFile(resolve(side.appDir, file));
+    const source = fileOf(side, file);
     if (source === undefined) continue;
     for (const [position, node] of identifiersIn(source)) {
       const reading = readingOf(side, node, changed);
@@ -673,6 +701,7 @@ export function readTargetSide(
       attribution: attribute(error, side, changedPackages),
     })),
     uses,
+    unread: checked.problems,
   };
 }
 
@@ -693,7 +722,7 @@ export function readBaseSide(
   let current: { file: string; nodes: ReadonlyMap<number, ts.Identifier> } | undefined;
   const readings = uses.map(({ file, position, text }) => {
     if (current?.file !== file) {
-      const source = side.program.getSourceFile(resolve(side.appDir, file));
+      const source = fileOf(side, file);
       current = { file, nodes: source === undefined ? new Map() : identifiersIn(source) };
     }
     // Checked to hold the same text: an unreadable symbol means the type before the
@@ -706,6 +735,7 @@ export function readBaseSide(
     errors: checked.errors,
     oldTypes: questions.map((question) => oldTypeAt(side, question) ?? null),
     readings,
+    unread: checked.problems,
   };
 }
 

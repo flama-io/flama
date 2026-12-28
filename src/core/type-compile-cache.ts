@@ -67,6 +67,7 @@ export function typeCompileComparison(
         typeChanges: [],
         changedPackages: [],
         totals: undefined,
+        unread: [],
       };
       entry.comparison = comparison;
       return comparison;
