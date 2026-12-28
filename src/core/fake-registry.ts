@@ -10,7 +10,13 @@
  * - `GET /<name>` → a packument built from the registered versions;
  * - `GET /<name>/-/<name>-<version>.tgz` → the exact bytes registered;
  * - per-path response overrides (status codes, `Retry-After`) so failure paths
- *   can be exercised on demand.
+ *   can be exercised on demand;
+ * - responses that never usefully finish ({@link HostileMode}), because a client
+ *   that only ever meets cooperative registries has never been tested against a
+ *   byte cap or a deadline;
+ * - and overrides that answer slowly but completely ({@link RouteOverride.dribble}),
+ *   because a bound that is only ever tested against a response that never ends
+ *   has never been tested against a sequence of polite ones.
  *
  * Assumptions:
  * - It binds to `127.0.0.1` on an ephemeral port: no elevated privileges, and no
@@ -20,7 +26,7 @@
  */
 
 import { createHash } from "node:crypto";
-import { createServer, type Server } from "node:http";
+import { createServer, type Server, type ServerResponse } from "node:http";
 import { type AddressInfo } from "node:net";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,12 +89,34 @@ export interface RegisteredVersion {
   readonly tarballUrl?: string;
 }
 
-/** A fixed response for every request whose path starts with a prefix. */
+/**
+ * A fixed response for every request whose path starts with a prefix.
+ *
+ * `dribble` sends the same body a piece at a time instead of at once, so the
+ * response *finishes* — just slowly. A download made of several such responses
+ * takes several times as long as one of them, which is the only way to see
+ * whether they share one overall budget or each start a fresh one.
+ */
 export interface RouteOverride {
   readonly status: number;
   readonly headers?: Record<string, string>;
   readonly body?: string;
+  /** Sends `body` in `chunks` pieces, `intervalMs` apart, before ending it. */
+  readonly dribble?: { readonly intervalMs: number; readonly chunks: number };
 }
+
+/**
+ * A response designed to outlast a client that does not bound what it reads.
+ *
+ * - `"endless"`: keeps sending bytes for as long as anyone is listening, so a
+ *   client without a byte cap buffers more and more and never gives up.
+ * - `"slow"`: a slow trickle — enough to stay connected and look alive, never
+ *   enough to finish. This is the case a per-request timeout cannot see, because
+ *   every individual read succeeds; only an overall deadline catches it.
+ *
+ * Both stop when the registry closes, which drops the connection.
+ */
+export type HostileMode = "endless" | "slow";
 
 /** One request the fake registry answered. */
 export interface RecordedRequest {
@@ -109,6 +137,14 @@ export interface FakeRegistry {
   clearOverride(prefix: string): void;
   /** Sets the `dist-tags` of a package's packument. */
   setDistTags(name: string, tags: Record<string, string>): void;
+  /**
+   * Answers a path prefix with a response that never usefully finishes.
+   *
+   * The stream keeps going until the registry is closed, so a client that counts
+   * its bytes and keeps a deadline is stopped by its own limits rather than by
+   * anything the test does.
+   */
+  streamPath(prefix: string, mode: HostileMode): void;
   /** Every request seen so far, in order. */
   readonly requests: readonly RecordedRequest[];
   /** How many requests hit a path prefix. */
@@ -227,6 +263,9 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
   /** `time` entries by package and version, as the real packument carries them. */
   const publishedAt = new Map<string, Record<string, string>>();
   const overrides = new Map<string, RouteOverride>();
+  const hostileStreams = new Map<string, HostileMode>();
+  /** Timers of the streams still running, cleared when the registry closes. */
+  const streamTimers = new Set<ReturnType<typeof setInterval>>();
   const requests: RecordedRequest[] = [];
   let port = 0;
 
@@ -234,11 +273,23 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
     const { pathname } = new URL(req.url ?? "/", "http://127.0.0.1");
     requests.push({ method: req.method ?? "GET", path: pathname, headers: req.headers });
 
+    const hostile = [...hostileStreams.entries()].find(([prefix]) =>
+      pathname.startsWith(prefix),
+    )?.[1];
+    if (hostile !== undefined) {
+      startHostileStream(res, hostile);
+      return;
+    }
+
     const override = [...overrides.entries()].find(([prefix]) => pathname.startsWith(prefix));
     if (override !== undefined) {
-      const [, { status, headers, body }] = override;
+      const [, { status, headers, body, dribble }] = override;
       res.writeHead(status, { "content-type": "application/json", ...headers });
-      res.end(body ?? "");
+      if (dribble === undefined) {
+        res.end(body ?? "");
+        return;
+      }
+      dribbleBody(res, body ?? "", dribble);
       return;
     }
 
@@ -302,6 +353,91 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
     return `http://127.0.0.1:${String(port)}`;
   }
 
+  /**
+   * Sends a response that keeps going until the client gives up.
+   *
+   * `"endless"` writes as fast as it can, which is what a registry with no cap
+   * on what it will read runs into. `"slow"` writes a trickle: the client keeps
+   * receiving data and is never timed out per read, so only an overall deadline
+   * stops it.
+   */
+  function startHostileStream(res: ServerResponse, mode: HostileMode): void {
+    res.writeHead(200, { "content-type": "application/octet-stream" });
+    const chunk = Buffer.alloc(mode === "endless" ? 64 * 1024 : 1024, 0x61);
+    const timer = setInterval(
+      () => {
+        if (res.destroyed || res.writableEnded === true) {
+          clearInterval(timer);
+          streamTimers.delete(timer);
+          return;
+        }
+        // A client that hung up mid-stream makes `write` fail; the connection is
+        // dropped either way and the test does not care about the socket.
+        // Node calls the callback with `null` — not `undefined` — on success, so
+        // only a truthy error stops the stream; an `!== undefined` check would
+        // end it after the very first chunk.
+        res.write(chunk, (error) => {
+          if (error) {
+            clearInterval(timer);
+            streamTimers.delete(timer);
+          }
+        });
+      },
+      mode === "endless" ? 1 : 50,
+    );
+    // A stream must never keep the test process alive on its own.
+    timer.unref();
+    streamTimers.add(timer);
+    res.on("close", () => {
+      clearInterval(timer);
+      streamTimers.delete(timer);
+    });
+  }
+
+  /**
+   * Sends a body a piece at a time, and ends it.
+   *
+   * Every piece arrives, so nothing here looks like an attack on a single
+   * request: the response is complete and well behaved, it is only spread over
+   * time. A client that bounds a whole download and not just each request is the
+   * only one that stops it.
+   */
+  function dribbleBody(
+    res: ServerResponse,
+    body: string,
+    { intervalMs, chunks }: NonNullable<RouteOverride["dribble"]>,
+  ): void {
+    const size = Math.max(1, Math.ceil(body.length / chunks));
+    let offset = 0;
+    const timer = setInterval(() => {
+      if (res.destroyed || res.writableEnded === true) {
+        clearInterval(timer);
+        streamTimers.delete(timer);
+        return;
+      }
+      res.write(Buffer.from(body.slice(offset, offset + size)), (error) => {
+        offset += size;
+        if (error) {
+          clearInterval(timer);
+          streamTimers.delete(timer);
+          return;
+        }
+        if (offset >= body.length) {
+          clearInterval(timer);
+          streamTimers.delete(timer);
+          res.end();
+        }
+      });
+    }, intervalMs);
+    // A dribble must never keep the test process alive on its own.
+    timer.unref();
+    streamTimers.add(timer);
+    res.on("close", () => {
+      clearInterval(timer);
+      streamTimers.delete(timer);
+    });
+  }
+
   await new Promise<void>((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
   port = (server.address() as AddressInfo).port;
 
@@ -338,6 +474,9 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
     setDistTags(name, tags) {
       distTags.set(name, tags);
     },
+    streamPath(prefix, mode) {
+      hostileStreams.set(prefix, mode);
+    },
     get requests() {
       return requests;
     },
@@ -345,6 +484,10 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
       return requests.filter((request) => request.path.startsWith(prefix)).length;
     },
     close() {
+      for (const timer of streamTimers) {
+        clearInterval(timer);
+      }
+      streamTimers.clear();
       server.closeAllConnections();
       return new Promise<void>((resolveClose, rejectClose) => {
         server.close((error) => (error ? rejectClose(error) : resolveClose()));

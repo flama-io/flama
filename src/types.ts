@@ -426,6 +426,12 @@ export interface InconclusiveVerdict {
  *   token-gated registry, which cannot be inspected at all.
  * - `registry-unreachable`: the registry could not be reached, so the package
  *   that should have been downloaded never arrived.
+ * - `download-size-cap`: the download was bigger than the cap and was stopped.
+ *   Stopping is the point, but the comparison it interrupted never happened.
+ * - `download-deadline`: the download did not finish inside its overall time
+ *   budget and was stopped.
+ * - `invalid-package-name`: the name is not a package name, so it was refused
+ *   before any request was made — a name to inspect, not a version to upgrade.
  */
 export type InconclusiveReason =
   | { readonly kind: "same-version"; readonly version: string }
@@ -468,7 +474,38 @@ export type InconclusiveReason =
    * so the download the comparison depends on never happened. `detail` is the
    * credential-free explanation from the resolver.
    */
-  | { readonly kind: "registry-unreachable"; readonly detail: string };
+  | { readonly kind: "registry-unreachable"; readonly detail: string }
+  /**
+   * The download passed the size cap and was stopped rather than read whole.
+   * `maxBytes` is the cap it ran into, and `part` says which half of the
+   * download was over it — the package's record or its archive — when the caller
+   * knows which one that was.
+   */
+  | {
+      readonly kind: "download-size-cap";
+      readonly packageName: string;
+      readonly maxBytes: number;
+      readonly part?: DownloadPart;
+    }
+  /**
+   * The download did not finish inside its overall budget and was stopped.
+   * `limitMs` is the budget that ran out.
+   */
+  | {
+      readonly kind: "download-deadline";
+      readonly packageName: string;
+      readonly limitMs: number;
+    }
+  /**
+   * The name is not a package name and was refused before any request. This is
+   * a property of the input, not of the registry, so it is reported rather than
+   * silently skipped.
+   */
+  | {
+      readonly kind: "invalid-package-name";
+      readonly packageName: string;
+      readonly reason: string;
+    };
 
 /** Verification could not complete. */
 export interface ErrorVerdict {
@@ -551,6 +588,7 @@ export type LogLevel = "silent" | "error" | "warn" | "info" | "debug";
 export type CheckStatus = "pass" | "fail" | "differs" | "unknown";
 
 import type { PackageChange } from "./core/lockfile-diff.js";
+import type { DownloadPart } from "./core/resolver-errors.js";
 
 /**
  * The checks Flama knows about, by what they answer.
