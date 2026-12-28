@@ -24,13 +24,11 @@ import { join, resolve } from "node:path";
 
 import { describeLockfileBlocker, type LockfileBlocker } from "./lockfile-blockers.js";
 import {
+  baseRefBlocker,
   gitChangedFiles,
-  gitIsShallow,
   gitListRootEntries,
-  gitRefExists,
   gitRepoRoot,
   gitShowFile,
-  isSafeRef,
 } from "./git.js";
 import {
   aliasOf,
@@ -364,26 +362,7 @@ function nameOf(path: string, entry: LockfileEntry): string {
 
 /** The blocker for an unusable base ref, or `undefined` when it is usable. */
 async function readBaseRefBlocker(ref: string, root: string): Promise<LockfileBlocker | undefined> {
-  if (!isSafeRef(ref)) {
-    return {
-      kind: "base-ref-unavailable",
-      ref,
-      detail: "not a usable git revision",
-      shallow: false,
-    };
-  }
-  if (await gitRefExists(ref, root)) {
-    return undefined;
-  }
-  const shallow = await gitIsShallow(root);
-  return {
-    kind: "base-ref-unavailable",
-    ref,
-    detail: shallow
-      ? "this is a shallow clone, which does not contain the base commit"
-      : "git cannot resolve it to a commit",
-    shallow,
-  };
+  return baseRefBlocker(ref, root);
 }
 
 /** Which other package manager's lockfile the repository root holds, if any. */

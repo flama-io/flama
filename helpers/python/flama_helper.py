@@ -8,6 +8,10 @@ JOB is a JSON file with a "question" and what it needs. ANSWER gets either
 The helper reads code and never imports it. It uses the standard library only.
 This file has to parse on old versions of Python, so that they get a reason
 instead of a syntax error.
+
+Each question is a function from the job to facts. A question that needs its own
+reader keeps that reader in a module beside this one: `uv_lock.py` reads uv
+lockfiles.
 """
 
 import json
@@ -26,9 +30,16 @@ def about(job):
 # helper's own modules is in it.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+# A reader is a module of its own beside this file, so that this file stays a list
+# of questions. It is imported here rather than inside a question because a
+# reader that cannot be found has to stop the helper, not look like a lockfile
+# that could not be read.
+from uv_lock import read as read_uv_lock
+
 # One entry for each question. A question raises ValueError with a reason that a
 # reader of the report understands when it cannot be answered.
-QUESTIONS = {"about": about}
+# The questions this helper answers, by name.
+QUESTIONS = {"about": about, "read-uv-lock": read_uv_lock}
 
 
 def answer(job):

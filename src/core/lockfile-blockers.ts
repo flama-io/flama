@@ -15,15 +15,19 @@ export type LockfileBlocker =
       readonly detail: string;
       readonly shallow: boolean;
     }
-  | { readonly kind: "lockfile-missing"; readonly path: string }
+  | { readonly kind: "lockfile-missing"; readonly path: string; readonly install?: string }
   | { readonly kind: "lockfile-unsupported"; readonly path: string; readonly detail: string }
   | { readonly kind: "base-lockfile-missing"; readonly ref: string; readonly path: string }
   | {
       readonly kind: "manifest-without-lockfile";
       readonly manifests: readonly string[];
       readonly path: string;
+      readonly install?: string;
     }
   | { readonly kind: "unpublishable-dependency"; readonly names: readonly string[] };
+
+/** The command that writes the lockfile a manifest is waiting for. */
+const INSTALL = "npm install";
 
 /** One blocker as a sentence that says what to do about it. */
 export function describeLockfileBlocker(blocker: LockfileBlocker): string {
@@ -39,8 +43,8 @@ export function describeLockfileBlocker(blocker: LockfileBlocker): string {
       );
     case "lockfile-missing":
       return (
-        `there is no ${blocker.path} in the repository; run \`npm install\` and commit the lockfile ` +
-        "so the dependency set can be read"
+        `there is no ${blocker.path} in the repository; run \`${blocker.install ?? INSTALL}\` ` +
+        "and commit the lockfile so the dependency set can be read"
       );
     case "lockfile-unsupported":
       return `${blocker.path} cannot be read: ${blocker.detail}`;
@@ -52,12 +56,12 @@ export function describeLockfileBlocker(blocker: LockfileBlocker): string {
     case "manifest-without-lockfile":
       return (
         `${blocker.manifests.join(", ")} changed but ${blocker.path} did not, so the manifest and the lockfile ` +
-        "disagree; run `npm install` and commit the updated lockfile"
+        `disagree; run \`${blocker.install ?? INSTALL}\` and commit the updated lockfile`
       );
     case "unpublishable-dependency":
       return (
-        `${blocker.names.join(", ")} come from a git or file source, which has no single published version to check; ` +
-        "a version-range dependency is needed instead"
+        `${blocker.names.join(", ")} come from a git, path or workspace source, which has no ` +
+        "single published version to check; a version range against a package index is needed instead"
       );
   }
 }
