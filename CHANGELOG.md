@@ -6,6 +6,9 @@ breaking changes.
 
 ## Unreleased
 
+- A package whose types hold a namespace that exports itself, such as `postcss` 8.5.35 and `iconv-lite`
+  0.7.4, can be compared again. The API check ended with "Maximum call stack size exceeded".
+  Interfaces that such a namespace lists are now compared too.
 - Installing the copies of a pull request no longer starts a program that its `.npmrc` names as `git`.
   `--ignore-scripts` does not cover that.
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
