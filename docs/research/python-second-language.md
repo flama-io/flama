@@ -23,8 +23,8 @@ the commands are in §2–§5 — and medium in coverage, because `coverage.py` 
 designed (§6, §10).**
 
 **Decided after review, 2026-12-28:** Flama stays one project. Its core remains in
-Node, and Python code is read by a small helper written in Python (§13). **Recommended,
-not decided:** start building once the JavaScript side has been measured again (§12).
+Node, and Python code is read by a small helper written in Python (§13). Building it waits
+until the JavaScript side has been measured again (§12).
 
 ---
 
@@ -678,7 +678,7 @@ are picked up. T1 also sets up the helper of §13, with only the question it nee
 
 ## 12. Recommendation
 
-**Do it, but not yet.** On 2026-12-27 Flama was run on 26 JavaScript upgrades that
+**Do it, but not yet** (decided 2026-12-28). On 2026-12-27 Flama was run on 26 JavaScript upgrades that
 broke a project and were reverted. It caught 3 (12%), under the bar of 1 in 5 set
 beforehand. Most of the others ended `inconclusive` or without a report. Python
 would inherit those causes and add its own. First finish the fixes under way and
