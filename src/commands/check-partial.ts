@@ -15,7 +15,8 @@
 
 import type { CheckId, CheckResult, CheckRunReport, EcosystemId } from "../types.js";
 import type { PackageChange } from "../core/lockfile-diff.js";
-import { CHECK_DEFINITIONS, categoryOf } from "../core/checks.js";
+import { categoryOf } from "../core/check-categories.js";
+import { CHECK_DEFINITIONS } from "../core/checks.js";
 import { deriveCheckVerdict, derivePullRequestVerdict } from "../core/verdict.js";
 import { EXIT_INCONCLUSIVE } from "./exit-codes.js";
 

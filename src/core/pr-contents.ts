@@ -11,7 +11,7 @@
  *
  * | file                | mergeable when                                        |
  * |---------------------|-------------------------------------------------------|
- * | `package-lock.json` | always (it is what the dependency change *is*)        |
+ * | the lockfile read   | always (it is what the dependency change *is*)        |
  * | `package.json`      | only dependency versions and `overrides` moved        |
  * | `.snyk`             | no ignore rule was added or changed                   |
  * | anything else       | never — review                                        |
@@ -35,17 +35,20 @@
 
 import { parseSnykFile, type SnykSection } from "./snyk-file.js";
 
+/** The lockfile of a run that names no other: npm's. */
+export const DEFAULT_LOCKFILE = "package-lock.json";
+
 /**
- * The files a dependency pull request may touch, by base name.
+ * The files a dependency pull request may touch, by base name, next to the
+ * lockfile of the run.
+ *
+ * Only the lockfile that the run compares may change. A repository can hold a
+ * second one, and nothing looked at the packages that moved in there.
  *
  * Matched on the base name, so a workspace's `package.json` counts: the field
  * rule below is what keeps a workspace manifest honest.
  */
-export const MERGEABLE_FILE_NAMES: readonly string[] = [
-  "package-lock.json",
-  "package.json",
-  ".snyk",
-];
+export const MERGEABLE_FILE_NAMES: readonly string[] = ["package.json", ".snyk"];
 
 /** The `package.json` fields a pull request may change without a human. */
 export const DEPENDENCY_FIELDS: readonly string[] = [
@@ -75,19 +78,23 @@ export interface Comparison {
 }
 
 /** Whether a path is one of the files a dependency pull request may touch. */
-export function isMergeablePath(path: string): boolean {
-  return MERGEABLE_FILE_NAMES.includes(baseName(path));
+export function isMergeablePath(path: string, lockfile: string = DEFAULT_LOCKFILE): boolean {
+  const name = baseName(path);
+  return name === baseName(lockfile) || MERGEABLE_FILE_NAMES.includes(name);
 }
 
 /** Splits the changed files into the mergeable ones and everything else. */
-export function classifyFiles(paths: readonly string[]): {
+export function classifyFiles(
+  paths: readonly string[],
+  lockfile: string = DEFAULT_LOCKFILE,
+): {
   mergeable: readonly string[];
   outside: readonly string[];
 } {
   const mergeable: string[] = [];
   const outside: string[] = [];
   for (const path of paths) {
-    (isMergeablePath(path) ? mergeable : outside).push(path);
+    (isMergeablePath(path, lockfile) ? mergeable : outside).push(path);
   }
   return { mergeable, outside };
 }

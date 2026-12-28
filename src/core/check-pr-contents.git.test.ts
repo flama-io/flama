@@ -151,6 +151,7 @@ describe("what a pull request may contain", () => {
   async function contents(
     files: Record<string, string>,
     edits: Record<string, string | undefined>,
+    lockfile?: string,
   ) {
     const dir = freshDir("contents");
     const baseRef = repository(dir, files);
@@ -163,7 +164,7 @@ describe("what a pull request may contain", () => {
       }
     }
     write(dir, tree);
-    return await checkPullRequestContents({ baseRef, cwd: dir });
+    return await checkPullRequestContents({ baseRef, cwd: dir, lockfile });
   }
 
   it("passes a pull request that only bumps a lockfile", async () => {
@@ -174,6 +175,24 @@ describe("what a pull request may contain", () => {
 
     expect(found.result.status).toBe("pass");
     expect(found.result.evidence).toContain("package-lock.json");
+  });
+
+  it("lets only the lockfile that is compared change", async () => {
+    // In a repository with two, nothing looks at what moved in the other one.
+    const both = {
+      "package.json": MANIFEST,
+      "package-lock.json": "{}",
+      "pnpm-lock.yaml": "a: 1\n",
+    };
+    const change = async (path: string, lockfile: string) =>
+      (await contents(both, { [path]: '{"b": 2}\n' }, lockfile)).result;
+
+    expect((await change("pnpm-lock.yaml", "pnpm-lock.yaml")).status).toBe("pass");
+    expect((await change("package-lock.json", "package-lock.json")).status).toBe("pass");
+    const other = await change("pnpm-lock.yaml", "package-lock.json");
+    expect(other.status).toBe("fail");
+    expect(other.evidence).toContain("pnpm-lock.yaml");
+    expect((await change("package-lock.json", "pnpm-lock.yaml")).status).toBe("fail");
   });
 
   it("passes a dependency version bump in the manifest", async () => {

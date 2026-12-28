@@ -850,7 +850,7 @@ export interface PackageCheckReport {
 }
 
 /** The package ecosystems Flama can check, or is learning to. */
-export type EcosystemId = "npm" | "python" | "nuget";
+export type EcosystemId = "npm" | "pnpm" | "python" | "nuget";
 
 /**
  * What one `flama check --base <ref>` run concluded.
