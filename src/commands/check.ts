@@ -120,12 +120,7 @@ import type {
  * They live in a module of their own because the report of a run that did not
  * finish needs them without importing this file, which imports it back.
  */
-import {
-  EXIT_BREAKING,
-  EXIT_INCONCLUSIVE,
-  EXIT_MERGE,
-  EXIT_REVIEW,
-} from "./exit-codes.js";
+import { EXIT_BREAKING, EXIT_INCONCLUSIVE, EXIT_MERGE, EXIT_REVIEW } from "./exit-codes.js";
 
 export { EXIT_BREAKING, EXIT_INCONCLUSIVE, EXIT_MERGE, EXIT_REVIEW };
 
@@ -596,16 +591,12 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   const stoppedUnfinished = (reason: string): UnfinishedPackage[] => {
     const stopped = detected.changes[stoppedAt];
     return [
-      ...(stopped === undefined
-        ? []
-        : [{ change: stopped, recorded: current, reason }]),
-      ...detected.changes
-        .slice(stoppedAt + 1)
-        .map((change) => ({
-          change,
-          recorded: [] as readonly CheckResult[],
-          reason: NEVER_REACHED,
-        })),
+      ...(stopped === undefined ? [] : [{ change: stopped, recorded: current, reason }]),
+      ...detected.changes.slice(stoppedAt + 1).map((change) => ({
+        change,
+        recorded: [] as readonly CheckResult[],
+        reason: NEVER_REACHED,
+      })),
     ];
   };
   // A run cut short from outside — a job killed at its time limit, a runtime that

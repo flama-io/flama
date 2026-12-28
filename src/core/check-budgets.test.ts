@@ -82,7 +82,9 @@ describe("the time limit", () => {
   });
 
   it("keeps a check that answers in time exactly as the check answered it", async () => {
-    const result = await withCheckBudgets(ID, CATEGORY, { timeoutMs: 1_000 }, async () => answered());
+    const result = await withCheckBudgets(ID, CATEGORY, { timeoutMs: 1_000 }, async () =>
+      answered(),
+    );
 
     expect(result).toEqual(answered());
     expect(result.overrun).toBeUndefined();
@@ -90,7 +92,9 @@ describe("the time limit", () => {
 
   it("falls back to the run's own limit when a check has no opinion", async () => {
     expect(CHECK_TIMEOUT_MS).toBeGreaterThan(0);
-    const result = await withCheckBudgets(ID, CATEGORY, { timeoutMs: undefined }, async () => answered());
+    const result = await withCheckBudgets(ID, CATEGORY, { timeoutMs: undefined }, async () =>
+      answered(),
+    );
     expect(result.status).toBe("pass");
   });
 });
@@ -149,7 +153,8 @@ describe("the memory limit", () => {
     // that exits with no report at all is what the budget exists to prevent. So
     // the timer holds the loop open while the check runs — and it is cleared
     // once the check is answered, so nothing keeps firing behind it.
-    const timeouts = () => process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
+    const timeouts = () =>
+      process.getActiveResourcesInfo().filter((kind) => kind === "Timeout").length;
     const before = timeouts();
     const result = await withCheckBudgets(ID, CATEGORY, { timeoutMs: 5 }, hangs());
 
@@ -175,14 +180,9 @@ describe("a check that is over", () => {
   });
 
   it("reports its own error, without claiming a limit it never hit", async () => {
-    const result = await withCheckBudgets(
-      ID,
-      CATEGORY,
-      {},
-      async () => {
-        throw new Error("the registry is unreachable");
-      },
-    );
+    const result = await withCheckBudgets(ID, CATEGORY, {}, async () => {
+      throw new Error("the registry is unreachable");
+    });
 
     expect(result.status).toBe("unknown");
     expect(result.overrun).toBeUndefined();
@@ -190,14 +190,9 @@ describe("a check that is over", () => {
   });
 
   it("calls a heap exhaustion an out-of-memory stop, not a plain failure", async () => {
-    const result = await withCheckBudgets(
-      ID,
-      CATEGORY,
-      {},
-      async () => {
-        throw new Error("JavaScript heap out of memory");
-      },
-    );
+    const result = await withCheckBudgets(ID, CATEGORY, {}, async () => {
+      throw new Error("JavaScript heap out of memory");
+    });
 
     expect(result.status).toBe("unknown");
     expect(result.overrun).toBe("memory");

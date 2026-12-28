@@ -11,7 +11,13 @@ import { describe, expect, it } from "vitest";
 
 import { CHECK_DEFINITIONS } from "../core/checks.js";
 import { renderCheckJson } from "../output/json.js";
-import { buildPartialReport, partialPackage, unfinishedFromJournal, withUnanswered, NEVER_REACHED } from "./check-partial.js";
+import {
+  buildPartialReport,
+  partialPackage,
+  unfinishedFromJournal,
+  withUnanswered,
+  NEVER_REACHED,
+} from "./check-partial.js";
 import { EXIT_INCONCLUSIVE, EXIT_MERGE } from "./exit-codes.js";
 import type { JournalEntry } from "./check-partial.js";
 import type { PackageChange } from "../core/lockfile-diff.js";

@@ -66,13 +66,11 @@ export function installCheckCrashGuard(
     ["SIGINT", () => handle("the run was interrupted with SIGINT before it finished")],
     [
       "uncaughtException",
-      (...args: never[]) =>
-        handle(`the run died on an unexpected error: ${describe(args[0])}`),
+      (...args: never[]) => handle(`the run died on an unexpected error: ${describe(args[0])}`),
     ],
     [
       "unhandledRejection",
-      (...args: never[]) =>
-        handle(`the run died on an unexpected rejection: ${describe(args[0])}`),
+      (...args: never[]) => handle(`the run died on an unexpected rejection: ${describe(args[0])}`),
     ],
   ];
   for (const [event, handler] of handlers) {
@@ -82,7 +80,10 @@ export function installCheckCrashGuard(
   return {
     restore(): void {
       for (const [event, handler] of handlers) {
-        process.off(event as Parameters<typeof process.off>[0], handler as (...args: unknown[]) => void);
+        process.off(
+          event as Parameters<typeof process.off>[0],
+          handler as (...args: unknown[]) => void,
+        );
       }
     },
   };

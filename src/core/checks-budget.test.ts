@@ -69,11 +69,7 @@ async function run(
   only: readonly CheckId[],
 ): Promise<CheckResult[]> {
   const wanted = new Set(only);
-  return runChecks(
-    context,
-    overrides,
-    (definition) => wanted.has(definition.id as CheckId),
-  );
+  return runChecks(context, overrides, (definition) => wanted.has(definition.id as CheckId));
 }
 
 /** A check that never answers: the shape a hang has. */
@@ -168,10 +164,7 @@ describe("writing results down as they are earned", () => {
     for (const definition of CHECK_DEFINITIONS) {
       overrides[definition.id] = answers(definition.id);
     }
-    await runChecks(
-      contextFor({ onResult: (result) => seen.push(result.check) }),
-      overrides,
-    );
+    await runChecks(contextFor({ onResult: (result) => seen.push(result.check) }), overrides);
 
     expect(seen).toEqual(CHECK_DEFINITIONS.map((definition) => definition.id));
   });

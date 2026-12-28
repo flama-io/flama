@@ -72,10 +72,7 @@ export interface CheckBudget {
   /** Reads memory use; `process.memoryUsage` in production, injected in tests. */
   readonly memoryUsage?: () => { readonly heapUsed: number };
   /** Schedules the sampler; `setInterval` in production, injected in tests. */
-  readonly setSampleInterval?: (
-    sample: () => void,
-    intervalMs: number,
-  ) => { stop: () => void };
+  readonly setSampleInterval?: (sample: () => void, intervalMs: number) => { stop: () => void };
 }
 
 /**

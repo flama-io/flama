@@ -170,10 +170,7 @@ export interface PartialReportInput {
  * completed, whatever the finished checks said.
  */
 export function buildPartialReport(input: PartialReportInput): CheckRunReport {
-  const packages = [
-    ...input.finished,
-    ...(input.unfinished ?? []).map(partialPackage),
-  ];
+  const packages = [...input.finished, ...(input.unfinished ?? []).map(partialPackage)];
   const pullRequest = derivePullRequestVerdict(packages.map((entry) => entry.verdict));
   return {
     ecosystem: input.ecosystem,

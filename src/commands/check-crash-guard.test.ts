@@ -30,12 +30,7 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 /** One write to a descriptor, as `writeAllSync` makes them. */
-type WriteToDescriptor = (
-  fd: number,
-  buffer: Uint8Array,
-  offset: number,
-  length: number,
-) => number;
+type WriteToDescriptor = (fd: number, buffer: Uint8Array, offset: number, length: number) => number;
 
 const writeSyncMock = vi.mocked(writeSync) as unknown as Mock<WriteToDescriptor>;
 
@@ -45,7 +40,7 @@ function syscallError(code: string): Error {
 }
 
 /** A write that hands back `size` bytes at a time and remembers what got out. */
-function writesInPieces(size: number, written: string[]): number {
+function writesInPieces(size: number, written: string[]): WriteToDescriptor {
   return (_fd, buffer, offset, length) => {
     const piece = buffer.subarray(offset, offset + Math.min(size, length));
     written.push(Buffer.from(piece).toString("utf8"));
@@ -65,7 +60,10 @@ afterEach(() => {
 });
 
 /** Installs a guard that records what it was told instead of leaving. */
-function install(report: (reason: string) => void = vi.fn()): { guard: CrashGuard; exits: () => number | undefined } {
+function install(report: (reason: string) => void = vi.fn()): {
+  guard: CrashGuard;
+  exits: () => number | undefined;
+} {
   guard = installCheckCrashGuard(report, (code) => {
     exitCode = code;
   });
