@@ -85,6 +85,7 @@ export function compareSurfaces(oldSurface: ApiSurface, newSurface: ApiSurface):
   for (const oldExport of oldSurface.exports) {
     const newExport = newByName.get(oldExport.name);
     if (newExport === undefined) {
+      if (isMemberOfConstant(oldExport, newByName)) continue;
       changes.push(removedChange(oldExport));
       continue;
     }
@@ -221,6 +222,8 @@ function indexByName(exports: readonly ApiExport[]): Map<string, ApiExport> {
  */
 function describeSignatureDifference(before: ApiExport, after: ApiExport): string | undefined {
   if (before.kind !== after.kind) {
+    const called = calledAlike(before, after);
+    if (called !== undefined) return joinDetails(before.name, called);
     return `Export "${before.name}" changed kind from ${before.kind} to ${after.kind}`;
   }
   switch (before.kind) {
@@ -247,6 +250,31 @@ function describeSignatureDifference(before: ApiExport, after: ApiExport): strin
       return joinDetails(before.name, details);
     }
   }
+}
+
+/**
+ * What changed for a caller when a function became a constant that holds one.
+ *
+ * `undefined` when that is not what happened. The other way round stays a
+ * break: a constant can have properties that the function does not have.
+ */
+function calledAlike(before: ApiExport, after: ApiExport): readonly string[] | undefined {
+  if (before.kind !== "function" || after.kind !== "constant") return undefined;
+  if (after.callable === undefined) return undefined;
+  const { parameters, returnType } = after.callable;
+  // `async` is how a function is written; the type it returns is compared.
+  return describeFunctionDifference(before, { ...before, parameters, returnType }, "");
+}
+
+/** `f.version` of a namespace, now a property with the same type of the constant `f`. */
+function isMemberOfConstant(before: ApiExport, after: ReadonlyMap<string, ApiExport>): boolean {
+  const dot = before.name.lastIndexOf(".");
+  if (dot === -1 || before.kind !== "constant") return false;
+  const holder = after.get(before.name.slice(0, dot));
+  if (holder?.kind !== "constant") return false;
+  const members = holder.callable?.members ?? {};
+  const name = before.name.slice(dot + 1);
+  return Object.hasOwn(members, name) && members[name] === before.valueType;
 }
 
 function joinDetails(subject: string, details: readonly string[]): string | undefined {
