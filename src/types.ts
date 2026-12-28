@@ -494,7 +494,11 @@ export type InconclusiveReason =
    * a property of the input, not of the registry, so it is reported rather than
    * silently skipped.
    */
-  | { readonly kind: "invalid-package-name"; readonly packageName: string; readonly reason: string };
+  | {
+      readonly kind: "invalid-package-name";
+      readonly packageName: string;
+      readonly reason: string;
+    };
 
 /** Verification could not complete. */
 export interface ErrorVerdict {

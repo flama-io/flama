@@ -342,6 +342,131 @@ describe("verifyUpgrade — registries that cannot be reached", () => {
   });
 });
 
+describe("verifyUpgrade — downloads that outgrow their limits", () => {
+  it("reports an endless packument as inconclusive at the size cap", async () => {
+    const { registry, options } = await setUp();
+    await addVersionPair(registry);
+    // A registry that keeps sending: the byte cap stops the read, not patience.
+    registry.streamPath("/left-pad", "endless");
+
+    const result = await verifyUpgrade(
+      "left-pad",
+      "1.0.0",
+      "2.0.0",
+      options({
+        maxDownloadBytes: 128 * 1024,
+        downloadDeadlineMs: 60_000,
+      }),
+    );
+
+    expect(result.verdict.outcome).toBe("inconclusive");
+    expect(
+      result.verdict.outcome === "inconclusive" &&
+        result.verdict.reasons.some(
+          (reason) =>
+            reason.kind === "download-size-cap" &&
+            reason.packageName === "left-pad" &&
+            reason.maxBytes === 128 * 1024,
+        ),
+    ).toBe(true);
+    expect(result.breakingChanges).toEqual([]);
+  });
+
+  it("reports a very slow download as inconclusive at the deadline", async () => {
+    const { registry, options } = await setUp();
+    await addVersionPair(registry);
+    // A slow trickle: every individual read succeeds, so only the overall
+    // budget can stop it.
+    registry.streamPath("/left-pad", "slow");
+
+    const result = await verifyUpgrade(
+      "left-pad",
+      "1.0.0",
+      "2.0.0",
+      options({
+        downloadDeadlineMs: 600,
+      }),
+    );
+
+    expect(result.verdict.outcome).toBe("inconclusive");
+    expect(
+      result.verdict.outcome === "inconclusive" &&
+        result.verdict.reasons.some(
+          (reason) =>
+            reason.kind === "download-deadline" &&
+            reason.packageName === "left-pad" &&
+            reason.limitMs === 600,
+        ),
+    ).toBe(true);
+    expect(result.breakingChanges).toEqual([]);
+  });
+
+  it("reports an oversized archive as inconclusive at the size cap", async () => {
+    const { registry, options } = await setUp();
+    await addVersionPair(registry);
+    // The packument is fine; only the tarball stream is endless, so this is the
+    // archive download that runs into the cap.
+    registry.streamPath("/left-pad/-/", "endless");
+
+    const result = await verifyUpgrade(
+      "left-pad",
+      "1.0.0",
+      "2.0.0",
+      options({
+        maxDownloadBytes: 64 * 1024,
+        downloadDeadlineMs: 60_000,
+      }),
+    );
+
+    expect(result.verdict.outcome).toBe("inconclusive");
+    expect(
+      result.verdict.outcome === "inconclusive" &&
+        result.verdict.reasons.some(
+          (reason) => reason.kind === "download-size-cap" && reason.maxBytes === 64 * 1024,
+        ),
+    ).toBe(true);
+    expect(result.breakingChanges).toEqual([]);
+  });
+
+  it("refuses a name that is not a package name before any request", async () => {
+    const { registry, options } = await setUp();
+    await addVersionPair(registry);
+    const before = registry.requests.length;
+
+    const result = await verifyUpgrade("../evil", "1.0.0", "2.0.0", options());
+
+    expect(result.verdict.outcome).toBe("inconclusive");
+    expect(
+      result.verdict.outcome === "inconclusive" &&
+        result.verdict.reasons.some(
+          (reason) => reason.kind === "invalid-package-name" && reason.packageName === "../evil",
+        ),
+    ).toBe(true);
+    // Refused at the edge: no bytes left the process.
+    expect(registry.requests.length).toBe(before);
+    expect(result.breakingChanges).toEqual([]);
+  });
+
+  it("still verifies a normal download while the limits are in place", async () => {
+    const { registry, options } = await setUp();
+    await addVersionPair(registry);
+
+    const result = await verifyUpgrade(
+      "left-pad",
+      "1.0.0",
+      "2.0.0",
+      options({
+        // Small and tight, yet everything arrives inside them.
+        maxDownloadBytes: 4 * 1024 * 1024,
+        downloadDeadlineMs: 10_000,
+      }),
+    );
+
+    expect(result.verdict.outcome).toBe("unsafe");
+    expect(brokenSymbols(result)).toContain("trim");
+  });
+});
+
 describe("verifyUpgrade — temporary directories", () => {
   it("removes every extraction directory, after success and after failure", async () => {
     const { registry, options } = await setUp();

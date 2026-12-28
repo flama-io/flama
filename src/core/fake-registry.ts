@@ -348,21 +348,27 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
   function startHostileStream(res: ServerResponse, mode: HostileMode): void {
     res.writeHead(200, { "content-type": "application/octet-stream" });
     const chunk = Buffer.alloc(mode === "endless" ? 64 * 1024 : 1024, 0x61);
-    const timer = setInterval(() => {
-      if (res.destroyed || res.writableEnded === true) {
-        clearInterval(timer);
-        streamTimers.delete(timer);
-        return;
-      }
-      // A client that hung up mid-stream makes `write` fail; the connection is
-      // dropped either way and the test does not care about the socket.
-      res.write(chunk, (error) => {
-        if (error !== undefined) {
+    const timer = setInterval(
+      () => {
+        if (res.destroyed || res.writableEnded === true) {
           clearInterval(timer);
           streamTimers.delete(timer);
+          return;
         }
-      });
-    }, mode === "endless" ? 1 : 50);
+        // A client that hung up mid-stream makes `write` fail; the connection is
+        // dropped either way and the test does not care about the socket.
+        // Node calls the callback with `null` — not `undefined` — on success, so
+        // only a truthy error stops the stream; an `!== undefined` check would
+        // end it after the very first chunk.
+        res.write(chunk, (error) => {
+          if (error) {
+            clearInterval(timer);
+            streamTimers.delete(timer);
+          }
+        });
+      },
+      mode === "endless" ? 1 : 50,
+    );
     // A stream must never keep the test process alive on its own.
     timer.unref();
     streamTimers.add(timer);

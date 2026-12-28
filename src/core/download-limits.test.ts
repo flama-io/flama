@@ -19,31 +19,37 @@
  * anything: the bounds must refuse the hostile cases and nothing else.
  */
 
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createDownloadDeadline, readBoundedBody } from "./download-limits.js";
-import {
-  startFakeRegistry,
-  type FakeRegistry,
-  integrityOf,
-  makeTarball,
-} from "./fake-registry.js";
+import { startFakeRegistry, type FakeRegistry, integrityOf, makeTarball } from "./fake-registry.js";
 import { isValidPackageName } from "./package-name.js";
 import { fetchPackageTarball, fetchPackument } from "./resolver.js";
-import {
-  DownloadLimitError,
-  InvalidPackageNameError,
-  ResolverError,
-} from "./resolver-errors.js";
+import { DownloadLimitError, InvalidPackageNameError, ResolverError } from "./resolver-errors.js";
 
 let registry: FakeRegistry;
+/**
+ * A private tarball cache for this suite.
+ *
+ * The download limits are the code under test, not the cache: a suite that
+ * reused the developer's `~/.flama` would read back a tarball a previous run
+ * stored under the same name, and an integrity check against bytes this run
+ * built would then fail for a reason that has nothing to do with any limit.
+ */
+let cacheDir: string;
 
 beforeAll(async () => {
   registry = await startFakeRegistry();
+  cacheDir = mkdtempSync(join(tmpdir(), "flama-limits-cache-"));
 });
 
 afterAll(async () => {
   await registry.close();
+  rmSync(cacheDir, { recursive: true, force: true });
 });
 
 /**
@@ -54,7 +60,7 @@ afterAll(async () => {
  * unless the case needs a small one.
  */
 function options() {
-  return { registryUrl: registry.url, baseDelayMs: 1, maxRetries: 0 };
+  return { registryUrl: registry.url, cacheDir, baseDelayMs: 1, maxRetries: 0 };
 }
 
 describe("endless registry responses", () => {
@@ -122,6 +128,7 @@ describe("very slow registry responses", () => {
 
     await fetchPackument("slowpoke", {
       registryUrl: registry.url,
+      cacheDir,
       baseDelayMs: 1,
       maxRetries: 5,
       downloadDeadlineMs: 400,
@@ -225,10 +232,17 @@ describe("package names", () => {
 describe("ordinary downloads", () => {
   it("still fetches a packument and a tarball the same way", async () => {
     const bytes = await makeTarball({
-      "package/index.js": "export const value = 1;\n",
-      "package/package.json": '{"name":"ordinary","version":"1.0.0"}\n',
+      "index.js": "export const value = 1;\n",
+      "package.json": '{"name":"ordinary","version":"1.0.0"}\n',
     });
-    await registry.addVersion("ordinary", { version: "1.0.0", files: { "index.js": "" } });
+    // Serve the exact bytes we hash, so the packument's published integrity and
+    // the expected integrity are the same string; two independent gzip builds
+    // differ (the gzip header carries an mtime), so the registry must not rebuild.
+    await registry.addVersion("ordinary", {
+      version: "1.0.0",
+      files: {},
+      servedBytes: bytes,
+    });
     registry.clearOverride("/ordinary");
 
     const packument = await fetchPackument("ordinary", options());

@@ -59,7 +59,9 @@ export interface DownloadDeadline {
  * The timer is not ref'd: a deadline must never be the reason a finished
  * process stays alive.
  */
-export function createDownloadDeadline(limitMs: number = DEFAULT_DOWNLOAD_DEADLINE_MS): DownloadDeadline {
+export function createDownloadDeadline(
+  limitMs: number = DEFAULT_DOWNLOAD_DEADLINE_MS,
+): DownloadDeadline {
   const controller = new AbortController();
   const reason = new DownloadLimitError({ kind: "deadline", limitMs });
   const startedAt = Date.now();
@@ -107,6 +109,23 @@ export async function readBoundedBody(
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  // A read that is waiting on a slow body does not notice a deadline on its
+  // own, so the abort has to cut the stream underneath it: cancelling the
+  // reader settles the pending `read()` as done, and the loop then sees the
+  // expired deadline and throws the deadline's reason. Without this, a slow
+  // registry that keeps trickling bytes would be read forever, the very thing
+  // the deadline exists to stop.
+  const onAbort = (): void => {
+    void reader.cancel().catch(() => undefined);
+  };
+  if (deadline !== undefined) {
+    if (deadline.expired()) {
+      await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+      throw deadline.reason;
+    }
+    deadline.signal.addEventListener("abort", onAbort, { once: true });
+  }
   try {
     for (;;) {
       const { done, value } = await reader.read();
@@ -130,7 +149,14 @@ export async function readBoundedBody(
     }
     throw error;
   } finally {
+    if (deadline !== undefined) {
+      deadline.signal.removeEventListener("abort", onAbort);
+    }
     reader.releaseLock();
+  }
+
+  if (deadline?.expired() === true) {
+    throw deadline.reason;
   }
 
   const bytes = new Uint8Array(total);

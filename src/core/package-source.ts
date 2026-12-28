@@ -237,7 +237,9 @@ export async function resolvePackage(
     ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
     ...(options.maxRetries === undefined ? {} : { maxRetries: options.maxRetries }),
     ...(options.baseDelayMs === undefined ? {} : { baseDelayMs: options.baseDelayMs }),
-    ...(options.maxDownloadBytes === undefined ? {} : { maxDownloadBytes: options.maxDownloadBytes }),
+    ...(options.maxDownloadBytes === undefined
+      ? {}
+      : { maxDownloadBytes: options.maxDownloadBytes }),
     ...(options.downloadDeadlineMs === undefined
       ? {}
       : { downloadDeadlineMs: options.downloadDeadlineMs }),

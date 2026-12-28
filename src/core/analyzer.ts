@@ -145,6 +145,18 @@ export interface VerifyOptions {
   /** Delay between the first and second attempt, in milliseconds. */
   readonly baseDelayMs?: number;
   /**
+   * Most bytes one download may be, in total. Defaults to
+   * {@link DEFAULT_MAX_DOWNLOAD_BYTES} (`download-limits.ts`); a response over
+   * it is refused, not read, and the check reports `unknown`.
+   */
+  readonly maxDownloadBytes?: number;
+  /**
+   * Overall time budget for one package download, in milliseconds: the
+   * packument and the archive share it. Defaults to
+   * {@link DEFAULT_DOWNLOAD_DEADLINE_MS} (`download-limits.ts`).
+   */
+  readonly downloadDeadlineMs?: number;
+  /**
    * Never contact the network: a version that is not installed becomes a
    * reported failure instead of a download. Set by `FLAMA_OFFLINE=1`.
    */
@@ -710,6 +722,8 @@ function createDirectoryResolver(
     timeoutMs,
     maxRetries,
     baseDelayMs,
+    maxDownloadBytes,
+    downloadDeadlineMs,
     onWarning,
   } = options;
   const offline = options.offline ?? process.env["FLAMA_OFFLINE"] !== undefined;
@@ -733,6 +747,8 @@ function createDirectoryResolver(
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
     ...(maxRetries === undefined ? {} : { maxRetries }),
     ...(baseDelayMs === undefined ? {} : { baseDelayMs }),
+    ...(maxDownloadBytes === undefined ? {} : { maxDownloadBytes }),
+    ...(downloadDeadlineMs === undefined ? {} : { downloadDeadlineMs }),
     ...(onWarning === undefined ? {} : { onWarning }),
     offline,
   };

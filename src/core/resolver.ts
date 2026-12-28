@@ -44,16 +44,13 @@ import { dirname, join, resolve } from "node:path";
 
 import {
   createDownloadDeadline,
-  DEFAULT_DOWNLOAD_DEADLINE_MS,
   DEFAULT_MAX_DOWNLOAD_BYTES,
   readBoundedBody,
   type DownloadDeadline,
 } from "./download-limits.js";
 import { assertPackageName } from "./package-name.js";
 import {
-  DownloadLimitError,
   IntegrityError,
-  InvalidPackageNameError,
   NetworkError,
   PackageNotFoundError,
   RegistryAuthError,
@@ -441,7 +438,9 @@ async function parseBoundedJson(
   try {
     return JSON.parse(new TextDecoder().decode(bytes)) as unknown;
   } catch (error: unknown) {
-    throw new ResolverError(`Registry returned an invalid packument for '${name}'`, { cause: error });
+    throw new ResolverError(`Registry returned an invalid packument for '${name}'`, {
+      cause: error,
+    });
   }
 }
 
