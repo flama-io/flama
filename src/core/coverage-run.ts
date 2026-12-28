@@ -46,6 +46,7 @@ import type { RunResult } from "./build-test-classify.js";
 import type { CommandRunner } from "./build-test-spawn.js";
 import { spawnRunner } from "./build-test-spawn.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS, planFor } from "./build-test.js";
+import { writeWorkspaceManifests, type WorkspaceManifests } from "./workspace-manifests.js";
 import { testCommand } from "./env.js";
 
 /** Directory names never copied into the throwaway trees. */
@@ -163,6 +164,7 @@ async function runSide(
   timeoutMs: number,
   baseFiles: { readonly name: string; readonly text: string }[],
   offline: boolean,
+  workspaces: WorkspaceManifests = new Map(),
 ): Promise<CoverageSideRun> {
   const appDir = join(root, side);
   const coverageDir = join(root, `${side}-coverage`);
@@ -174,6 +176,7 @@ async function runSide(
   for (const file of baseFiles) {
     writeFileSync(join(appDir, file.name), file.text);
   }
+  writeWorkspaceManifests(appDir, workspaces);
 
   const childEnv = { ...childEnvironment(env), NODE_V8_COVERAGE: coverageDir };
   const installArgs = [
@@ -244,6 +247,8 @@ export async function runCoverageRuns(
     readonly cwd: string;
     readonly baseManifest: { readonly name: string; readonly text: string } | undefined;
     readonly baseLockfile: { readonly name: string; readonly text: string } | undefined;
+    /** The base branch's manifests of the project's workspaces. */
+    readonly workspaces?: WorkspaceManifests;
   },
   options: CoverageRunOptions = {},
 ): Promise<{
@@ -312,6 +317,7 @@ export async function runCoverageRuns(
           timeoutMs,
           baseFiles,
           offline,
+          input.workspaces,
         );
 
   return { runs: { base, pr }, cleanup, command };

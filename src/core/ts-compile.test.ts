@@ -250,6 +250,35 @@ describe("openTsCompileProgram", () => {
 });
 
 describe("packageNameOfFile", () => {
+  it("reads a copy's own files where the config names a folder", () => {
+    // The project's folder keeps the config and has another version installed.
+    const original = installedApp();
+    const copy = installedApp();
+    const config = readConfig(original);
+    config.compilerOptions["paths"] = { "@/*": ["./src/*"] };
+    config.compilerOptions["types"] = ["ambient"];
+    for (const dir of [original, copy]) {
+      writeFileSync(join(dir, "tsconfig.json"), JSON.stringify(config));
+      writeFileSync(join(dir, "src", "aliased.ts"), "export const value = 1;\n");
+      writeFileSync(
+        join(dir, "src", "uses-alias.ts"),
+        'import { value } from "@/aliased";\nexport const again = value;\n',
+      );
+      mkdirSync(join(dir, "node_modules", "@types", "ambient"), { recursive: true });
+      writeFileSync(
+        join(dir, "node_modules", "@types", "ambient", "index.d.ts"),
+        "declare const ambient: number;\n",
+      );
+    }
+    const project = { ...loadTsProject(original), root: copy };
+    const opened = openTsCompileProgram({ appDir: copy, project });
+    if (opened.status !== "ready") throw new Error("the program did not open");
+    const files = opened.project.program.getSourceFiles().map((file) => file.fileName);
+    expect(files.filter((file) => file.startsWith(original))).toEqual([]);
+    expect(files).toContain(join(copy, "src", "aliased.ts"));
+    expect(files).toContain(join(copy, "node_modules", "@types", "ambient", "index.d.ts"));
+  });
+
   it("reads the package a declaration file belongs to", () => {
     expect(packageNameOfFile("/app/node_modules/widget/index.d.ts")).toBe("widget");
     expect(packageNameOfFile("/app/node_modules/@scope/name/index.d.ts")).toBe("@scope/name");

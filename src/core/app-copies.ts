@@ -23,6 +23,11 @@ import { gitShowFile, gitWorkingFiles } from "./git.js";
 import { diffLockfiles } from "./lockfile-diff.js";
 import { parseLockfile } from "./lockfile-snapshot.js";
 import type { MergePolicy } from "./policy.js";
+import {
+  readWorkspaceManifests,
+  writeWorkspaceManifests,
+  type WorkspaceManifests,
+} from "./workspace-manifests.js";
 
 export type Side = "base" | "pr";
 
@@ -40,6 +45,8 @@ export interface AppSource {
   readonly files: readonly string[];
   readonly lockfileName: string;
   readonly manifests: Readonly<Record<Side, { readonly manifest: string; readonly lock: string }>>;
+  /** The base branch's manifests of the project's workspaces. */
+  readonly workspaces: WorkspaceManifests;
   readonly scripts: Readonly<Record<Side, Readonly<Record<string, unknown>>>>;
   /** Lockfile paths of every package this pull request changes. */
   readonly changedPaths: ReadonlySet<string>;
@@ -90,6 +97,9 @@ export async function readAppSource(cwd: string, baseRef: string): Promise<AppSo
     files: files.value,
     lockfileName,
     manifests,
+    workspaces: await readWorkspaceManifests(manifests.base.lock, manifests.pr.lock, (path) =>
+      gitShowFile(path, baseRef, cwd),
+    ),
     scripts: { base: baseScripts, pr: prScripts },
     changedPaths: new Set(
       diffLockfiles(base.snapshot, pr.snapshot).map((change) => change.lockfilePath),
@@ -115,6 +125,7 @@ export function copyApp(source: AppSource, side: Side, target: string): void {
   const { manifest, lock } = source.manifests[side];
   writeFileSync(join(target, "package.json"), manifest);
   writeFileSync(join(target, source.lockfileName), lock);
+  if (side === "base") writeWorkspaceManifests(target, source.workspaces);
 }
 
 /** The per-command time limit, from the same places the build-test check reads. */

@@ -499,6 +499,24 @@ async function pairRepository(
   };
 }
 
+/** The version of `@types/node` that the TypeScript app's lockfile has. */
+const NODE_TYPES = "24.0.0";
+
+/** As much of `@types/node` as the app's test needs. The app asks for it in `types`. */
+const nodeTypes = {
+  "package.json": JSON.stringify({ name: "@types/node", version: NODE_TYPES, types: "index.d.ts" }),
+  "index.d.ts": [
+    'declare module "node:assert/strict" {',
+    "  const assert: { equal(actual: unknown, expected: unknown): void };",
+    "  export default assert;",
+    "}",
+    'declare module "node:test" {',
+    "  export default function test(name: string, run: () => void): void;",
+    "}",
+    "",
+  ].join("\n"),
+};
+
 /**
  * The fixture packages published on a loopback registry, with their integrity.
  *
@@ -511,6 +529,7 @@ async function repositoryFor(
   const registry = await useFakeRegistry();
   await publishAppPairPackage(registry, "1.0.0");
   await publishAppPairPackage(registry, toVersion);
+  await registry.addVersion("@types/node", { version: NODE_TYPES, files: nodeTypes });
   return {
     registryUrl: registry.url,
     integrity: {
@@ -542,6 +561,7 @@ function appRepository(
   const manifest = JSON.parse(readFileSync(join(app, "package.json"), "utf8")) as {
     name: string;
     version: string;
+    devDependencies?: Readonly<Record<string, string>>;
   };
   const range = (version: string): string => `^${version.split(".")[0] ?? "0"}.0.0`;
   const committed = {
@@ -676,7 +696,11 @@ function writeTreeInto(dir: string, files: Readonly<Record<string, string>>): vo
  * checks fail for a reason that has nothing to do with the upgrade.
  */
 function pairLockfile(
-  manifest: { name: string; version: string },
+  manifest: {
+    name: string;
+    version: string;
+    devDependencies?: Readonly<Record<string, string>>;
+  },
   registryUrl: string,
   version: string,
   dependencyRange: string,
@@ -696,7 +720,19 @@ function pairLockfile(
           name: manifest.name,
           version: manifest.version,
           dependencies: { "left-pad": dependencyRange },
+          ...(manifest.devDependencies === undefined
+            ? {}
+            : { devDependencies: manifest.devDependencies }),
         },
+        ...(manifest.devDependencies === undefined
+          ? {}
+          : {
+              "node_modules/@types/node": {
+                version: NODE_TYPES,
+                resolved: `${registryUrl}/@types/node/-/@types/node-${NODE_TYPES}.tgz`,
+                dev: true,
+              },
+            }),
         "node_modules/left-pad": {
           version,
           resolved: `${registryUrl}/left-pad/-/left-pad-${version}.tgz`,

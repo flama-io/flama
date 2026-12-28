@@ -208,6 +208,56 @@ describe("tells a change in types from a change at run time", () => {
     expect((await assess(files, { lock, changes: required })).status).toBe("unknown");
   });
 
+  describe("a function that only takes fewer arguments than before", () => {
+    const takes = (...names: string[]): ApiExport => ({
+      kind: "function",
+      name: "run",
+      parameters: names.map((name) => ({ name, type: "unknown", optional: false })),
+      returnType: "void",
+      isAsync: false,
+    });
+    const shorter = [modified(takes("a", "b", "c"), takes("a", "b"))];
+    const other = [
+      modified(takes("a", "b", "c"), { ...takes("a"), returnType: "string" } as ApiExport),
+    ];
+
+    it.each([
+      [
+        "calls that never passed it",
+        'import { run } from "dep"; run(1, 2); run(1);',
+        shorter,
+        "unknown",
+      ],
+      [
+        "calls through a new name",
+        'import { run as go } from "dep"; go(1, 2);',
+        shorter,
+        "unknown",
+      ],
+      ["calls through the module", 'import * as dep from "dep"; dep.run(1);', shorter, "unknown"],
+      ["a call that passes it", 'import { run } from "dep"; run(1, 2, 3);', shorter, "used"],
+      [
+        "a call through a new name",
+        'import { run as go } from "dep"; go(1, 2, 3);',
+        shorter,
+        "used",
+      ],
+      [
+        "a call through the module",
+        'import * as dep from "dep"; dep.run(1, 2, 3);',
+        shorter,
+        "used",
+      ],
+      ["a spread", 'import { run } from "dep"; run(...list);', shorter, "used"],
+      ["a callback", 'import { run } from "dep"; list.map(run);', shorter, "used"],
+      ["a re-export", 'export { run } from "dep";', shorter, "used"],
+      ["another difference as well", 'import { run } from "dep"; run(1);', other, "used"],
+    ])("%s", async (_what, source, changes, status) => {
+      const use = await assess({ "index.js": source }, { changes, readFromTypes: false });
+      expect(use.status).toBe(status);
+    });
+  });
+
   it("takes every change read from JavaScript as real", async () => {
     const options = { changes: typesOnly, readFromTypes: false };
     expect((await assess(js, options)).status).toBe("used");

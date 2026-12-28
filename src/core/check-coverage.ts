@@ -52,7 +52,8 @@
  * `fail`.
  */
 
-import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
 
 import { isPresenceChange, unknown, unversionedChange, type CheckContext } from "./checks.js";
 import { changedUnparsedFiles, changedUnits } from "./coverage-diff.js";
@@ -61,6 +62,7 @@ import { scanPackage, type ScannedPackage } from "./coverage-source.js";
 import { runCoverageRuns, testCommandAvailable, type CoverageRunOptions } from "./coverage-run.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS } from "./build-test.js";
 import { gitShowFile } from "./git.js";
+import { readWorkspaceManifests } from "./workspace-manifests.js";
 import { releasePackage, resolvePackage } from "./package-source.js";
 import type { CheckResult } from "../types.js";
 
@@ -271,12 +273,17 @@ export async function runCoverageCheck(
   );
   const manifestText = baseManifest.value;
   const lockfileText = baseLockfile.value;
-  const startRuns = (): ReturnType<typeof runCoverageRuns> =>
+  const startRuns = async (): ReturnType<typeof runCoverageRuns> =>
     runCoverageRuns(
       {
         cwd,
         baseManifest: { name: "package.json", text: manifestText },
         baseLockfile: { name: lockfile, text: lockfileText },
+        workspaces: await readWorkspaceManifests(
+          lockfileText,
+          readFileSync(join(cwd, lockfile), "utf8"),
+          (path) => readBaseFile(path, baseRef, cwd),
+        ),
       },
       // The per-command limit {@link COVERAGE_TIMEOUT_MS} was derived from; a
       // larger override here would be cut off by the check around the runs.

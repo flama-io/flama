@@ -240,6 +240,15 @@ export function openTsCompileProgram(request: TsCompileRequest): TsCompileProgra
         ignoreDeprecations: "6.0",
       },
     });
+    const configDirectory = dirname(resolve(tsConfigPath));
+    if (configDirectory !== appDir) {
+      const options = morph.compilerOptions.get();
+      morph.compilerOptions.set({
+        ...(moveOptions(options, configDirectory, appDir) as ts.CompilerOptions),
+        // Already inside the copy.
+        ...(options.rootDir === undefined ? {} : { rootDir: options.rootDir }),
+      });
+    }
     for (const root of roots) morph.addSourceFileAtPath(root);
     return {
       status: "ready",
@@ -261,6 +270,44 @@ export function openTsCompileProgram(request: TsCompileRequest): TsCompileProgra
       ],
     };
   }
+}
+
+/**
+ * A config's options with every path in `from` pointing at the same place in `to`.
+ *
+ * The config of a copy is read from the working tree, so that an `extends` that
+ * leaves the app still works. Its options must not stay there: `paths` would
+ * read the working tree's sources, and `types` the packages installed next to
+ * them. Two copies of one package's types do not match each other, and the app
+ * gets errors that the upgrade did not cause.
+ *
+ * `configFilePath` and `pathsBasePath`, which TypeScript adds to the options, are
+ * where it starts looking for `types` and for relative `paths`.
+ */
+function moveOptions(options: ts.CompilerOptions, from: string, to: string): unknown {
+  const base = options.baseUrl ?? options["pathsBasePath"];
+  const paths =
+    options.paths === undefined || typeof base !== "string"
+      ? {}
+      : {
+          paths: Object.fromEntries(
+            Object.entries(options.paths).map(([pattern, targets]) => [
+              pattern,
+              targets.map((target) => resolve(base, target)),
+            ]),
+          ),
+        };
+  const move = (value: unknown): unknown => {
+    if (typeof value === "string") {
+      if (!isAbsolute(value)) return value;
+      const inside = relative(from, value);
+      return inside.startsWith("..") || isAbsolute(inside) ? value : join(to, inside);
+    }
+    if (Array.isArray(value)) return value.map(move);
+    if (typeof value !== "object" || value === null) return value;
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, move(entry)]));
+  };
+  return move({ ...options, ...paths });
 }
 
 /**

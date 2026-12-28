@@ -89,6 +89,7 @@ import { allowedInstallScripts, buildCommand, buildTestTimeoutMs, testCommand } 
 import type { MergePolicy } from "./policy.js";
 import { gitShowFile, type GitOutcome } from "./git.js";
 import { checkScriptsOf, compareScripts } from "./project-scripts.js";
+import { readWorkspaceManifests, writeWorkspaceManifests } from "./workspace-manifests.js";
 
 export {
   classifyBuildTest,
@@ -351,6 +352,11 @@ export async function runBuildTestCheck(
   }
 
   const scripts = checkScriptsOf(baseScripts, prScripts);
+  const workspaces = await readWorkspaceManifests(
+    baseLockfile.value,
+    readFileSync(join(cwd, lockfileName), "utf8"),
+    (path) => readBaseFile(path, baseRef, cwd),
+  );
   const scriptTimeoutMs = Math.min(plan.timeoutMs, SCRIPT_TIMEOUT_MS);
   const scriptsMustStartBy =
     Date.now() + BUILD_TEST_TIMEOUT_MS - SCRIPT_MARGIN_MS - scriptTimeoutMs;
@@ -370,6 +376,7 @@ export async function runBuildTestCheck(
     // installs the versions being upgraded from.
     writeFileSync(join(baseDir, "package.json"), baseManifest.value);
     writeFileSync(join(baseDir, lockfileName), baseLockfile.value);
+    writeWorkspaceManifests(baseDir, workspaces);
 
     const childEnv = childEnvironment(env);
     const offline = env["FLAMA_OFFLINE"] !== undefined;
