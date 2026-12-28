@@ -39,14 +39,16 @@ import { spawnRunner, type CommandRunner } from "./build-test-spawn.js";
 import { gitShowFile, type GitOutcome } from "./git.js";
 import { readWorkspaceManifests, writeWorkspaceManifests } from "./workspace-manifests.js";
 import { detectChangedPackages, type ChangedPackagesResult } from "./lockfile-diff.js";
-import { loadTsProject, type TsProject } from "./ts-project.js";
-import { compileApp, type TsCompileOutcome } from "./ts-compile.js";
+import { loadTsProject } from "./ts-project.js";
 import {
   changedSymbolTypes,
-  diffTsCompile,
+  compareReadings,
+  oldTypeQuestions,
   type ChangedSymbolType,
   type TsCompileDiff,
+  type UnreadSide,
 } from "./ts-compile-diff.js";
+import { sideReader, type SideReader, type StoppedSide } from "./type-compile-side.js";
 import type { CheckContext } from "./checks.js";
 
 /** How long the whole comparison may take before it is reported `unknown`. */
@@ -101,6 +103,8 @@ export interface TypeCompileOptions {
   readonly env?: NodeJS.ProcessEnv;
   /** Where the throwaway trees are made; defaults to the OS temp directory. */
   readonly workRoot?: string;
+  /** Replaces the process that checks one side; used by tests. */
+  readonly readSide?: SideReader;
   /** How long one install may run. */
   readonly installTimeoutMs?: number;
 }
@@ -290,83 +294,48 @@ export async function compareSides(
       };
     }
 
-    // 5. Both sides through the same compiler, then the comparison. The file list
-    //    is app-relative, so one load serves both copies; only the root differs,
-    //    and it is what decides whether the side has its dependencies.
-    const sides = {
-      base: {
-        appDir: baseDir,
-        result: compileApp({ appDir: baseDir, project: inSide(project, baseDir) }),
-      },
-      target: {
-        appDir: prDir,
-        result: compileApp({ appDir: prDir, project: inSide(project, prDir) }),
-      },
-    };
-    const base = sides.base.result;
-    const target = sides.target.result;
-    if (base.status !== "compiled" || target.status !== "compiled") {
-      const problems = [
-        ...(base.status === "problem" ? base.problems : []),
-        ...(target.status === "problem" ? target.problems : []),
-      ];
-      return {
-        status: "unknown",
-        reasons: problems.map((found) => `${found.file}: ${found.reason}`),
-        diff: undefined,
-        typeChanges: [],
-        changedPackages,
-        totals: undefined,
-      };
-    }
-
-    const request = { changedPackages, base: sides.base, target: sides.target };
-    const diff = diffTsCompile(request);
-    if (diff.status !== "compared") {
-      return {
-        status: "unknown",
-        reasons: [`${diff.problem.side}: ${diff.problem.reason}`],
-        diff: undefined,
-        typeChanges: [],
-        changedPackages,
-        totals: undefined,
-      };
-    }
-    const types = changedSymbolTypes(request);
+    // 5. Both sides through the same compiler, one after the other and each in its
+    //    own process. The side after the upgrade goes first: what it found decides
+    //    what the other one is asked.
+    const unknown = (reasons: readonly string[]): TypeCompileComparison => ({
+      status: "unknown",
+      reasons,
+      diff: undefined,
+      typeChanges: [],
+      changedPackages,
+      totals: undefined,
+    });
+    const read = options.readSide ?? sideReader(root, childEnvironment(env));
+    const common = { projectDir: cwd, changedPackages };
+    log("type-checking the pr side");
+    const target = await read({ ...common, side: "target", appDir: prDir });
+    if (target.status !== "read") return unknown(reasonsOf(target));
+    log("type-checking the base side");
+    const base = await read({
+      ...common,
+      side: "base",
+      appDir: baseDir,
+      questions: oldTypeQuestions(target.errors),
+      uses: target.uses.map(({ file, position, line, text }) => ({ file, position, line, text })),
+    });
+    if (base.status !== "read") return unknown(reasonsOf(base));
 
     return {
       status: "compared",
-      reasons: types.status === "problem" ? [types.reason] : [],
-      diff: diff.diff,
-      typeChanges: types.status === "compared" ? types.symbols : [],
+      reasons: [],
+      diff: compareReadings(base, target),
+      typeChanges: changedSymbolTypes(base, target),
       changedPackages,
-      totals: {
-        base: countErrors(sides.base.result),
-        target: countErrors(sides.target.result),
-      },
+      totals: { base: base.errors.length, target: target.errors.length },
     };
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
 }
 
-/**
- * The same project, read as if it were loaded from `directory`.
- *
- * One load serves both copies because the source list is app-relative; the root
- * is the part that differs, and it is what decides whether a side has its
- * dependencies installed.
- *
- * `tsConfigPath` stays absolute in the working tree, so an `extends` that leaves
- * the app still resolves. The compiler moves the paths in its options into the
- * copy (`ts-compile.ts`), so an alias like `@/*` and the `types` it loads come
- * from the side being checked.
- */
-function inSide(project: TsProject, directory: string): TsProject {
-  return { ...project, root: directory };
-}
-
-/** How many errors one side reported, or `undefined` when it reported none. */
-function countErrors(result: TsCompileOutcome): number {
-  return result.status === "compiled" ? result.errors.length : 0;
+/** Why a side has no answer, in the words of the report. */
+function reasonsOf(side: UnreadSide | StoppedSide): readonly string[] {
+  return side.status === "stopped"
+    ? [side.reason]
+    : side.problems.map((found) => `${found.file}: ${found.reason}`);
 }

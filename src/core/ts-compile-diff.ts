@@ -22,20 +22,24 @@
  * declaration whose path names a package. For those the link is the module the
  * statement imports, asked of `type-only-package.ts` — which is also what makes
  * an error caused by `@types/node` name `@types/node` rather than `fs`.
+ *
+ * A checked program of a large app takes gigabytes, so two are never open at once.
+ * {@link readTargetSide} takes everything it needs out of the side after the
+ * upgrade as plain data, with the questions only the other side can answer;
+ * {@link readBaseSide} answers those; {@link compareReadings} needs no program.
  */
 import { relative, resolve, sep } from "node:path";
 import { ts } from "ts-morph";
 import { toAppPath } from "./ts-config-read.js";
 import {
   type TsCompileError,
-  type TsCompileOutcome,
   type TsCompileProblem,
   type TsCompileProgram,
-  type TsCompileSuccess,
+  type TsCompileRequest,
+  checkProgram,
   openTsCompileProgram,
   packageNameOfFile,
 } from "./ts-compile.js";
-import { type TsProject } from "./ts-project.js";
 import { specifiersOwnedBy } from "./type-only-package.js";
 
 /** How a symbol's type changed across the two runs. */
@@ -105,28 +109,6 @@ export interface NewCompileError extends TsCompileError {
   readonly inPackageDeclaration: PackageDeclaration | undefined;
 }
 
-/** One side of the comparison. */
-export interface TsCompileDiffSide {
-  /** The app directory, with this side's dependencies installed. */
-  readonly appDir: string;
-  /** The result of checking it. */
-  readonly result: TsCompileOutcome;
-  /** A project already loaded for this app, passed on to the compiler if needed. */
-  readonly project?: TsProject | undefined;
-}
-
-/** What to compare. */
-export interface TsCompileDiffRequest {
-  /**
-   * The packages whose versions differ between the two runs. An error can only be
-   * attributed to one of these; a package that did not change cannot have caused a
-   * new error.
-   */
-  readonly changedPackages: readonly string[];
-  readonly base: TsCompileDiffSide;
-  readonly target: TsCompileDiffSide;
-}
-
 /** What the two runs differ in. */
 export interface TsCompileDiff {
   readonly newErrors: readonly NewCompileError[];
@@ -136,31 +118,55 @@ export interface TsCompileDiff {
   readonly gone: readonly TsCompileError[];
 }
 
-/** Why the two runs could not be compared. */
-export type TsCompileDiffProblemKind = "side-not-checked" | "side-not-comparable";
-
-/** A typed problem about the comparison itself. */
-export interface TsCompileDiffProblem {
-  readonly kind: TsCompileDiffProblemKind;
-  readonly side: "base" | "target";
-  /** App-relative path the problem is about, or `"."` for the side itself. */
-  readonly file: string;
-  readonly reason: string;
+/** Asks for the type a symbol had before the upgrade, where a new error is. */
+export interface OldTypeQuestion {
+  readonly error: TsCompileError;
+  readonly name: string;
+  readonly packageName: string;
 }
 
-export type TsCompileDiffOutcome =
-  | { readonly status: "compared"; readonly diff: TsCompileDiff }
-  | { readonly status: "problem"; readonly problem: TsCompileDiffProblem };
+/** What one identifier in one side says about the symbol it names. */
+export interface SymbolReading {
+  readonly packageName: string;
+  readonly declaration: string;
+  readonly name: string;
+  readonly type: string;
+}
 
-/** A loaded side, or why it could not be loaded. */
-type SidePrograms =
-  | { readonly status: "ready"; readonly base: TsCompileProgram; readonly target: TsCompileProgram }
-  | {
-      readonly status: "problem";
-      readonly base: TsCompileProgram | undefined;
-      readonly target: TsCompileProgram | undefined;
-      readonly reason: string;
-    };
+/** A place where the app names a symbol of a changed package. */
+export interface SymbolUse {
+  /** App-relative path. */
+  readonly file: string;
+  /** Offset of the identifier; both sides hold the same source. */
+  readonly position: number;
+  readonly line: number;
+  /** The identifier as written. */
+  readonly text: string;
+}
+
+/** Everything the comparison needs from the side after the upgrade. */
+export interface TargetReading {
+  readonly status: "read";
+  /** Linked as far as this side alone can: no old type yet, and not all are new. */
+  readonly errors: readonly NewCompileError[];
+  readonly uses: readonly (SymbolUse & { readonly reading: SymbolReading })[];
+}
+
+/** Everything the comparison needs from the side before it. */
+export interface BaseReading {
+  readonly status: "read";
+  readonly errors: readonly TsCompileError[];
+  /** One answer per question, `null` when the type could not be read. */
+  readonly oldTypes: readonly (string | null)[];
+  /** One reading per use, `null` when nothing of a changed package is there. */
+  readonly readings: readonly (SymbolReading | null)[];
+}
+
+/** A side that could not be read. */
+export interface UnreadSide {
+  readonly status: "problem";
+  readonly problems: readonly TsCompileProblem[];
+}
 
 /**
  * An error's identity across the two runs.
@@ -171,77 +177,6 @@ type SidePrograms =
  */
 function keyOf(error: TsCompileError): string {
   return [error.file, error.line ?? "", error.column ?? "", error.code].join("\u0000");
-}
-
-const SIDE_WORDS: Record<"base" | "target", string> = {
-  base: "before the upgrade",
-  target: "after the upgrade",
-};
-
-/**
- * Both sides narrowed to the ones that were checked, or the problem about the side
- * that was not.
- */
-function checkedSides(
-  request: TsCompileDiffRequest,
-):
-  | { readonly ok: true; readonly base: TsCompileSuccess; readonly target: TsCompileSuccess }
-  | { readonly ok: false; readonly problem: TsCompileDiffProblem } {
-  const sides: ReadonlyArray<[keyof typeof SIDE_WORDS, TsCompileDiffSide]> = [
-    ["base", request.base],
-    ["target", request.target],
-  ];
-  for (const [side, entry] of sides) {
-    const result = entry.result;
-    if (result.status === "problem") {
-      return {
-        ok: false,
-        problem: {
-          kind: "side-not-checked",
-          side,
-          file: result.problems[0]?.file ?? ".",
-          reason: `the app was not checked ${SIDE_WORDS[side]} (${describeProblems(result.problems)}), so there is nothing to compare against`,
-        },
-      };
-    }
-  }
-  // Every side came back above, so the two results are both "compiled".
-  return {
-    ok: true,
-    base: request.base.result as TsCompileSuccess,
-    target: request.target.result as TsCompileSuccess,
-  };
-}
-
-function describeProblems(problems: readonly TsCompileProblem[]): string {
-  return problems.map((found) => `${found.kind}: ${found.reason}`).join("; ");
-}
-
-/** Loads both sides, keeping whatever loaded when one does not. */
-function loadSides(request: TsCompileDiffRequest): SidePrograms {
-  const base = openTsCompileProgram({
-    appDir: request.base.appDir,
-    project: request.base.project,
-  });
-  const target = openTsCompileProgram({
-    appDir: request.target.appDir,
-    project: request.target.project,
-  });
-  const baseProgram = base.status === "ready" ? base.project : undefined;
-  const targetProgram = target.status === "ready" ? target.project : undefined;
-  if (baseProgram !== undefined && targetProgram !== undefined) {
-    return { status: "ready", base: baseProgram, target: targetProgram };
-  }
-  const failed = [
-    ...(base.status === "problem" ? base.problems : []),
-    ...(target.status === "problem" ? target.problems : []),
-  ];
-  return {
-    status: "problem",
-    base: baseProgram,
-    target: targetProgram,
-    reason: describeProblems(failed),
-  };
 }
 
 /** The position of an error inside a source file, or `undefined`. */
@@ -359,6 +294,21 @@ function resolvedSymbolOf(checker: ts.TypeChecker, node: ts.Node): ts.Symbol | u
   }
 }
 
+/**
+ * A text of the compiler without the directory of the copy it was read in.
+ *
+ * TypeScript names a module by its full path, as in `typeof import("/tmp/…/pr/node_modules/x")`.
+ * The two copies have different paths, so without this every such type would look changed.
+ */
+function withoutAppDir(side: TsCompileProgram, text: string): string {
+  return text.replaceAll(`${side.appDir.split(sep).join("/")}/`, "");
+}
+
+function typeTextOf(side: TsCompileProgram, symbol: ts.Symbol): string {
+  const checker = side.program.getTypeChecker();
+  return withoutAppDir(side, checker.typeToString(checker.getTypeOfSymbol(symbol)));
+}
+
 function samePackage(
   checker: ts.TypeChecker,
   symbol: ts.Symbol,
@@ -422,7 +372,7 @@ function factsAt(
     candidates,
     symbol,
     declaration: declaration === undefined ? undefined : toAppPath(side.appDir, declaration),
-    newType: checker.typeToString(checker.getTypeOfSymbol(symbol)),
+    newType: typeTextOf(side, symbol),
   };
 }
 
@@ -436,12 +386,9 @@ function unattributed(
 
 /** The old type of the symbol named at the same place before the upgrade. */
 function oldTypeAt(
-  side: TsCompileProgram | undefined,
-  error: TsCompileError,
-  name: string,
-  packageName: string,
+  side: TsCompileProgram,
+  { error, name, packageName }: OldTypeQuestion,
 ): string | undefined {
-  if (side === undefined) return undefined;
   const source = side.program.getSourceFile(resolve(side.appDir, error.file));
   if (source === undefined) return undefined;
   const checker = side.program.getTypeChecker();
@@ -452,39 +399,34 @@ function oldTypeAt(
     const symbol = resolvedSymbolOf(checker, located.node);
     if (symbol === undefined || symbol.getName() !== name) continue;
     if (!samePackage(checker, symbol, packageName.toLowerCase())) continue;
-    return checker.typeToString(checker.getTypeOfSymbol(symbol));
+    return typeTextOf(side, symbol);
   }
   return undefined;
 }
 
 /** Where the error sits, when it sits inside a package's own declaration. */
 function inPackageDeclarationOf(
-  side: TsCompileProgram | undefined,
+  side: TsCompileProgram,
   error: TsCompileError,
 ): PackageDeclaration | undefined {
-  if (side === undefined || !error.file.endsWith(".d.ts")) return undefined;
+  if (!error.file.endsWith(".d.ts")) return undefined;
   const absolute = resolve(side.appDir, error.file);
   const packageName = packageNameOfFile(absolute);
   return packageName === undefined ? undefined : { packageName, file: error.file };
 }
 
+/** Links an error to a changed package. Its old type is still to be asked. */
 function attribute(
   error: TsCompileError,
-  sides: SidePrograms,
+  side: TsCompileProgram,
   changedPackages: readonly string[],
 ): CompileErrorAttribution {
   const changed = new Set(changedPackages.map((name) => name.toLowerCase()));
   const where = `${error.file}:${error.line ?? "?"}:${error.column ?? "?"}`;
-  if (sides.status === "problem" || sides.target === undefined) {
-    return unattributed(
-      changedPackages,
-      `Flama could not read the app after the upgrade (${sides.status === "problem" ? sides.reason : "no program"}), so no symbol at ${where} could be resolved to a package`,
-    );
-  }
-  const facts = factsAt(sides.target, error, changed);
+  const facts = factsAt(side, error, changed);
   if (facts.candidates.length === 0) {
     return (
-      byModuleSpecifier(sides.target, error, changedPackages, where) ??
+      byModuleSpecifier(side, error, changedPackages, where) ??
       unattributed(
         changedPackages,
         `nothing at ${where} resolves to a changed package — either the error is not caused by one of them, or the symbol it names could not be resolved`,
@@ -513,7 +455,7 @@ function attribute(
     symbol: {
       name: facts.symbol.getName(),
       declaration: facts.declaration,
-      oldType: oldTypeAt(sides.base, error, facts.symbol.getName(), packageName),
+      oldType: undefined,
       newType: facts.newType,
     },
   };
@@ -601,39 +543,13 @@ function moduleSpecifierOf(side: TsCompileProgram, error: TsCompileError): strin
   return found.size === 1 ? [...found][0] : undefined;
 }
 
-/**
- * Sorts two runs' errors into new, already-there and gone, and links every new
- * error to a changed package.
- *
- * Returns a problem rather than an empty diff when either side was not checked: an
- * empty diff and a broken comparison would otherwise look the same to whatever
- * reads the result.
- */
-export function diffTsCompile(request: TsCompileDiffRequest): TsCompileDiffOutcome {
-  const checked = checkedSides(request);
-  if (!checked.ok) return { status: "problem", problem: checked.problem };
-
-  const baseErrors = checked.base.errors;
-  const targetErrors = checked.target.errors;
-  const baseKeys = new Set(baseErrors.map(keyOf));
-  const targetKeys = new Set(targetErrors.map(keyOf));
-  const sides = loadSides(request);
-  const newErrors: NewCompileError[] = targetErrors
-    .filter((error) => !baseKeys.has(keyOf(error)))
-    .map((error) => ({
-      ...error,
-      inPackageDeclaration: inPackageDeclarationOf(sides.target, error),
-      attribution: attribute(error, sides, request.changedPackages),
-    }));
-
-  return {
-    status: "compared",
-    diff: {
-      newErrors,
-      alreadyThere: targetErrors.filter((error) => baseKeys.has(keyOf(error))),
-      gone: baseErrors.filter((error) => !targetKeys.has(keyOf(error))),
-    },
-  };
+/** The old types to ask the other side for, in the order of the errors. */
+export function oldTypeQuestions(errors: readonly NewCompileError[]): OldTypeQuestion[] {
+  return errors.flatMap(({ attribution, inPackageDeclaration: _where, ...error }) =>
+    attribution.status === "attributed" && attribution.linkedBy === "symbol"
+      ? [{ error, name: attribution.symbol.name, packageName: attribution.packageName }]
+      : [],
+  );
 }
 
 /**
@@ -655,10 +571,6 @@ export interface ChangedSymbolType {
   readonly locations: readonly string[];
 }
 
-export type TsCompileSymbolTypesOutcome =
-  | { readonly status: "compared"; readonly symbols: readonly ChangedSymbolType[] }
-  | { readonly status: "problem"; readonly reason: string };
-
 /** The app's own source files in a side, as paths relative to its app directory. */
 function appSourceFiles(side: TsCompileProgram): readonly string[] {
   const marker = `${sep}node_modules${sep}`;
@@ -667,37 +579,6 @@ function appSourceFiles(side: TsCompileProgram): readonly string[] {
     .map((file) => file.fileName)
     .filter((file) => file.startsWith(side.appDir) && !file.includes(marker))
     .map((file) => relative(side.appDir, file));
-}
-
-/**
- * The node starting exactly at `position`, or `undefined`.
- *
- * An identifier is preferred over any other node that begins at the same place:
- * the list `import { a, b }` starts where `a` starts too, and naming the wrong
- * one would send the reading to the wrong symbol.
- */
-function nodeStartingAt(source: ts.SourceFile, position: number): ts.Node | undefined {
-  let other: ts.Node | undefined;
-  const visit = (node: ts.Node): ts.Node | undefined => {
-    if (node.getStart() === position) {
-      if (ts.isIdentifier(node)) return node;
-      other ??= node;
-    }
-    for (const child of node.getChildren()) {
-      const found = visit(child);
-      if (found !== undefined) return found;
-    }
-    return undefined;
-  };
-  return visit(source) ?? other;
-}
-
-/** What one identifier in one side says about the symbol it names. */
-interface SymbolReading {
-  readonly packageName: string | undefined;
-  readonly declaration: string | undefined;
-  readonly name: string;
-  readonly type: string;
 }
 
 /**
@@ -710,10 +591,8 @@ interface SymbolReading {
  */
 function readingOf(
   side: TsCompileProgram,
-  source: ts.SourceFile,
   node: ts.Identifier,
   changed: ReadonlySet<string>,
-  appDir: string,
 ): SymbolReading | undefined {
   const checker = side.program.getTypeChecker();
   let symbol = checker.getSymbolAtLocation(node);
@@ -730,18 +609,134 @@ function readingOf(
       const name = packageNameOfFile(file)?.toLowerCase();
       return name !== undefined && changed.has(name);
     });
-  if (declaration === undefined) return undefined;
+  const packageName = declaration === undefined ? undefined : packageNameOfFile(declaration);
+  if (declaration === undefined || packageName === undefined) return undefined;
   let type: string;
   try {
-    type = checker.typeToString(checker.getTypeOfSymbol(symbol));
+    type = typeTextOf(side, symbol);
   } catch {
     return undefined;
   }
   return {
-    packageName: packageNameOfFile(declaration),
-    declaration: toAppPath(appDir, declaration),
-    name: symbol.getName(),
+    packageName,
+    declaration: toAppPath(side.appDir, declaration),
+    name: withoutAppDir(side, symbol.getName()),
     type,
+  };
+}
+
+/** The identifiers of a file, each with the place it starts at. */
+function identifiersIn(source: ts.SourceFile): Map<number, ts.Identifier> {
+  const found = new Map<number, ts.Identifier>();
+  const visit = (node: ts.Node): void => {
+    if (ts.isIdentifier(node)) {
+      const position = node.getStart(source);
+      if (!found.has(position)) found.set(position, node);
+    }
+    node.forEachChild(visit);
+  };
+  visit(source);
+  return found;
+}
+
+const lowerCased = (names: readonly string[]): ReadonlySet<string> =>
+  new Set(names.map((name) => name.toLowerCase()));
+
+/** Checks the app after the upgrade and reads all that the comparison needs from it. */
+export function readTargetSide(
+  request: TsCompileRequest,
+  changedPackages: readonly string[],
+): TargetReading | UnreadSide {
+  const opened = openTsCompileProgram(request);
+  if (opened.status === "problem") return opened;
+  const side = opened.project;
+  const checked = checkProgram(side);
+  if (checked.status === "problem") return checked;
+
+  const changed = lowerCased(changedPackages);
+  const uses: (SymbolUse & { reading: SymbolReading })[] = [];
+  for (const file of changed.size === 0 ? [] : appSourceFiles(side)) {
+    const source = side.program.getSourceFile(resolve(side.appDir, file));
+    if (source === undefined) continue;
+    for (const [position, node] of identifiersIn(source)) {
+      const reading = readingOf(side, node, changed);
+      if (reading === undefined) continue;
+      const line = source.getLineAndCharacterOfPosition(position).line + 1;
+      uses.push({ file, position, line, text: node.getText(source), reading });
+    }
+  }
+  return {
+    status: "read",
+    errors: checked.errors.map((error) => ({
+      ...error,
+      inPackageDeclaration: inPackageDeclarationOf(side, error),
+      attribution: attribute(error, side, changedPackages),
+    })),
+    uses,
+  };
+}
+
+/** Checks the app before the upgrade and answers what the other side left open. */
+export function readBaseSide(
+  request: TsCompileRequest,
+  changedPackages: readonly string[],
+  questions: readonly OldTypeQuestion[],
+  uses: readonly SymbolUse[],
+): BaseReading | UnreadSide {
+  const opened = openTsCompileProgram(request);
+  if (opened.status === "problem") return opened;
+  const side = opened.project;
+  const checked = checkProgram(side);
+  if (checked.status === "problem") return checked;
+
+  const changed = lowerCased(changedPackages);
+  let current: { file: string; nodes: ReadonlyMap<number, ts.Identifier> } | undefined;
+  const readings = uses.map(({ file, position, text }) => {
+    if (current?.file !== file) {
+      const source = side.program.getSourceFile(resolve(side.appDir, file));
+      current = { file, nodes: source === undefined ? new Map() : identifiersIn(source) };
+    }
+    // Checked to hold the same text: an unreadable symbol means the type before the
+    // upgrade is unknown, and guessing at it would put words in the report.
+    const node = current.nodes.get(position);
+    return node?.getText() === text ? (readingOf(side, node, changed) ?? null) : null;
+  });
+  return {
+    status: "read",
+    errors: checked.errors,
+    oldTypes: questions.map((question) => oldTypeAt(side, question) ?? null),
+    readings,
+  };
+}
+
+/** Sorts two runs' errors into new, already there and gone. */
+export function compareReadings(base: BaseReading, target: TargetReading): TsCompileDiff {
+  const baseKeys = new Set(base.errors.map(keyOf));
+  const targetKeys = new Set(target.errors.map(keyOf));
+  const newErrors: NewCompileError[] = [];
+  const alreadyThere: TsCompileError[] = [];
+  let answers = 0;
+  for (const linked of target.errors) {
+    const { attribution, inPackageDeclaration, ...error } = linked;
+    // Every question takes its answer, also when the error turns out not to be new.
+    const asked = attribution.status === "attributed" && attribution.linkedBy === "symbol";
+    const oldType = asked ? (base.oldTypes[answers++] ?? undefined) : undefined;
+    if (baseKeys.has(keyOf(error))) {
+      alreadyThere.push(error);
+      continue;
+    }
+    newErrors.push({
+      ...error,
+      inPackageDeclaration,
+      attribution: asked
+        ? { ...attribution, symbol: { ...attribution.symbol, oldType } }
+        : attribution,
+    });
+  }
+  return {
+    newErrors,
+    alreadyThere,
+    gone: base.errors.filter((error) => !targetKeys.has(keyOf(error))),
   };
 }
 
@@ -752,75 +747,27 @@ function readingOf(
  * so an identifier is found again by its position, and a type that reads
  * differently at the same place is a type the upgrade changed rather than a
  * different piece of code.
- *
- * Returns a problem rather than an empty list when either side could not be
- * loaded: nothing found and nothing found to look at must not read the same.
  */
-export function changedSymbolTypes(request: TsCompileDiffRequest): TsCompileSymbolTypesOutcome {
-  const checked = checkedSides(request);
-  if (!checked.ok) return { status: "problem", reason: checked.problem.reason };
-  const sides = loadSides(request);
-  if (sides.status === "problem") return { status: "problem", reason: sides.reason };
-
-  const changed = new Set(request.changedPackages.map((name) => name.toLowerCase()));
-  if (changed.size === 0) return { status: "compared", symbols: [] };
-
-  interface Gathering {
-    readonly packageName: string;
-    readonly name: string;
-    readonly declaration: string | undefined;
-    readonly oldType: string;
-    readonly newType: string;
-    readonly locations: string[];
-  }
-  const found = new Map<string, Gathering>();
-
-  for (const relativePath of appSourceFiles(sides.target)) {
-    const targetSource = sides.target.program.getSourceFile(
-      resolve(sides.target.appDir, relativePath),
-    );
-    const baseSource = sides.base.program.getSourceFile(resolve(sides.base.appDir, relativePath));
-    if (targetSource === undefined || baseSource === undefined) continue;
-
-    const visit = (node: ts.Node): void => {
-      if (ts.isIdentifier(node)) collect(node);
-      node.forEachChild(visit);
-    };
-
-    const collect = (node: ts.Identifier): void => {
-      const position = node.getStart();
-      const after = readingOf(sides.target, targetSource, node, changed, sides.target.appDir);
-      if (after === undefined) return;
-      // The same position in the other side, checked to hold the same text: an
-      // unreadable base symbol means the type before the upgrade is unknown, and
-      // guessing at it would put words in the report.
-      const beforeNode = nodeStartingAt(baseSource, position);
-      if (beforeNode === undefined || !ts.isIdentifier(beforeNode)) return;
-      if (beforeNode.getText() !== node.getText()) return;
-      const before = readingOf(sides.base, baseSource, beforeNode, changed, sides.base.appDir);
-      if (before === undefined) return;
-      if (before.type === after.type) return;
-      if (before.packageName === undefined || after.packageName === undefined) return;
-
-      const { line } = targetSource.getLineAndCharacterOfPosition(position);
-      const key = `${before.packageName.toLowerCase()}\u0000${after.name}`;
-      const entry = found.get(key);
-      if (entry !== undefined) {
-        entry.locations.push(`${relativePath}:${line + 1}`);
-        return;
-      }
-      found.set(key, {
-        packageName: before.packageName,
-        name: after.name,
-        declaration: after.declaration ?? before.declaration,
-        oldType: before.type,
-        newType: after.type,
-        locations: [`${relativePath}:${line + 1}`],
-      });
-    };
-
-    visit(targetSource);
-  }
-
-  return { status: "compared", symbols: [...found.values()] };
+export function changedSymbolTypes(base: BaseReading, target: TargetReading): ChangedSymbolType[] {
+  const found = new Map<string, ChangedSymbolType & { readonly locations: string[] }>();
+  target.uses.forEach(({ file, line, reading: after }, index) => {
+    const before = base.readings[index];
+    if (before === undefined || before === null || before.type === after.type) return;
+    const key = `${before.packageName.toLowerCase()}\u0000${after.name}`;
+    const location = `${file}:${String(line)}`;
+    const entry = found.get(key);
+    if (entry !== undefined) {
+      entry.locations.push(location);
+      return;
+    }
+    found.set(key, {
+      packageName: before.packageName,
+      name: after.name,
+      declaration: after.declaration,
+      oldType: before.type,
+      newType: after.type,
+      locations: [location],
+    });
+  });
+  return [...found.values()];
 }

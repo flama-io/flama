@@ -21,6 +21,10 @@ breaking changes.
 - `build-test` also loads the packages the project imports on both versions, without network. One that
   loads on the base branch and not on the pull request makes the upgrade `breaking`. This needs Linux
   with user namespaces, which GitHub's runners block by default; without them nothing is loaded.
+- `type-compile` reads the two versions one after the other, each in a process of its own. Large
+  projects need less than half the memory, and one that still runs out, or takes over five minutes,
+  makes that check `unknown` instead of ending the run without a report.
+- Fixed types reported as changed only because the two versions were read in different folders.
 
 ## 0.1.0 (2026-12-27)
 

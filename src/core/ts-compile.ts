@@ -429,8 +429,12 @@ function compareErrors(left: TsCompileError, right: TsCompileError): number {
  */
 export function compileApp(request: TsCompileRequest): TsCompileOutcome {
   const opened = openTsCompileProgram(request);
-  if (opened.status === "problem") return failure(...opened.problems);
-  const { problems, errors } = readDiagnostics(opened.project);
+  return opened.status === "problem" ? failure(...opened.problems) : checkProgram(opened.project);
+}
+
+/** What the compiler says about a program that is already open. */
+export function checkProgram(loaded: TsCompileProgram): TsCompileOutcome {
+  const { problems, errors } = readDiagnostics(loaded);
   if (problems.length > 0) return failure(...problems);
   return { status: "compiled", errors: [...errors].sort(compareErrors) };
 }

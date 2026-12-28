@@ -14,14 +14,21 @@
  * package's own declaration file.
  */
 
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
 import { compileApp, type TsCompileError, type TsCompileOutcome } from "./ts-compile.js";
-import { diffTsCompile, type NewCompileError } from "./ts-compile-diff.js";
+import {
+  changedSymbolTypes,
+  compareReadings,
+  oldTypeQuestions,
+  readBaseSide,
+  readTargetSide,
+  type NewCompileError,
+} from "./ts-compile-diff.js";
 
 const FIXTURES = resolve(import.meta.dirname, "../../tests/fixtures/ts-compile");
 
@@ -84,14 +91,20 @@ function errorsOf(outcome: TsCompileOutcome): readonly TsCompileError[] {
 }
 
 function compared(base: Side, target: Side, changedPackages: readonly string[]) {
-  const outcome = diffTsCompile({
-    changedPackages,
-    base,
-    target,
-  });
-  expect(outcome.status).toBe("compared");
-  if (outcome.status !== "compared") throw new Error("the diff should have been compared");
-  return outcome.diff;
+  return compareReadings(...readings(base, target, changedPackages));
+}
+
+/** Both sides as the comparison sees them: plain data, once through JSON. */
+function readings(base: Side, target: Side, changedPackages: readonly string[]) {
+  const json = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
+  const after = json(readTargetSide({ appDir: target.appDir }, changedPackages));
+  if (after.status !== "read") throw new Error("the target side should have been read");
+  const questions = oldTypeQuestions(after.errors);
+  const before = json(
+    readBaseSide({ appDir: base.appDir }, changedPackages, questions, after.uses),
+  );
+  if (before.status !== "read") throw new Error("the base side should have been read");
+  return [before, after] as const;
 }
 
 function findNew(errors: readonly NewCompileError[], line: number): NewCompileError {
@@ -100,7 +113,7 @@ function findNew(errors: readonly NewCompileError[], line: number): NewCompileEr
   return found[0] as NewCompileError;
 }
 
-describe("diffTsCompile", () => {
+describe("comparing two sides", () => {
   it("shows that the two sides really were substituted", () => {
     const base = side(ALL_V1);
     const target = side(ALL_V2);
@@ -257,26 +270,53 @@ describe("diffTsCompile", () => {
   });
 
   it("comes back as a problem when a side cannot be typechecked", () => {
-    const target = side(ALL_V2);
     const broken = mkdtempSync(join(tmpdir(), "flama-diff-nodeps-"));
     tempDirs.push(broken);
     cpSync(join(FIXTURES, "app"), broken, { recursive: true });
     rmSync(join(broken, "node_modules"), { recursive: true, force: true });
-    const base = { appDir: broken, result: compileApp({ appDir: broken }) };
-    expect(base.result.status).toBe("problem");
 
-    const outcome = diffTsCompile({
-      changedPackages: ["widget"],
-      base,
-      target,
+    // Never an empty reading standing in for "the side could not run".
+    for (const outcome of [
+      readTargetSide({ appDir: broken }, ["widget"]),
+      readBaseSide({ appDir: broken }, ["widget"], [], []),
+    ]) {
+      expect(outcome).toMatchObject({
+        status: "problem",
+        problems: [{ kind: "dependencies-missing" }],
+      });
+    }
+  });
+
+  it("reports a type that changed and broke nothing, with every place that uses it", () => {
+    const base = side(ALL_V1);
+    const target = side({ widget: "v1", other: "v1", quiet: "v2" });
+    const [before, after] = readings(base, target, ["quiet"]);
+
+    const [change, ...rest] = changedSymbolTypes(before, after);
+    expect(rest).toEqual([]);
+    expect(change).toMatchObject({
+      packageName: "quiet",
+      declaration: "node_modules/quiet/index.d.ts",
     });
+    expect(change?.oldType).not.toBe(change?.newType);
+    expect(change?.locations.length).toBeGreaterThan(1);
+    expect(change?.locations.every((place) => /^src\/index\.ts:\d+$/.test(place))).toBe(true);
+  });
 
-    expect(outcome.status).toBe("problem");
-    if (outcome.status !== "problem") return;
-    expect(outcome.problem.kind).toBe("side-not-checked");
-    expect(outcome.problem.side).toBe("base");
-    expect(outcome.problem.reason).toMatch(/dependencies-missing/);
-    // Never an empty comparison standing in for "the side could not run".
-    expect(outcome).not.toHaveProperty("diff");
+  it("does not take the folder of the copy for a change of type", () => {
+    const [base, target] = [side(ALL_V1), side(ALL_V1)];
+    for (const { appDir } of [base, target]) {
+      writeFileSync(
+        join(appDir, "src/whole.ts"),
+        'import * as all from "quiet";\nexport { all };\n',
+      );
+    }
+    const [before, after] = readings(base, target, ["quiet"]);
+
+    const whole = after.uses.filter(({ file }) => file === "src/whole.ts");
+    expect(whole.map(({ reading }) => reading.type)).toContain(
+      'typeof import("node_modules/quiet/index")',
+    );
+    expect(changedSymbolTypes(before, after)).toEqual([]);
   });
 });

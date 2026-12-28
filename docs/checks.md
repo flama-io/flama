@@ -129,6 +129,10 @@ break; an error that was already in the app is printed as information, not as th
       ! type-compile: the upgrade introduced a new TypeScript error: Module '"left-pad"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15 (src/app.ts:1)
 ```
 
+The two versions are compiled one after the other, each in a process of its own that may use
+three quarters of the machine's memory, up to 8 GB. If one runs out of memory or takes more
+than five minutes, this check is `unknown` and the others still answer.
+
 The check reads your own `tsconfig.json` — `include`, `paths`, `extends`, `compilerOptions` — so
 import shortcuts such as `@/orders` resolve the way they do for your app, and it compiles with the
 TypeScript Flama ships rather than the one in your `node_modules`. An app it cannot answer for
