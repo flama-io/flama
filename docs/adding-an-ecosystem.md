@@ -27,6 +27,21 @@ It is defined in `src/ecosystems/ecosystem.ts`:
    compatibility check the verdict is then `inconclusive`, which is correct.
 5. Add real upgrades to the regression suite, including one that is known to break.
 
+## Reading a language with its own tools
+
+The core is written in TypeScript and decides everything. Code in another language is read by a
+helper: a small program in that language, in `helpers/<id>/`. `src/core/helper.ts` runs it.
+
+- Flama writes a job as JSON to a file. The helper writes `{"ok": true, "facts": ...}` or
+  `{"ok": false, "reason": "..."}` to another one. It gives facts, never a verdict.
+- The helper reads code. It never imports, builds or restores a package or the project.
+- Everything it prints is ignored. A missing tool, a crash, a time limit or an answer of the wrong form
+  comes back as a reason, and the check says `unknown`.
+- The caller checks the form of the facts before it uses them.
+
+The Python helper needs Python 3.11 or newer and only its standard library. To add a question, write
+a function in a module next to `helpers/python/flama_helper.py` and add it to `QUESTIONS` there.
+
 ## What each check has to establish
 
 [The checks](checks.md) lists the questions. They are the same in every language; how you answer them

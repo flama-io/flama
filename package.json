@@ -39,6 +39,7 @@
   },
   "files": [
     "dist",
+    "helpers",
     "README.md",
     "LICENSE"
   ],

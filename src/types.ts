@@ -794,8 +794,8 @@ export interface PackageCheckReport {
   readonly notInstallable?: string;
 }
 
-/** The package ecosystems Flama can check. */
-export type EcosystemId = "npm";
+/** The package ecosystems Flama can check, or is learning to. */
+export type EcosystemId = "npm" | "python" | "nuget";
 
 /**
  * What one `flama check --base <ref>` run concluded.
