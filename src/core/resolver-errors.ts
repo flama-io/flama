@@ -11,6 +11,18 @@
  * trusted" (an error, never a skipped check).
  */
 
+import { formatBytes } from "./format-size.js";
+
+/**
+ * Which half of a package download a limit was hit on: the registry's record of
+ * the package (the packument) or the archive that follows it.
+ *
+ * Carried because the two are very different sizes in practice — a record of a
+ * few megabytes against an archive of tens — and a message that only says "the
+ * download was too large" leaves a user unable to tell which one grew.
+ */
+export type DownloadPart = "record" | "archive";
+
 /** Base class for every failure the registry layer raises. */
 export class ResolverError extends Error {
   constructor(message: string, options?: { cause?: unknown }) {
@@ -78,6 +90,74 @@ export class RegistryAuthError extends ResolverError {
     this.name = "RegistryAuthError";
     this.statusCode = options.statusCode;
     this.registryUrl = options.registryUrl;
+  }
+}
+
+/**
+ * The name asked for is not a package name at all, so no request was made and
+ * no path was walked.
+ *
+ * Raised where the name arrives — the lockfile diff is pull request content —
+ * and never after it has been pasted into a URL or a path.
+ */
+export class InvalidPackageNameError extends ResolverError {
+  readonly packageName: string;
+  /** Why the name was refused, for the user-facing message. */
+  readonly reason: string;
+
+  constructor(packageName: string, reason: string) {
+    super(
+      `the package name ${JSON.stringify(packageName)} was refused before any request was made: ${reason}`,
+    );
+    this.name = "InvalidPackageNameError";
+    this.packageName = packageName;
+    this.reason = reason;
+  }
+}
+
+/**
+ * A download that was more than Flama will read, or took longer than it will
+ * wait.
+ *
+ * - `size`: the registry sent more bytes than the cap allows, so reading was
+ *   stopped rather than the rest of the body buffered. `part` says whether the
+ *   body was the package's record or its archive, when the caller knows.
+ * - `deadline`: the download did not finish within its overall budget, so it
+ *   was abandoned rather than waited on.
+ *
+ * Both mean "nothing was verified", never "it is safe": neither kind produces
+ * bytes, and a check that got no bytes is an `unknown`.
+ *
+ * The limit is carried as a discriminated union so a reader cannot print a byte
+ * cap for a deadline, or the other way round.
+ */
+export type DownloadLimit =
+  | { readonly kind: "size"; readonly limitBytes: number; readonly part?: DownloadPart }
+  | { readonly kind: "deadline"; readonly limitMs: number };
+
+/** Which half of the download a size cap was spent on, in words. */
+function describePart(part: DownloadPart | undefined): string {
+  return part === "record"
+    ? "the package's registry record"
+    : part === "archive"
+      ? "the package's archive"
+      : "the download";
+}
+
+function describeLimit(limit: DownloadLimit): string {
+  return limit.kind === "size"
+    ? `${describePart(limit.part)} is larger than the ${formatBytes(limit.limitBytes)} download cap`
+    : `it did not finish within its ${String(limit.limitMs)} ms limit`;
+}
+
+export class DownloadLimitError extends ResolverError {
+  readonly limit: DownloadLimit;
+
+  /** @param limit Which bound was hit, and how much of it. */
+  constructor(limit: DownloadLimit) {
+    super(`the download was stopped: ${describeLimit(limit)}`);
+    this.name = "DownloadLimitError";
+    this.limit = limit;
   }
 }
 
