@@ -194,14 +194,22 @@ function blockers(project: TsProject): readonly TsCompileProblem[] {
  * TypeScript follows an `import` of a linked project into its sources, so a
  * program that left them out would report a module that builds locally as
  * missing, and a type error inside the linked project would go unseen.
- * `allowJs` is the app's setting for its own files and for the linked ones
- * alike: handed over by name, a `.js` file the compiler will not read is an
- * error about the config rather than a file that is silently absent.
+ *
+ * It is one program, built from the app's config, and every file here is
+ * checked under the app's options. That is only honest because the loader
+ * refuses a linked project whose compile-relevant options differ from the app's:
+ * such a project comes back as a `project-references` problem, and the problem
+ * stops the program before it is built. `allowJs` is then the app's setting
+ * for its own files and for the linked ones alike: handed over by name, a `.js`
+ * file the compiler will not read is an error about the config rather than a
+ * file that is silently absent.
  */
 function compileRoots(project: TsProject, appDir: string): readonly string[] {
   const covered = [
     ...project.includedFiles,
-    ...project.referencedFiles.filter((file) => file.included).map((file) => file.file),
+    ...project.referencedProjects.flatMap((source) =>
+      source.files.filter((file) => file.included).map((file) => file.file),
+    ),
   ];
   return covered
     .filter((file) => project.compilerOptions.allowJs || languageOf(file) !== "javascript")

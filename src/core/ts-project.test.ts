@@ -661,7 +661,7 @@ describe("typed problems", () => {
 
     expect(project.problems.map(({ kind }) => kind)).toEqual(["project-references"]);
     expect(project.problems[0]?.reason).toContain("./packages/lib");
-    expect(project.referencedFiles).toEqual([]);
+    expect(project.referencedProjects).toEqual([]);
   });
   it.skipIf(!permissionsAreEnforced())(
     "reports an unreadable source file and keeps it in the list",
@@ -782,17 +782,23 @@ describe("a monorepo linked through project references", () => {
 
     // `beta` is what the root names, and `alpha` is what `beta` names: a chain is
     // followed all the way, so a break in either project is a break of this app.
-    expect(namesOf(project.root, project.referencedFiles)).toEqual([
-      "packages/alpha/src/index.ts",
+    // Each project comes back as its own entry, in the order the chain names it.
+    expect(project.referencedProjects.map((entry) => entry.projectDir)).toEqual([
+      "packages/beta",
+      "packages/alpha",
+    ]);
+    const sources = project.referencedProjects.flatMap((entry) => entry.files);
+    expect(namesOf(project.root, sources)).toEqual([
       "packages/beta/src/index.ts",
       "packages/beta/src/legacy.js",
+      "packages/alpha/src/index.ts",
     ]);
     // Each linked project claims its own files under its own `tsconfig.json`:
     // `allowJs` is off there, so `legacy.js` is found but not compiled.
-    expect(project.referencedFiles.map((file) => [file.file, file.included])).toEqual([
-      ["packages/alpha/src/index.ts", true],
+    expect(sources.map((file) => [file.file, file.included])).toEqual([
       ["packages/beta/src/index.ts", true],
       ["packages/beta/src/legacy.js", false],
+      ["packages/alpha/src/index.ts", true],
     ]);
     // They are not the root app's own sources: its `include` is `src`.
     expect(project.includedFiles).toEqual(["src/index.ts"]);
@@ -818,10 +824,13 @@ describe("a monorepo linked through project references", () => {
       "packages/alpha/src/index.ts": "export const alpha = 1;\n",
     });
 
-    expect(namesOf(root, loadTsProject(root).referencedFiles)).toEqual([
-      "packages/alpha/src/index.ts",
-      "packages/beta/src/index.ts",
-    ]);
+    const cyclic = loadTsProject(root);
+    expect(
+      namesOf(
+        root,
+        cyclic.referencedProjects.flatMap((entry) => entry.files),
+      ).sort(),
+    ).toEqual(["packages/alpha/src/index.ts", "packages/beta/src/index.ts"]);
   });
 
   it("leaves a project the root config already covers out of the linked list", () => {
@@ -839,7 +848,35 @@ describe("a monorepo linked through project references", () => {
 
     // One program over the app roots each file once: the root already compiles
     // `packages/beta`, so listing it as a linked project as well would name it twice.
-    expect(project.referencedFiles).toEqual([]);
+    // The project still comes back as an entry — read, with nothing left to add.
+    expect(project.referencedProjects.map((entry) => entry.files)).toEqual([[]]);
     expect(project.includedFiles).toContain("packages/beta/src/index.ts");
+  });
+
+  it("reports a linked project whose options differ from the app's", () => {
+    const root = app({
+      ...typescriptAppFixture(),
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true },
+        include: ["src"],
+        references: [{ path: "./packages/lib" }],
+      }),
+      "packages/lib/tsconfig.json": JSON.stringify({ include: ["src"] }),
+      "packages/lib/src/index.ts": "export const lib = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    // The program is built from the app's config, so the app's `strict` would
+    // stand in for the project's own. The difference is reported, not applied:
+    // the check cannot say what the project's types mean under the wrong rules.
+    const divergence = project.problems.filter((entry) => entry.kind === "project-references");
+    expect(divergence).toHaveLength(1);
+    expect(divergence[0]).toMatchObject({ file: "packages/lib/tsconfig.json" });
+    expect(divergence[0]?.reason).toContain("strict");
+    // The project is still read: its files come back, so the report can name them.
+    expect(
+      project.referencedProjects.flatMap((entry) => namesOf(project.root, entry.files)),
+    ).toEqual(["packages/lib/src/index.ts"]);
   });
 });

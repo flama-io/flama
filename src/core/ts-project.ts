@@ -23,9 +23,13 @@
  * `tsc --build` reads it: each linked project is walked in its own directory,
  * claimed by its own `tsconfig.json`, and comes back under `referencedProjects`
  * with the options it declares for itself, rather than being dropped or
- * re-rooted under the app's. A reference that cannot be read — no `tsconfig.json`
- * there, or one outside the app directory — comes back as a problem naming it, so
- * the app is never reported as checked when a linked project was not.
+ * re-rooted under the app's. Its sources are compiled under the app's options,
+ * so a linked project that declares options the app does not — the ones that
+ * change what the compiler says — comes back as a problem too, instead of being
+ * quietly checked under the wrong rules. A reference that cannot be read — no
+ * `tsconfig.json` there, or one outside the app directory — comes back as a
+ * problem naming it, so the app is never reported as checked when a linked
+ * project was not.
  *
  * Parsing only: the config is parsed, the sources are parsed, and nothing in
  * the app or in `node_modules` is run.
@@ -130,6 +134,13 @@ export interface TsCompilerOptions {
   readonly module: string | undefined;
   readonly moduleResolution: string | undefined;
   readonly jsx: string | undefined;
+  /**
+   * The libraries every file may use, as TypeScript spells them (e.g.
+   * `lib.es2022.d.ts`, `lib.dom.d.ts`), already worked out through `target`
+   * when the config names no `lib` of its own. `undefined` only when the
+   * compiler parsed no options at all.
+   */
+  readonly lib: readonly string[] | undefined;
   /** Absolute, or `undefined` when the app does not set one. */
   readonly outDir: string | undefined;
   /**
@@ -160,9 +171,12 @@ export interface TsProjectFile {
 /**
  * One project the app links to through `references`, and the sources it holds.
  *
- * The options are the project's own, not the app's: a linked project compiled
- * under what it declares for itself is judged by its own `strict`, `jsx`, `lib`
- * and the rest, so the app's settings never speak for it.
+ * The options are the project's own, as its `tsconfig.json` declares them —
+ * read, not applied: the program is built once, from the app's config, and
+ * every file in it is checked under the app's options. That is only honest
+ * because the loader reports a `project-references` problem when a linked
+ * project declares options that differ from the app's in ways that change
+ * what the compiler says, so the two never silently disagree.
  */
 export interface TsReferencedSources {
   /** Absolute path of the linked project's own `tsconfig.json`. */
@@ -308,12 +322,50 @@ function discoveredLanguage(absolutePath: string): TsSourceLanguage {
 }
 
 /**
+ * The compiler options a linked project must declare exactly as the app does,
+ * or the app's settings would stand in for the project's own.
+ *
+ * `outDir` and `rootDir` are deliberately absent: nothing is emitted, and a
+ * linked file sitting outside the app's `rootDir` makes TypeScript refuse the
+ * program outright, which comes back as a problem rather than a verdict.
+ * Everything else here changes what the compiler says about a file, so a
+ * difference is reported instead of guessed at.
+ */
+const LINKED_OPTIONS_TO_COMPARE = [
+  "strict",
+  "allowJs",
+  "checkJs",
+  "verbatimModuleSyntax",
+  "target",
+  "module",
+  "moduleResolution",
+  "jsx",
+  "lib",
+  "baseUrl",
+  "paths",
+] as const satisfies readonly (keyof TsCompilerOptions)[];
+
+/** The names of the options `linked` declares differently than `app` does. */
+function divergentOptions(app: TsCompilerOptions, linked: TsCompilerOptions): string[] {
+  const divergent: string[] = [];
+  for (const name of LINKED_OPTIONS_TO_COMPARE) {
+    if (JSON.stringify(app[name]) !== JSON.stringify(linked[name])) divergent.push(name);
+  }
+  return divergent;
+}
+
+/**
  * The sources of the projects this app links to through `references`.
  *
  * Every one is read the way `tsc --build` would read it: the project's own
  * directory is walked with this repository's rules, and *its* `tsconfig.json`
  * says which of those files belong to it. A file the app's own config already
  * claims — a package compiled straight from the root as well — is left out here.
+ *
+ * A project whose compile-relevant options differ from the app's is reported
+ * too: its files are compiled under the app's options, and the app's are not
+ * the rules that project was written under, so the difference is a problem
+ * rather than a verdict waiting to happen.
  *
  * Each project's walk is its own: a linked project can sit in a directory the
  * app's walk never enters (`dist`, `build` and dot-directories are skipped), so
@@ -324,6 +376,7 @@ function discoveredLanguage(absolutePath: string): TsSourceLanguage {
 function referencedSourceFiles(
   appRoot: string,
   coveredByApp: ReadonlySet<string>,
+  appOptions: TsCompilerOptions,
   projects: readonly TsReferencedProject[],
 ): {
   projects: readonly TsReferencedSources[];
@@ -335,6 +388,16 @@ function referencedSourceFiles(
   for (const project of projects) {
     const directory = dirname(project.configPath);
     const projectDir = toAppPath(appRoot, directory);
+    const divergent = divergentOptions(appOptions, project.compilerOptions);
+    if (divergent.length > 0) {
+      problems.push(
+        problem(
+          "project-references",
+          toAppPath(appRoot, project.configPath),
+          `declares different compiler options than the app (${divergent.map((name) => `\`${name}\``).join(", ")}), and its sources are compiled together with the app's under the app's options, so its own would not apply — align the two configs, or run the check from the linked project's directory so that project is the app`,
+        ),
+      );
+    }
     const { files: discovered, truncated } = collectSourceFiles(directory);
     if (truncated) {
       problems.push(
@@ -461,7 +524,12 @@ export function loadTsProject(root: string, options: TsProjectOptions = {}): TsP
   }
   problems.push(...syntaxProblems(texts));
 
-  const referenced = referencedSourceFiles(appRoot, covered, read.referencedProjects);
+  const referenced = referencedSourceFiles(
+    appRoot,
+    covered,
+    read.compilerOptions,
+    read.referencedProjects,
+  );
   problems.push(...referenced.problems);
 
   return {

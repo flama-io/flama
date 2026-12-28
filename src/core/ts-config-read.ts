@@ -78,6 +78,7 @@ export const UNREADABLE_COMPILER_OPTIONS: TsCompilerOptions = {
   module: undefined,
   moduleResolution: undefined,
   jsx: undefined,
+  lib: undefined,
   outDir: undefined,
   rootDir: undefined,
   verbatimModuleSyntax: false,
@@ -228,6 +229,10 @@ function toCompilerOptions(parsed: ts.ParsedCommandLine, configDir: string): TsC
     module: enumName(ts.ModuleKind, options.module),
     moduleResolution: enumName(ts.ModuleResolutionKind, options.moduleResolution),
     jsx: enumName(ts.JsxEmit, options.jsx),
+    // Parsed, so already worked out through `target` when the config names no
+    // `lib` of its own: two configs whose parsed libraries differ differ in
+    // what their files may use, whatever set them.
+    lib: Array.isArray(options.lib) ? [...options.lib] : undefined,
     outDir,
     rootDir,
     verbatimModuleSyntax: options.verbatimModuleSyntax === true,

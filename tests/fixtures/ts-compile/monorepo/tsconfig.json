@@ -5,11 +5,7 @@
     "moduleResolution": "NodeNext",
     "strict": true,
     "noEmit": true,
-    "types": [],
-    "baseUrl": ".",
-    "paths": {
-      "@mono/alpha": ["./packages/alpha/src/index.ts"]
-    }
+    "types": []
   },
   "include": ["src"],
   "references": [

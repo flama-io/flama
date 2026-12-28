@@ -24,10 +24,11 @@ import {
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -62,13 +63,24 @@ const timedOutRun: RunResult = { exitCode: null, timedOut: true, crashed: false,
 /** Which package versions each side ends up with. */
 type Sides = Readonly<Record<"base" | "pr", Record<string, string>>>;
 
+/** A workspace link the stub install creates, the way `npm ci` would. */
+interface WorkspaceLink {
+  readonly name: string;
+  /** Where the package lives, relative to the app's directory. */
+  readonly target: string;
+}
+
 /**
  * A stub install that copies the fixture packages into whichever copy it was
- * handed, so the two sides differ in what they resolved.
+ * handed, so the two sides differ in what they resolved. `links` are the
+ * workspace packages, linked into `node_modules` as a real install would link
+ * them — a monorepo package resolves its siblings through that link, not
+ * through a `paths` entry in the app's config.
  */
 function installer(
   sides: Sides,
   behaviour: { base?: RunResult; pr?: RunResult } = {},
+  links: readonly WorkspaceLink[] = [],
 ): CommandRunner {
   return async (request) => {
     const side = basename(request.cwd) === "base" ? "base" : "pr";
@@ -79,6 +91,14 @@ function installer(
       cpSync(join(FIXTURES, `${name}-${version}`), join(request.cwd, "node_modules", name), {
         recursive: true,
       });
+    }
+    for (const link of links) {
+      const parent = join(request.cwd, "node_modules", dirname(link.name));
+      mkdirSync(parent, { recursive: true });
+      symlinkSync(
+        relative(parent, join(request.cwd, link.target)),
+        join(parent, basename(link.name)),
+      );
     }
     return okRun;
   };
@@ -128,7 +148,11 @@ function workingTree(dependencies: readonly string[]): string {
 /**
  * A throwaway working tree holding a monorepo: a root app over `src` whose
  * `tsconfig.json` links `packages/beta`, and `packages/beta` links `packages/alpha`
- * in its turn. `widget` is what the linked packages import.
+ * in its turn. `widget` is what the linked packages import. `@mono/alpha` is
+ * linked into `node_modules` by the stub install, the way a workspace install
+ * would, and `alpha`'s `package.json` points `types` and `main` at its sources
+ * in place of build output, so the app resolves it the way a real workspace
+ * would — not through a `paths` entry in the app's config.
  */
 function monorepoTree(): string {
   const tree = mkdtempSync(join(tmpdir(), "flama-type-compile-monorepo-"));
@@ -141,6 +165,7 @@ function monorepoTree(): string {
         name: "ts-compile-fixture-monorepo",
         version: "1.0.0",
         private: true,
+        workspaces: ["packages/*"],
         dependencies: { widget: "^1.0.0" },
       },
       null,
@@ -174,9 +199,10 @@ function shared(options: {
   readonly changed?: readonly string[];
   readonly behaviour?: { base?: RunResult; pr?: RunResult };
   readonly baseLockfile?: GitOutcome<string>;
+  readonly links?: readonly WorkspaceLink[];
 }) {
   return {
-    runCommand: installer(options.sides, options.behaviour),
+    runCommand: installer(options.sides, options.behaviour, options.links),
     readChangedPackages: async (): Promise<ChangedPackagesResult> => ({
       outcome: "compared" as const,
       lockfileVersion: 3 as const,
@@ -558,6 +584,7 @@ describe("the compile check on a monorepo linked through project references", ()
     const options = shared({
       sides: { base: { widget: "v1" }, pr: { widget: "v2" } },
       packages: ["widget"],
+      links: [{ name: "@mono/alpha", target: "packages/alpha" }],
     });
 
     const result = await runTypeCompileCheck(contextFor(tree), options);
@@ -589,6 +616,45 @@ describe("the compile check on a monorepo linked through project references", ()
     expect(result.status).toBe("unknown");
     expect(result.evidence + result.reasons?.join(" ")).toContain("packages/beta/tsconfig.json");
     expect(result.evidence + result.reasons?.join(" ")).toContain("../alpha");
+    expect(result.findings ?? []).toEqual([]);
+  });
+
+  it("is unknown when a linked project's options differ from the app's", async () => {
+    const tree = monorepoTree();
+    // `packages/beta` keeps every option the app declares but drops `strict`.
+    // Its sources are compiled under the app's options, and the app's strictness
+    // is not the rules beta was written under: the check must not guess what
+    // beta's types mean, and say so instead.
+    writeFileSync(
+      join(tree, "packages", "beta", "tsconfig.json"),
+      `${JSON.stringify(
+        {
+          compilerOptions: {
+            target: "ES2022",
+            module: "NodeNext",
+            moduleResolution: "NodeNext",
+            noEmit: true,
+            types: [],
+          },
+          include: ["src"],
+          references: [{ path: "../alpha" }],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+    const options = shared({
+      sides: sameSides("v1"),
+      packages: ["widget"],
+      links: [{ name: "@mono/alpha", target: "packages/alpha" }],
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    expect(result.status).toBe("unknown");
+    const reasons = result.evidence + result.reasons?.join(" ");
+    expect(reasons).toContain("packages/beta/tsconfig.json");
+    expect(reasons).toContain("strict");
     expect(result.findings ?? []).toEqual([]);
   });
 });
