@@ -30,8 +30,8 @@ describe("package metadata", () => {
     expect(pkg["bin"]).toEqual({ flama: "dist/cli.js" });
   });
 
-  it("publishes dist/, README.md and LICENSE via the files array", () => {
-    expect(pkg["files"]).toEqual(["dist", "README.md", "LICENSE"]);
+  it("publishes dist/, helpers/, README.md and LICENSE via the files array", () => {
+    expect(pkg["files"]).toEqual(["dist", "helpers", "README.md", "LICENSE"]);
   });
 
   it("does not declare itself as a dependency", () => {

@@ -88,7 +88,8 @@ export interface PackageChange {
 export type ChangedPackagesResult =
   | {
       readonly outcome: "compared";
-      readonly lockfileVersion: 2 | 3;
+      /** As the lockfile writes it; every package manager counts in its own way. */
+      readonly lockfileVersion: number | string;
       readonly changes: readonly PackageChange[];
     }
   | {

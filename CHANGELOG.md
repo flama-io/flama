@@ -6,6 +6,8 @@ breaking changes.
 
 ## Unreleased
 
+- Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
+  facts about code. No check uses it yet. See [Adding an ecosystem](docs/adding-an-ecosystem.md).
 - `app-usage` reads the project's source files once per pull request instead of once per package. In a
   project with 3,177 source files that was about 10 seconds for every changed package.
 - When `build-test` fails and the pull request changes several packages, the report now says that they
