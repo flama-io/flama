@@ -11,16 +11,19 @@
  * path is walked, rather than trusted from the manifest.
  */
 
+import { InvalidPackageNameError } from "./resolver-errors.js";
+
 /** npm refuses names longer than this. */
 const MAX_NAME_LENGTH = 214;
 
 /**
- * The shape npm's own name validator accepts: lowercase letters, digits and
- * `-._~`, an optional `@scope/` prefix, and no `.`/`_` in front of anything.
- * The first character of each part is deliberately narrow, which is what
- * refuses `../evil`, `..`, `.hidden` and `_private` without a special case.
+ * The shapes npm's own name validator accepts: a bare name, or a name under an
+ * `@scope/`. Lowercase letters, digits and `-._~`, and no `.`/`_` in front of
+ * anything. The first character of each part is deliberately narrow, which is
+ * what refuses `../evil`, `..`, `.hidden` and `_private` without a special case;
+ * the two patterns are kept apart so an unscoped name can never carry a `/`.
  */
-const NAME_PATTERN = /^[a-z0-9-~][a-z0-9-._~]*(\/[a-z0-9-~][a-z0-9-._~]*)?$/;
+const NAME_PATTERN = /^[a-z0-9-~][a-z0-9-._~]*$/;
 const SCOPED_NAME_PATTERN = /^@[a-z0-9-~][a-z0-9-._~]*\/[a-z0-9-~][a-z0-9-._~]*$/;
 
 /**
@@ -41,8 +44,6 @@ export function invalidPackageNameReason(name: string): string | undefined {
   }
   return undefined;
 }
-
-import { InvalidPackageNameError } from "./resolver-errors.js";
 
 /**
  * Refuses a name that is not a package name.

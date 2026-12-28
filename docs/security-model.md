@@ -138,16 +138,19 @@ check-trust.ts` fetches the packument and turns the findings into one result. `t
   path (`../`, a query, a control character) never leaves the process; `readBoundedBody` in
   `src/core/download-limits.ts` reads every registry body in chunks and stops at
   `DEFAULT_MAX_DOWNLOAD_BYTES` (64 MiB) counting what arrived rather than what `content-length`
-  claims, and `createDownloadDeadline` gives one download — a packument followed by an archive —
-  an overall `DEFAULT_DOWNLOAD_DEADLINE_MS` (30 s) whose abort cuts the body stream underneath a
-  pending read. Both limits reach the limits as `DownloadLimitError` kinds `size` and `deadline`, and
+  claims, and `createDownloadDeadline` gives one download — a packument followed by the archive that
+  follows it — one `DEFAULT_DOWNLOAD_DEADLINE_MS` (30 s), created before the first request and shared
+  by both, whose abort cuts the body stream underneath a pending read. The time bound is per
+  *download*: a check that reads two versions, or the trust check reading a packument of its own,
+  spends one budget per download and can therefore run for several multiples of 30 s. Both limits
+  reach the limits as `DownloadLimitError` kinds `size` and `deadline`, and
   neither is a pass nor retryable: `registryFailureReason` in `src/core/analyzer.ts` turns them into
   an `unknown` verification result that names the limit. `VerifyOptions.maxDownloadBytes` and
   `VerifyOptions.downloadDeadlineMs` let a caller tighten either bound. Tests: `hostile registries`
   and the download-limit blocks in `src/core/download-limits.test.ts` and
-  `src/core/analyzer-registry.test.ts`, which cover an endless response, a slow response, an
-  oversized archive and an invalid package name against the local fake registry in
-  `src/core/fake-registry.ts`.)_
+  `src/core/analyzer-registry.test.ts`, which cover an endless response, a slow response, two slow
+  responses under one shared budget, an oversized archive and an invalid package name against the
+  local fake registry in `src/core/fake-registry.ts`.)_
 - **Silent by default.** No telemetry, no analytics, no update checks, no "phone home" beacon.
   _(Implemented: the only outbound requests are the documented registry `GET`s of [Network requests](#network-requests).)_
 - **Policy is read from the base ref, never from the PR.** The policy that
@@ -225,7 +228,10 @@ fenced in:
   download itself is bounded — 64 MiB per body, 30 s per download, and a name that fails the npm
   rules is refused before a request is made (_Bounded inputs_ above) — but the analysis of a
   well-formed, in-bounds response still costs whatever parsing it costs, so a hostile package can
-  make the machine work hard inside those bounds.
+  make the machine work hard inside those bounds. The 64 MiB cap is a cap on the wire: it says
+  nothing about how far an archive expands once it is unpacked, and nothing bounds the expanded size.
+  The bound is also per download rather than per check, so a run that reads several packages can be
+  slow for several times 30 s.
 - Static surface comparison cannot see behavior, so a verdict of "safe" is not a promise. See [What Flama does and does not protect against](#what-flama-does-and-does-not-protect-against).
 
 ---

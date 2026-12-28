@@ -153,6 +153,52 @@ describe("very slow registry responses", () => {
     expect(error).toBe(deadline.reason);
     deadline.cancel();
   });
+
+  /**
+   * A download is a packument *and* an archive, and each response on the way is
+   * polite here: it finishes, and it finishes inside any per-request timeout. A
+   * deadline built per request would therefore never fire — only one deadline
+   * covering both responses does.
+   */
+  it("spends one budget on a download whose two responses are each slow", async () => {
+    await registry.addVersion("two-slow-responses", {
+      version: "1.0.0",
+      files: { "index.js": "" },
+    });
+    // One response takes about 5 * 150 ms; the budget sits between one response
+    // and the two that follow each other.
+    const dribble = { intervalMs: 150, chunks: 5 };
+    const budgetMs = 1000;
+    // The archive's override is registered first: the lookup takes the first
+    // matching prefix, and the packument's prefix also matches the archive's
+    // path, so the wider one has to come second.
+    registry.overridePath("/two-slow-responses/-/", { status: 200, body: "nope", dribble });
+    const packument = await fetchPackument("two-slow-responses", options());
+    registry.overridePath("/two-slow-responses", {
+      status: 200,
+      body: JSON.stringify(packument),
+      dribble,
+    });
+
+    const startedAt = Date.now();
+    const error = await fetchPackageTarball("two-slow-responses", "1.0.0", {
+      ...options(),
+      // The per-request timeout must not be what stops this: every response
+      // finishes well inside it.
+      timeoutMs: 60_000,
+      downloadDeadlineMs: budgetMs,
+    }).then(
+      () => undefined,
+      (thrown: unknown) => thrown,
+    );
+    const elapsedMs = Date.now() - startedAt;
+
+    expect(error).toBeInstanceOf(DownloadLimitError);
+    expect((error as DownloadLimitError).limit).toEqual({ kind: "deadline", limitMs: budgetMs });
+    // The whole download ended inside one budget. A client that started a fresh
+    // one for the archive would have run past the second and a half.
+    expect(elapsedMs).toBeLessThan(budgetMs + 250);
+  });
 });
 
 describe("oversized downloads", () => {
@@ -192,7 +238,7 @@ describe("oversized downloads", () => {
 });
 
 describe("package names", () => {
-  const invalid = ["../evil", "..", ".hidden", "", "a/b/c", "PAD", "pkg name", "@bad/Name"];
+  const invalid = ["../evil", "..", ".hidden", "", "a/b", "a/b/c", "PAD", "pkg name", "@bad/Name"];
 
   for (const name of invalid) {
     it(`refuses ${JSON.stringify(name)} before any request is made`, async () => {

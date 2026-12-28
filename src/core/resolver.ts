@@ -174,9 +174,10 @@ export interface ResolverOptions {
    */
   readonly maxDownloadBytes?: number;
   /**
-   * Overall time budget for one package download, in milliseconds: the
-   * packument and the archive share it. Defaults to
-   * {@link DEFAULT_DOWNLOAD_DEADLINE_MS}.
+   * Overall time budget for one package download, in milliseconds: that
+   * package's packument and its archive share it. Defaults to
+   * {@link DEFAULT_DOWNLOAD_DEADLINE_MS}. Each further download — another
+   * version, the trust check's packument — gets a budget of its own.
    */
   readonly downloadDeadlineMs?: number;
   /** Cache directory override; falls back to `FLAMA_CACHE_DIR`. */
@@ -521,6 +522,10 @@ function assertIntegrity(
  * - a cached tarball is re-hashed against the hash it was stored with before it
  *   is used, and a cached file that fails that check is dropped and re-fetched.
  *
+ * One time budget covers the whole download — the packument that names the
+ * archive and the archive itself — because a registry that stays just under a
+ * bound per response would otherwise spend a fresh budget on every request.
+ *
  * @throws {InvalidPackageNameError} When the name is not a package name.
  * @throws {PackageNotFoundError} When the package does not exist.
  * @throws {VersionNotFoundError} When the version is not published.
@@ -550,7 +555,9 @@ export async function fetchPackageTarball(
       return cached;
     }
 
-    const packument = await fetchPackument(name, options);
+    // The packument is read under the same deadline as the archive: one package
+    // download is both requests, and each must not start a budget of its own.
+    const packument = await readPackument(name, options, deadline);
     // Exact version first, then dist-tags (e.g. "latest") as a convenience.
     const entry = packument.versions[version] ?? resolveByDistTag(packument, version);
     const tarballUrl = entry?.dist?.tarball;

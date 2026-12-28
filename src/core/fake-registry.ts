@@ -13,7 +13,10 @@
  *   can be exercised on demand;
  * - responses that never usefully finish ({@link HostileMode}), because a client
  *   that only ever meets cooperative registries has never been tested against a
- *   byte cap or a deadline.
+ *   byte cap or a deadline;
+ * - and overrides that answer slowly but completely ({@link RouteOverride.dribble}),
+ *   because a bound that is only ever tested against a response that never ends
+ *   has never been tested against a sequence of polite ones.
  *
  * Assumptions:
  * - It binds to `127.0.0.1` on an ephemeral port: no elevated privileges, and no
@@ -86,11 +89,20 @@ export interface RegisteredVersion {
   readonly tarballUrl?: string;
 }
 
-/** A fixed response for every request whose path starts with a prefix. */
+/**
+ * A fixed response for every request whose path starts with a prefix.
+ *
+ * `dribble` sends the same body a piece at a time instead of at once, so the
+ * response *finishes* — just slowly. A download made of several such responses
+ * takes several times as long as one of them, which is the only way to see
+ * whether they share one overall budget or each start a fresh one.
+ */
 export interface RouteOverride {
   readonly status: number;
   readonly headers?: Record<string, string>;
   readonly body?: string;
+  /** Sends `body` in `chunks` pieces, `intervalMs` apart, before ending it. */
+  readonly dribble?: { readonly intervalMs: number; readonly chunks: number };
 }
 
 /**
@@ -271,9 +283,13 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
 
     const override = [...overrides.entries()].find(([prefix]) => pathname.startsWith(prefix));
     if (override !== undefined) {
-      const [, { status, headers, body }] = override;
+      const [, { status, headers, body, dribble }] = override;
       res.writeHead(status, { "content-type": "application/json", ...headers });
-      res.end(body ?? "");
+      if (dribble === undefined) {
+        res.end(body ?? "");
+        return;
+      }
+      dribbleBody(res, body ?? "", dribble);
       return;
     }
 
@@ -370,6 +386,50 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
       mode === "endless" ? 1 : 50,
     );
     // A stream must never keep the test process alive on its own.
+    timer.unref();
+    streamTimers.add(timer);
+    res.on("close", () => {
+      clearInterval(timer);
+      streamTimers.delete(timer);
+    });
+  }
+
+  /**
+   * Sends a body a piece at a time, and ends it.
+   *
+   * Every piece arrives, so nothing here looks like an attack on a single
+   * request: the response is complete and well behaved, it is only spread over
+   * time. A client that bounds a whole download and not just each request is the
+   * only one that stops it.
+   */
+  function dribbleBody(
+    res: ServerResponse,
+    body: string,
+    { intervalMs, chunks }: NonNullable<RouteOverride["dribble"]>,
+  ): void {
+    const size = Math.max(1, Math.ceil(body.length / chunks));
+    let offset = 0;
+    const timer = setInterval(() => {
+      if (res.destroyed || res.writableEnded === true) {
+        clearInterval(timer);
+        streamTimers.delete(timer);
+        return;
+      }
+      res.write(Buffer.from(body.slice(offset, offset + size)), (error) => {
+        offset += size;
+        if (error) {
+          clearInterval(timer);
+          streamTimers.delete(timer);
+          return;
+        }
+        if (offset >= body.length) {
+          clearInterval(timer);
+          streamTimers.delete(timer);
+          res.end();
+        }
+      });
+    }, intervalMs);
+    // A dribble must never keep the test process alive on its own.
     timer.unref();
     streamTimers.add(timer);
     res.on("close", () => {

@@ -12,9 +12,12 @@
  * - **size**: the body is read in chunks and stopped at
  *   {@link DEFAULT_MAX_DOWNLOAD_BYTES} rather than buffered whole, which also
  *   covers a registry that lies about `content-length`;
- * - **time**: one download — the metadata and the archive that follow each
- *   other — has an overall budget of {@link DEFAULT_DOWNLOAD_DEADLINE_MS}, and
- *   every request made inside it is aborted when that budget runs out.
+ * - **time**: one *package download* — that package's metadata and the archive
+ *   that follows it — has an overall budget of
+ *   {@link DEFAULT_DOWNLOAD_DEADLINE_MS}, and every request made inside it is
+ *   aborted when that budget runs out. The budget is per download: a check that
+ *   reads several packages, or the trust check reading a packument of its own,
+ *   spends one budget per download rather than one for the whole check.
  *
  * Hitting either limit raises a {@link DownloadLimitError}. Neither one is a
  * pass and neither one is retryable: the caller reports `unknown`.
@@ -33,9 +36,10 @@ export const DEFAULT_MAX_DOWNLOAD_BYTES = 64 * 1024 * 1024;
  * How long one package download may take in total, in milliseconds.
  *
  * The per-request timeout bounds a single attempt; this bounds the whole
- * operation, which for a tarball is a packument followed by an archive and so
- * can outlive any one request. A download that is still going when the budget
- * runs out is abandoned.
+ * download, which is a packument followed by an archive and so outlives any one
+ * request. A download that is still going when the budget runs out is abandoned.
+ * The budget is per download: a second package, or a packument the trust check
+ * reads for itself, is a new download with a new budget.
  */
 export const DEFAULT_DOWNLOAD_DEADLINE_MS = 30_000;
 
@@ -47,8 +51,6 @@ export interface DownloadDeadline {
   readonly reason: DownloadLimitError;
   /** `true` once the budget has run out. */
   expired(): boolean;
-  /** How much of the budget is left, never negative. */
-  remainingMs(): number;
   /** Stops the timer. Call it when the download is over, however it ended. */
   cancel(): void;
 }
@@ -64,7 +66,6 @@ export function createDownloadDeadline(
 ): DownloadDeadline {
   const controller = new AbortController();
   const reason = new DownloadLimitError({ kind: "deadline", limitMs });
-  const startedAt = Date.now();
   const timer = setTimeout(() => controller.abort(reason), limitMs);
   timer.unref?.();
   return {
@@ -72,9 +73,6 @@ export function createDownloadDeadline(
     reason,
     expired(): boolean {
       return controller.signal.aborted;
-    },
-    remainingMs(): number {
-      return Math.max(0, limitMs - (Date.now() - startedAt));
     },
     cancel(): void {
       clearTimeout(timer);
