@@ -107,8 +107,8 @@ Options:
                           terminal report
   --verbose               print per-step progress messages on stderr
   --lockfile <path>       lockfile to compare, relative to the repository root
-                          (default: the lockfile found in the repository:
-                          package-lock.json or pnpm-lock.yaml)
+                          (default: the first lockfile the
+                          repository has, package-lock.json before pnpm-lock.yaml)
   --registry <url>        registry to download missing versions from (default:
                           https://registry.npmjs.org)
   --record <path>         append the decision to a decision log for 'flama
@@ -134,13 +134,13 @@ Examples:
   $ flama check --base origin/main --record .flama/decisions.jsonl --pr 42
 ```
 
-| Item                | Description                                                                                                                                                                                                                                                                                                                      |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--base <ref>`      | Required. The git ref whose lockfile is the baseline. A ref the repository does not have is `inconclusive`, not `no changes`.                                                                                                                                                                                                    |
-| `--json`            | One JSON object per run on stdout: `status`, `baseRef`, `packages` (each with its `change`, `checks` and `verdict`), the pull request's `verdict`, `decision`, `reasons` and `exitCode`. Progress messages stay on stderr, so stdout parses.                                                                                     |
-| `--verbose`         | Per-step progress on stderr. The reasons behind every verdict are printed without it.                                                                                                                                                                                                                                            |
-| `--lockfile <path>` | Lockfile to compare, relative to the repository root. With no `--lockfile`, the repository decides: a `pnpm-lock.yaml` in the working tree makes the run a pnpm run, otherwise it is an npm run reading `package-lock.json`. Use it for a workspace package that has its own lockfile, or to name a lockfile Flama did not find. |
-| `--registry <url>`  | Registry the compatibility check downloads missing versions from.                                                                                                                                                                                                                                                                |
+| Item                | Description                                                                                                                                                                                                                                                                                                                                                                                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `--base <ref>`      | Required. The git ref whose lockfile is the baseline. A ref the repository does not have is `inconclusive`, not `no changes`.                                                                                                                                                                                                                                                                                |
+| `--json`            | One JSON object per run on stdout: `status`, `baseRef`, `packages` (each with its `change`, `checks` and `verdict`), the pull request's `verdict`, `decision`, `reasons` and `exitCode`. Progress messages stay on stderr, so stdout parses.                                                                                                                                                                 |
+| `--verbose`         | Per-step progress on stderr. The reasons behind every verdict are printed without it.                                                                                                                                                                                                                                                                                                                        |
+| `--lockfile <path>` | Lockfile to compare, relative to the repository root. With no `--lockfile`, the repository decides: the first lockfile found in the working tree picks the ecosystem, npm's `package-lock.json` before pnpm's `pnpm-lock.yaml`; a checkout holding both is an npm run, and with neither it is npm's too. Use it for a workspace package that has its own lockfile, or to name a lockfile Flama did not find. |
+| `--registry <url>`  | Registry the compatibility check downloads missing versions from.                                                                                                                                                                                                                                                                                                                                            |
 
 What each check does, and where it stops, is in [The checks](checks.md).
 

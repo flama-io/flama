@@ -1,4 +1,5 @@
 import { verifyUpgrade } from "./analyzer.js";
+import { categoryOf } from "./check-categories.js";
 import { installRequiredResult, needsInstall } from "./install-support.js";
 import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
 import type { SharedWork } from "./shared-work.js";
@@ -226,28 +227,6 @@ function describeChange(change: BreakingChange): string {
   return change.category === "renamed"
     ? `${change.previousName} -> ${change.newName}`
     : change.symbol;
-}
-
-/** The category a check id belongs to. */
-export function categoryOf(id: CheckId): CheckResult["category"] {
-  switch (id) {
-    case "api-surface":
-    case "app-usage":
-    case "type-compile":
-      return "compatibility";
-    case "build-test":
-      return "build-test";
-    case "reachability":
-      return "reachability";
-    case "build-output":
-      return "build-output";
-    case "coverage":
-      return "coverage";
-    case "trust":
-      return "trust";
-    case "pr-contents":
-      return "pr-contents";
-  }
 }
 
 /**

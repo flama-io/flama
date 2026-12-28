@@ -6,6 +6,14 @@ breaking changes.
 
 ## Unreleased
 
+- `pnpm-lock.yaml` is read: the changed packages come from pnpm's own lockfile, v6 (pnpm 8) and v9
+  (pnpm 9+), workspaces and peer-suffixed variants included. With no `--lockfile` the repository
+  decides which lockfile the run reads, `package-lock.json` first, and a lockfile version Flama does
+  not read makes the run `inconclusive` with the reason rather than "no changes".
+- The six checks that read the application's installed tree — `type-compile`, `app-usage`,
+  `build-test`, `reachability`, `build-output` and `coverage` — answer `unknown` in a pnpm run, with
+  the reason: Flama only knows how to install npm's tree, and will not pass or fail on a tree it did
+  not look at.
 - Fixed a false `breaking`: when a function only takes fewer arguments than before, it now counts as
   broken only if the project passes one of those arguments, or if its calls cannot be read.
 - Fixed false type errors in projects that use `paths` or `types` in `tsconfig.json`: the two copies

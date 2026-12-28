@@ -25,7 +25,7 @@
  */
 
 import type { LockfileEntry, LockfileSnapshot } from "./lockfile-snapshot.js";
-import type { Edge, Graph, PnpmLockfileVersion } from "./pnpm-lockfile-document.js";
+import type { Graph, PnpmLockfileVersion } from "./pnpm-lockfile-document.js";
 import { baseName, resolveFrom } from "./pnpm-lockfile-paths.js";
 
 /** One package, installed once however many peers resolve it. */

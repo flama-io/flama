@@ -36,12 +36,13 @@ import type { PackageChange } from "./lockfile-diff.js";
 import {
   CHECK_DEFINITIONS,
   CHECK_TIMEOUT_MS,
-  categoryOf,
   runChecks,
   type CheckContext,
   type CheckOverrides,
   type CheckRunner,
 } from "./checks.js";
+import { categoryOf } from "./check-categories.js";
+import { INSTALL_REQUIRED_CHECKS } from "./install-support.js";
 import { deriveCheckVerdict } from "./verdict.js";
 import { makeTarballFromEntries, startFakeRegistry, type FakeRegistry } from "./fake-registry.js";
 import { resetTypeCompileCache, typeCompileComparison } from "./type-compile-cache.js";
@@ -728,14 +729,20 @@ describe("checks that need an installed tree", () => {
 
   it("answers unknown, with the reason, for every install-requiring check under pnpm", async () => {
     const results = await runEcosystem("pnpm");
-    const gated = results.filter((result) => result.status === "unknown");
-    const ids = gated.map((result) => result.check);
-    expect(ids).toContain("coverage");
-    expect(ids).toContain("type-compile");
-    expect(ids).toContain("build-test");
-    for (const result of gated) {
+    const gated = results
+      .filter((result) => result.status === "unknown")
+      .map((result) => result.check);
+    // Exactly the install-requiring ones: `reachability`, `build-output` and
+    // `app-usage` are in this list because they read the app's installed tree,
+    // which only npm's install path produces.
+    expect([...gated].sort()).toEqual([...INSTALL_REQUIRED_CHECKS].sort());
+    for (const result of results.filter((entry) => entry.status === "unknown")) {
       expect(result.evidence).toContain("pnpm");
       expect(result.reasons?.length ?? 0).toBeGreaterThan(0);
+    }
+    // The registry-only checks still answer the same way under pnpm.
+    for (const id of ["api-surface", "trust", "pr-contents"] as const) {
+      expect(results.find((entry) => entry.check === id)?.status).toBe("pass");
     }
   });
 
@@ -751,7 +758,7 @@ describe("checks that need an installed tree", () => {
 
   it("leaves npm's installs alone: every check runs", async () => {
     const results = await runEcosystem("npm");
-    for (const id of ["coverage", "type-compile", "build-test"] as const) {
+    for (const id of INSTALL_REQUIRED_CHECKS) {
       const result = results.find((candidate) => candidate.check === id);
       expect(result?.status).toBe("pass");
     }
@@ -759,7 +766,7 @@ describe("checks that need an installed tree", () => {
 
   it("defaults to npm when no ecosystem is named", async () => {
     const results = await runChecks(contextFor(), {});
-    for (const id of ["coverage", "type-compile", "build-test"] as const) {
+    for (const id of INSTALL_REQUIRED_CHECKS) {
       const result = results.find((candidate) => candidate.check === id);
       // Whatever it answers, it is the check's own answer, not the install gate.
       expect(result?.evidence).not.toContain("does not install");

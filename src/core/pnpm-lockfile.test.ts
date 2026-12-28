@@ -184,6 +184,40 @@ packages:
     expect(layout.get("node_modules/vite")?.version).toBe("5.0.11");
   });
 
+  it("picks a range's own version, and the highest one when no version is its own", () => {
+    // Two halves of the same rule, pinned separately: a range that names one of
+    // two resolutions gets that one, and a range that names neither falls back
+    // to the highest resolution the lockfile does contain.
+    const document = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      lib:
+        specifier: ${"%"}
+        version: ${"%"}
+
+packages:
+
+  lib@1.0.0:
+    resolution: {integrity: sha512-aaa=}
+
+  lib@2.0.0:
+    resolution: {integrity: sha512-bbb=}
+`;
+
+    const read = (range: string): string | undefined => {
+      const result = parsed(document.replace(/%/gu, range));
+      if (!result.ok) return undefined;
+      return new Map(result.snapshot.entries).get("node_modules/lib")?.version;
+    };
+
+    expect(read("^1.0.0")).toBe("1.0.0");
+    // `^99.0.0` is satisfied by nothing here, so the fallback names the highest.
+    expect(read("^99.0.0")).toBe("2.0.0");
+  });
+
   it("refuses a lockfile version it does not read", () => {
     for (const version of [1, 4, 5, 7, 10]) {
       const result = parsePnpmLockfile(`lockfileVersion: '${version}.0'\n`);

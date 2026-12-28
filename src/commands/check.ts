@@ -59,7 +59,8 @@ import type {
   ChangedPackagesResult,
   PackageChange,
 } from "../core/lockfile-diff.js";
-import { categoryOf, type CheckContext, type CheckOverrides } from "../core/checks.js";
+import { categoryOf } from "../core/check-categories.js";
+import type { CheckContext, CheckOverrides } from "../core/checks.js";
 import { packagesForOtherMachines } from "../core/platform.js";
 import { SharedWork } from "../core/shared-work.js";
 import { ecosystemFor } from "../ecosystems/index.js";
@@ -109,7 +110,11 @@ export interface CheckFlags {
   readonly json?: boolean;
   /** Print per-step progress on stderr. */
   readonly verbose?: boolean;
-  /** Lockfile path relative to the repository root. Defaults to `package-lock.json`. */
+  /**
+   * Lockfile path relative to the repository root. Defaults to the lockfile the
+   * repository has: the ecosystem's own first one (`package-lock.json` for npm,
+   * `pnpm-lock.yaml` for pnpm).
+   */
   readonly lockfile?: string;
   /** npm registry base URL a check may download from. */
   readonly registry?: string;

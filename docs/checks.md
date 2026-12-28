@@ -37,18 +37,27 @@ than the one your CI runs on, run Flama there too.
 
 ## pnpm repositories
 
-A repository with a `pnpm-lock.yaml` is read as a pnpm repository: the changed packages come from
-that lockfile, and Flama never installs into it. The lockfile versions read are pnpm 8's v6 and
+A repository with a `pnpm-lock.yaml` and no `package-lock.json` is read as a pnpm repository: the
+changed packages come from that lockfile, and Flama never installs into it. With no `--lockfile` the
+repository decides, taking the lockfiles in registry order, so a checkout holding both is an npm run;
+`--lockfile` overrides it. The lockfile versions read are pnpm 8's v6 and
 pnpm 9+'s v9; workspaces are followed through the importers, and a dependency's peer-suffixed
 variants (`1.0.0(react@18.2.0)`) are reported once, as one package. A lockfile version Flama does
 not read makes the run `inconclusive` with the reason, not "nothing changed", and a `pnpm-lock.yaml`
 that cannot be parsed is `inconclusive` too.
 
-The `type-compile`, `build-test` and `coverage` checks need an installed tree, and Flama only knows
-how to install npm's (`npm ci`). In a pnpm repository those three answer `unknown` with the reason
-and the command to run yourself — they never pass or fail on an ecosystem they cannot install.
-Everything else — `api-surface`, `app-usage`, `reachability`, `build-output`, `trust` and
-`pr-contents` — reads the registry and the repository, and works the same.
+Which checks still answer in a pnpm repository depends on whether they need an installed
+`node_modules` tree, and Flama only knows how to install npm's (`npm ci`):
+
+- `api-surface`, `trust` and `pr-contents` read the registry, the published tarball and the
+  repository, and resolve nothing through `node_modules`. They answer the same under pnpm.
+- `type-compile`, `app-usage`, `build-test`, `reachability`, `build-output` and `coverage` read the
+  application's installed tree — `reachability` and `build-output` copy the application and `npm ci`
+  it, and `app-usage` typechecks the app and runs its own command. Under pnpm Flama does not run any
+  of them: each answers `unknown` with the reason that it needs an installed pnpm tree Flama cannot
+  install. They never pass or fail on a tree it did not look at.
+- With `--lockfile` naming a `package-lock.json` in a pnpm repository the run is npm's again, and
+  these checks run as usual — the gate follows the ecosystem the named lockfile belongs to.
 
 ## API surface
 
