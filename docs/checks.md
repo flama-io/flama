@@ -16,6 +16,50 @@ answer says `unknown` and gives the reason. It never counts as a pass.
 | `trust`        | Are the release's scripts, provenance, signatures, dependencies and age as expected? |
 | `pr-contents`  | Does the pull request change only what a dependency update may change?               |
 
+## When a run ends early
+
+A run that dies half way through still owes a report, and a check that cannot finish still owes an
+answer. The rules cover it, and the gap between what they promise and what they can guarantee is
+stated rather than hidden:
+
+- **Every check runs under a budget.** A check may take at most five minutes by default, and at most
+  the heap this machine actually gives Node minus 10% headroom — or the number `FLAMA_CHECK_MEMORY_MB`
+  names, for a container whose memory limit is far below what Node reports (see
+  [Configuration](configuration.md)). The checks that run real commands get a longer budget, because
+  they wait on a real build: `type-compile` and `build-test` 30 minutes, `reachability` 25, and
+  `build-output` and `coverage` 65. A check that crosses either limit is reported `unknown` with
+  the reason, and its JSON result carries an `overrun` field — `"timeout"` or `"memory"` — so a
+  machine reader does not have to parse the sentence. JavaScript gives no way to stop a running
+  function, and a check that reaches the runtime's own memory ceiling is aborted by the runtime,
+  which runs no handler at all; so the budget is the first line rather than the last, and a check
+  that overruns keeps running in the background with its answer never reported. A check that
+  overran its budget has not been checked, and says so.
+- **The memory budget covers flama's own process.** The watchdog samples this process's V8 heap, and
+  nothing samples or caps the memory of what a check spawns — `npm ci`, `npm test`, `tsc`, the
+  coverage run. So a memory-hungry child is bounded by that check's time limit only, and if it
+  fills the machine the kernel may kill flama outright: a `SIGKILL` or an OOM kill runs no handler,
+  so the finished answers survive in the journal file whose path was printed on stderr when the run
+  started, and the report is not printed. `FLAMA_CHECK_MEMORY_MB` is this process's heap budget, not
+  a limit on the container; bounding and sampling the children is open work.
+- **Every result is written down as it is earned.** Each check's answer is appended to a journal
+  file the moment it finishes, so a run that dies mid-way still leaves the answers of the checks
+  before it. The journal is thrown away — file and folder — when the run finishes normally, and its
+  path is printed on stderr when the run starts, because the run that would name it after a memory
+  abort is the one that died. A journal that cannot be created is not a reason to fail a run — the
+  run checks everything and prints its report, it just cannot be read back after a crash.
+- **A dying run still prints a report.** A run cut short — by an error, a `SIGTERM`, a `SIGINT`, an
+  uncaught exception or an unhandled rejection — writes a valid report before it leaves, in the shape
+  it was asked for (`--json` gives JSON, otherwise the human report), and every byte of it is
+  written unbuffered so a full pipe cannot cut it in half: a descriptor that will not take the rest
+  is waited on rather than given up on, for as long as bytes are still arriving. The report carries
+  the packages it finished, and for the rest, `unknown` with the reason it stopped, naming the check it
+  never reached for packages it never started. Unfinished checks are never counted as passes, and a
+  partial run is always `review` and always exits `2`: a half-finished run has proven nothing.
+  Some endings no handler can survive: a `SIGKILL`, a kernel OOM kill, and Node's own abort when the
+  heap runs out — which is why the journal is on disk before the run gets near the limit. A signal is
+  also only handled once the running step returns, so a long synchronous step — the type check, for
+  one — has to finish before a `SIGTERM` gets its report.
+
 ## Packages that came or went
 
 An upgrade often adds or removes packages that your dependencies need. These have no two versions to
