@@ -123,7 +123,11 @@ export function parsePnpmLockfile(raw: string): PnpmParseResult {
   try {
     graph = version === 6 ? readV6(root) : readV9(root);
   } catch (cause) {
-    return { ok: false, kind: "malformed", detail: cause instanceof Error ? cause.message : String(cause) };
+    return {
+      ok: false,
+      kind: "malformed",
+      detail: cause instanceof Error ? cause.message : String(cause),
+    };
   }
   return { ok: true, lockfileVersion: version, snapshot: walk(version, graph) };
 }
@@ -178,6 +182,11 @@ function readV6(root: Record<string, YamlValue>): Graph {
       importers.push({ dir: "", edges: own });
     }
   }
+  if (importers.length === 0) {
+    // A v6 document with no dependency map anywhere names no install layout at
+    // all; diffing it would read as "nothing changed".
+    throw new Error("the document has no `importers` and no dependency maps");
+  }
   return { packages, importers, edges };
 }
 
@@ -208,12 +217,18 @@ function readV9(root: Record<string, YamlValue>): Graph {
     if (identity === undefined) {
       continue;
     }
-    edges.set(`${identity.name}@${identity.version}`, readEdges(asObject(value) ?? {}, "version", packages));
+    edges.set(
+      `${identity.name}@${identity.version}`,
+      readEdges(asObject(value) ?? {}, "version", packages),
+    );
   }
 
   const importers: Importer[] = [];
   for (const [dir, value] of Object.entries(asObject(root["importers"]) ?? {})) {
-    importers.push({ dir: normalizeDir(dir), edges: readImporterEdges(asObject(value) ?? {}, packages) });
+    importers.push({
+      dir: normalizeDir(dir),
+      edges: readImporterEdges(asObject(value) ?? {}, packages),
+    });
   }
   if (importers.length === 0) {
     throw new Error("the `importers` map is missing");
@@ -225,7 +240,9 @@ function readV9(root: Record<string, YamlValue>): Graph {
  * The dependency maps of a package, or of a v6 importer.
  *
  * A package's map resolves to versions; a v6 importer's holds the specifiers
- * it asked for, which is why the caller says which one it is looking at.
+ * it asked for, which is why the caller says which one it is looking at. A v6
+ * declaration is written as an `{specifier, version}` pair where a v9 one is;
+ * a package's own map is always a bare string.
  */
 function readEdges(
   node: Record<string, YamlValue>,
@@ -239,21 +256,23 @@ function readEdges(
       continue;
     }
     for (const [declared, value] of Object.entries(map)) {
-      const text = textOf(value);
-      if (text === undefined) {
+      const pair = asObject(value);
+      const specifier =
+        pair === undefined
+          ? kind === "specifier"
+            ? textOf(value)
+            : undefined
+          : textOf(pair["specifier"]);
+      const version =
+        pair === undefined
+          ? kind === "version"
+            ? textOf(value)
+            : undefined
+          : textOf(pair["version"]);
+      if (specifier === undefined && version === undefined) {
         continue;
       }
-      edges.push(
-        edge(
-          declared,
-          field,
-          {
-            specifier: kind === "specifier" ? text : undefined,
-            version: kind === "version" ? text : undefined,
-          },
-          packages,
-        ),
-      );
+      edges.push(edge(declared, field, { specifier, version }, packages));
     }
   }
   return edges;
@@ -273,7 +292,12 @@ function readImporterEdges(
     for (const [declared, value] of Object.entries(map)) {
       const entry = asObject(value) ?? {};
       edges.push(
-        edge(declared, field, { specifier: textOf(entry["specifier"]), version: textOf(entry["version"]) }, packages),
+        edge(
+          declared,
+          field,
+          { specifier: textOf(entry["specifier"]), version: textOf(entry["version"]) },
+          packages,
+        ),
       );
     }
   }
@@ -293,9 +317,14 @@ function edge(
   if (link !== undefined) {
     return { declared, target: declared, id: undefined, link, dev, optional };
   }
-  const target = aliasedName(value.specifier) ?? aliasedName(declared) ?? declared;
+  // A v6 declaration of another package's instance is written as a lockfile
+  // key, `/name/version[_peer]`, which carries the name the manifest does not.
   const stated = value.version ?? value.specifier;
-  const id = stated === undefined ? undefined : resolveTarget(target, stated, packages);
+  const slashed =
+    stated !== undefined && stated.startsWith("/") ? splitSlashedKey(stated) : undefined;
+  const target = slashed?.name ?? aliasedName(value.specifier) ?? aliasedName(declared) ?? declared;
+  const version = slashed?.version ?? stated;
+  const id = version === undefined ? undefined : resolveTarget(target, version, packages);
   return { declared, target, id, link: undefined, dev, optional };
 }
 
@@ -320,7 +349,9 @@ function remoteSource(node: Record<string, YamlValue>): string | undefined {
   if (type === "git" || type === "hosted") {
     const repo = textOf(resolution["repo"]);
     const commit = textOf(resolution["commit"]);
-    return repo === undefined ? `git+${type}` : `git+${repo}${commit === undefined ? "" : `#${commit}`}`;
+    return repo === undefined
+      ? `git+${type}`
+      : `git+${repo}${commit === undefined ? "" : `#${commit}`}`;
   }
   if (type === "file" || type === "directory" || type === "local") {
     return `file:${textOf(resolution["path"]) ?? ""}`;
@@ -488,7 +519,13 @@ function collect(graph: Graph): Map<string, Instance> {
     if (existing !== undefined) {
       return existing;
     }
-    const created: Instance = { id, path: "", prod: false, directFrom: new Set(), alias: undefined };
+    const created: Instance = {
+      id,
+      path: "",
+      prod: false,
+      directFrom: new Set(),
+      alias: undefined,
+    };
     instances.set(id, created);
     return created;
   };
@@ -522,6 +559,20 @@ function collect(graph: Graph): Map<string, Instance> {
     for (const edge of graph.edges.get(id) ?? []) {
       if (edge.id !== undefined) {
         pending.push(edge.id);
+      }
+    }
+  }
+
+  // Every instance's own dependencies are installed, dev or not: a version
+  // moved inside a dev dependency's tree is still a change to report, and a v6
+  // single project declares everything under `devDependencies`, so this pass
+  // is the whole of the graph there.
+  const closure = [...instances.keys()];
+  while (closure.length > 0) {
+    const id = closure.pop()!;
+    for (const edge of graph.edges.get(id) ?? []) {
+      if (edge.id !== undefined) {
+        closure.push(reach(edge.id).id);
       }
     }
   }
@@ -594,7 +645,8 @@ function splitSlashedKey(key: string): { name: string; version: string } | undef
     return undefined;
   }
   // A scope is its own segment, so `@acme/lib` is one name and `lib` is not.
-  const name = parts.length >= 2 && parts[0]!.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
+  const name =
+    parts.length >= 2 && parts[0]!.startsWith("@") ? parts.slice(0, 2).join("/") : parts[0]!;
   return { name, version };
 }
 

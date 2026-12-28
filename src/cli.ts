@@ -146,7 +146,7 @@ Examples:
     .option("--verbose", "print per-step progress messages on stderr")
     .option(
       "--lockfile <path>",
-      "lockfile to compare, relative to the repository root (default: package-lock.json)",
+      "lockfile to compare, relative to the repository root (default: the lockfile found in the repository: package-lock.json or pnpm-lock.yaml)",
     )
     .option(
       "--registry <url>",

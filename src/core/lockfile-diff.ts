@@ -393,7 +393,8 @@ async function readBaseRefBlocker(ref: string, root: string): Promise<LockfileBl
   };
 }
 
-/** Which other package manager's lockfile the repository root holds, if any. */function otherManagerIn(root: string): readonly [string, string] | undefined {
+/** Which other package manager's lockfile the repository root holds, if any. */
+function otherManagerIn(root: string): readonly [string, string] | undefined {
   for (const candidate of OTHER_MANAGERS) {
     if (existsSync(join(root, candidate[0]))) {
       return candidate;

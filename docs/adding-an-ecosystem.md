@@ -3,8 +3,10 @@
 An ecosystem is a way of publishing and installing packages, such as npm. Flama's policy, verdicts,
 report and exit codes are shared by all of them. An ecosystem supplies the parts that differ.
 
-Today there is one, `npm`, for JavaScript and TypeScript. The interface has only been used by that
-one implementation, so expect the second to change it. Open an issue before you start.
+Today there are two: `npm` and `pnpm`, both for JavaScript and TypeScript. `pnpm` reads
+`pnpm-lock.yaml` v6 and v9, including workspaces and peer-suffixed variants, but it does not install
+yet: the checks that need an installed tree answer `unknown` with the reason. The interface has only
+been used by these implementations, so expect a third to change it. Open an issue before you start.
 
 ## The interface
 

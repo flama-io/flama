@@ -1,4 +1,5 @@
 import { verifyUpgrade } from "./analyzer.js";
+import { installRequiredResult, needsInstall } from "./install-support.js";
 import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
 import type { SharedWork } from "./shared-work.js";
 import { assessApiUse, type ApiUse } from "./api-usage.js";
@@ -22,6 +23,7 @@ import type {
   CheckId,
   CheckResult,
   CoverageReport,
+  EcosystemId,
   VerificationResult,
 } from "../types.js";
 
@@ -52,6 +54,12 @@ export interface CheckContext {
   readonly baseRef: string;
   /** Directory the checks run from. */
   readonly cwd: string;
+  /**
+   * The package ecosystem the run is about. Checks that need an installed
+   * `node_modules` tree use it to decide whether Flama can install here at all;
+   * without it the ecosystem is npm, which Flama does install.
+   */
+  readonly ecosystem?: EcosystemId;
   /** Called for progress messages, which go to stderr. */
   readonly log: (message: string) => void;
   /** npm registry base URL override, for tests and private mirrors. */
@@ -174,8 +182,17 @@ export async function runChecks(
   only?: (definition: CheckDefinition) => boolean,
 ): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
+  const ecosystem = context.ecosystem ?? "npm";
   for (const definition of CHECK_DEFINITIONS) {
     if (only !== undefined && !only(definition)) continue;
+    // A check that resolves the package through `node_modules` cannot run in an
+    // ecosystem Flama cannot install in: it says `unknown` with the reason, and
+    // never runs against a tree that is not there.
+    if (needsInstall(definition.id, ecosystem)) {
+      context.log(`checking ${definition.id}: ${definition.summary}`);
+      results.push(installRequiredResult(definition.id, ecosystem));
+      continue;
+    }
     const runner = overrides[definition.id] ?? definition.run;
     context.log(`checking ${definition.id}: ${definition.summary}`);
     results.push(

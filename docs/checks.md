@@ -35,6 +35,21 @@ Flama checks only where they come from (trust), marks them `not compared on this
 them by name. The verdict is about the packages that can be compared. If you ship to another system
 than the one your CI runs on, run Flama there too.
 
+## pnpm repositories
+
+A repository with a `pnpm-lock.yaml` is read as a pnpm repository: the changed packages come from
+that lockfile, and Flama never installs into it. The lockfile versions read are pnpm 8's v6 and
+pnpm 9+'s v9; workspaces are followed through the importers, and a dependency's peer-suffixed
+variants (`1.0.0(react@18.2.0)`) are reported once, as one package. A lockfile version Flama does
+not read makes the run `inconclusive` with the reason, not "nothing changed", and a `pnpm-lock.yaml`
+that cannot be parsed is `inconclusive` too.
+
+The `type-compile`, `build-test` and `coverage` checks need an installed tree, and Flama only knows
+how to install npm's (`npm ci`). In a pnpm repository those three answer `unknown` with the reason
+and the command to run yourself — they never pass or fail on an ecosystem they cannot install.
+Everything else — `api-surface`, `app-usage`, `reachability`, `build-output`, `trust` and
+`pr-contents` — reads the registry and the repository, and works the same.
+
 ## API surface
 
 1. **Detect the installed version.** Flama reads the version actually installed in your

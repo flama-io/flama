@@ -13,11 +13,11 @@
  * pull request is reviewed by a person, which is the honest answer.
  */
 
+import type { CheckId, CheckResult, EcosystemId } from "../types.js";
 import { categoryOf } from "./checks.js";
-import type { CheckId, CheckResult } from "../types.js";
 
 /** The ecosystem whose installs Flama knows how to run. */
-type InstallableEcosystem = "npm";
+const INSTALLABLE_ECOSYSTEMS: readonly EcosystemId[] = ["npm"];
 
 /**
  * The checks that need the tree, by id.
@@ -34,11 +34,8 @@ export const INSTALL_REQUIRED_CHECKS: readonly CheckId[] = [
 ];
 
 /** Whether a check of this id needs an installed tree in an ecosystem. */
-export function needsInstall(id: CheckId, ecosystem: string): boolean {
-  return (
-    INSTALL_REQUIRED_CHECKS.includes(id) &&
-    (ecosystem as InstallableEcosystem) !== "npm"
-  );
+export function needsInstall(id: CheckId, ecosystem: EcosystemId): boolean {
+  return INSTALL_REQUIRED_CHECKS.includes(id) && !INSTALLABLE_ECOSYSTEMS.includes(ecosystem);
 }
 
 /**
@@ -48,7 +45,7 @@ export function needsInstall(id: CheckId, ecosystem: string): boolean {
  * explanation carries. Both name the fix, because "unknown" with nothing to do
  * about it is a dead end.
  */
-export function installRequiredResult(id: CheckId, ecosystem: string): CheckResult {
+export function installRequiredResult(id: CheckId, ecosystem: EcosystemId): CheckResult {
   return {
     check: id,
     category: categoryOf(id),

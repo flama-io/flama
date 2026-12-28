@@ -715,3 +715,54 @@ async function publishWidget(registry: FakeRegistry, version: string): Promise<v
     },
   });
 }
+
+describe("checks that need an installed tree", () => {
+  /** Runs the registry with npm's behaviour as the control group. */
+  async function runEcosystem(ecosystem: "npm" | "pnpm"): Promise<CheckResult[]> {
+    const overrides: CheckOverrides = {};
+    for (const definition of CHECK_DEFINITIONS) {
+      overrides[definition.id] = passResult(definition.id);
+    }
+    return runChecks({ ...contextFor(), ecosystem }, overrides);
+  }
+
+  it("answers unknown, with the reason, for every install-requiring check under pnpm", async () => {
+    const results = await runEcosystem("pnpm");
+    const gated = results.filter((result) => result.status === "unknown");
+    const ids = gated.map((result) => result.check);
+    expect(ids).toContain("coverage");
+    expect(ids).toContain("type-compile");
+    expect(ids).toContain("build-test");
+    for (const result of gated) {
+      expect(result.evidence).toContain("pnpm");
+      expect(result.reasons?.length ?? 0).toBeGreaterThan(0);
+    }
+  });
+
+  it("never calls the runner of a check it would not install for", async () => {
+    let called = false;
+    const runner: CheckRunner = async (context) => {
+      called = true;
+      return stub("pass")(context);
+    };
+    await runChecks({ ...contextFor(), ecosystem: "pnpm" }, { coverage: runner });
+    expect(called).toBe(false);
+  });
+
+  it("leaves npm's installs alone: every check runs", async () => {
+    const results = await runEcosystem("npm");
+    for (const id of ["coverage", "type-compile", "build-test"] as const) {
+      const result = results.find((candidate) => candidate.check === id);
+      expect(result?.status).toBe("pass");
+    }
+  });
+
+  it("defaults to npm when no ecosystem is named", async () => {
+    const results = await runChecks(contextFor(), {});
+    for (const id of ["coverage", "type-compile", "build-test"] as const) {
+      const result = results.find((candidate) => candidate.check === id);
+      // Whatever it answers, it is the check's own answer, not the install gate.
+      expect(result?.evidence).not.toContain("does not install");
+    }
+  });
+});

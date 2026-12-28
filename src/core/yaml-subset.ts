@@ -21,12 +21,7 @@
 
 /** A decoded YAML value. */
 export type YamlValue =
-  | string
-  | number
-  | boolean
-  | null
-  | readonly YamlValue[]
-  | { readonly [key: string]: YamlValue };
+  string | number | boolean | null | readonly YamlValue[] | { readonly [key: string]: YamlValue };
 
 /** {@link parseYamlDocument} result. */
 export type YamlParseResult =

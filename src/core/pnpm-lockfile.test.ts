@@ -1,0 +1,252 @@
+import { describe, expect, it } from "vitest";
+
+import { diffLockfiles } from "./lockfile-diff.js";
+import { parsePnpmLockfile } from "./pnpm-lockfile.js";
+
+/** A v6 lockfile: pnpm 8 writes single projects with top-level dependency maps. */
+const V6 = `lockfileVersion: '6.0'
+
+settings:
+  autoInstallPeers: true
+
+devDependencies:
+  vite:
+    specifier: ^5.0.0
+    version: 5.0.11
+
+packages:
+
+  /@acme/lib/1.0.0_react@18.2.0:
+    resolution: {integrity: sha512-aaa=}
+    peerDependencies:
+      react: '>=18'
+
+  /left-pad/1.3.0:
+    resolution: {integrity: sha512-bbb=}
+
+  /vite/5.0.11:
+    resolution: {integrity: sha512-ccc=}
+    dependencies:
+      left-pad: /left-pad/1.3.0
+      '@acme/lib': /@acme/lib/1.0.0_react@18.2.0
+`;
+
+/** The same document with one version moved; everything else untouched. */
+const V6_NEXT = V6.replace("version: 5.0.11", "version: 5.0.12")
+  .replace("resolution: {integrity: sha512-ccc=}", "resolution: {integrity: sha512-ddd=}")
+  .replace("/vite/5.0.11:", "/vite/5.0.12:");
+
+/** A v9 lockfile: a workspace root plus one workspace package. */
+const V9 = `lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+
+importers:
+
+  .:
+    devDependencies:
+      vite:
+        specifier: ^5.0.0
+        version: 5.0.11
+
+  packages/app:
+    dependencies:
+      '@acme/lib':
+        specifier: ^1.0.0
+        version: 1.0.0(react@18.2.0)
+      left-pad:
+        specifier: ^1.3.0
+        version: 1.3.0
+
+packages:
+
+  '@acme/lib@1.0.0(react@18.2.0)':
+    resolution: {integrity: sha512-aaa=}
+    engines: {node: '>=18'}
+
+  left-pad@1.3.0:
+    resolution: {integrity: sha512-bbb=}
+
+  vite@5.0.11:
+    resolution: {integrity: sha512-ccc=}
+`;
+
+/** Parses a fixture, failing the test when the fixture itself does not parse. */
+function parsed(text: string) {
+  const result = parsePnpmLockfile(text);
+  if (!result.ok) {
+    throw new Error(`the fixture did not parse: ${JSON.stringify(result)}`);
+  }
+  return result;
+}
+
+describe("a pnpm-lock.yaml parser", () => {
+  it("reads a v6 single project into an install layout", () => {
+    const result = parsed(V6);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.lockfileVersion).toBe(6);
+    const layout = new Map(result.snapshot.entries);
+    expect([...layout.keys()].sort()).toEqual([
+      "",
+      "node_modules/@acme/lib",
+      "node_modules/left-pad",
+      "node_modules/vite",
+    ]);
+    // The root project is not a package: it declares, it is not installed.
+    expect(layout.get("")?.name).toBeUndefined();
+    expect([...(layout.get("")?.dependencies ?? [])]).toEqual(["vite"]);
+    // The root's own map is a dev one, and its transitives inherit that.
+    const vite = layout.get("node_modules/vite");
+    expect(vite?.name).toBe("vite");
+    expect(vite?.version).toBe("5.0.11");
+    expect(vite?.dev).toBe(true);
+    expect([...(vite?.dependencies ?? [])].sort()).toEqual(["@acme/lib", "left-pad"]);
+    // A slash reference resolves to the instance it names, peer suffix and all.
+    expect(layout.get("node_modules/@acme/lib")?.name).toBe("@acme/lib");
+    expect(layout.get("node_modules/@acme/lib")?.version).toBe("1.0.0");
+  });
+
+  it("reads a v9 workspace, keeping each importer's own place", () => {
+    const result = parsed(V9);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.lockfileVersion).toBe(9);
+    const layout = new Map(result.snapshot.entries);
+    expect([...layout.keys()].sort()).toEqual([
+      "",
+      "node_modules/@acme/lib",
+      "node_modules/left-pad",
+      "node_modules/vite",
+      "packages/app",
+    ]);
+    // A workspace directory is a local package: linked, and versionless.
+    const app = layout.get("packages/app");
+    expect(app?.name).toBe("app");
+    expect(app?.link).toBe(true);
+    expect([...(app?.dependencies ?? [])].sort()).toEqual(["@acme/lib", "left-pad"]);
+    // The peer-suffixed declaration lands on the one entry for that version.
+    expect(app?.dependencies.has("@acme/lib")).toBe(true);
+  });
+
+  it("collapses the peer suffixes of one version into a single entry", () => {
+    // The same version reached through different peers is one package: the
+    // change is reported once, not once per peer.
+    const withPeers = `lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    dependencies:
+      lib:
+        specifier: 1.0.0
+        version: 1.0.0(react@18.2.0)
+
+packages:
+
+  lib@1.0.0(react@18.2.0):
+    resolution: {integrity: sha512-aaa=}
+
+  lib@1.0.0(react@18.3.0):
+    resolution: {integrity: sha512-aaa=}
+`;
+    const result = parsed(withPeers);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const layout = new Map(result.snapshot.entries);
+    expect([...layout.keys()].sort()).toEqual(["", "node_modules/lib"]);
+    expect(layout.get("node_modules/lib")?.version).toBe("1.0.0");
+    expect(layout.get("node_modules/lib")?.integrity).toBe("sha512-aaa=");
+  });
+
+  it("refuses a lockfile version it does not read", () => {
+    for (const version of [1, 4, 5, 7, 10]) {
+      const result = parsePnpmLockfile(`lockfileVersion: '${version}.0'\n`);
+
+      expect(result.ok).toBe(false);
+      if (result.ok) continue;
+      expect(result.kind).toBe("unsupported-version");
+      if (result.kind !== "unsupported-version") continue;
+      expect(result.lockfileVersion).toBe(version);
+    }
+  });
+
+  it("refuses a document that is not a lockfile", () => {
+    const result = parsePnpmLockfile("lockfileVersion: 9.0\nthis line has no colon\n");
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe("malformed");
+  });
+
+  it("refuses a v6 document that names no install layout at all", () => {
+    // No `importers` and no dependency maps: nothing is declared, so a diff
+    // against it would read as "nothing changed" for the worst possible reason.
+    const result = parsePnpmLockfile(`lockfileVersion: '6.0'\n\nsettings: {}\n`);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe("malformed");
+  });
+
+  it("refuses a document that belongs to another package manager", () => {
+    const result = parsePnpmLockfile(
+      JSON.stringify({ name: "app", lockfileVersion: 3, packages: {} }),
+    );
+
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    // JSON reads as YAML: the document has no `lockfileVersion` pnpm wrote,
+    // because a v3 JSON lockfile is npm's, not pnpm's.
+    expect(result.kind).toBe("malformed");
+  });
+});
+
+describe("a pnpm change, read", () => {
+  it("reports a v6 version move as a change to that package", () => {
+    const before = parsed(V6);
+    const after = parsed(V6_NEXT);
+    if (!before.ok || !after.ok) return;
+
+    const changes = diffLockfiles(before.snapshot, after.snapshot);
+
+    const vite = changes.filter((change) => change.name === "vite");
+    expect(vite).toHaveLength(1);
+    expect(vite[0]?.fromVersion).toBe("5.0.11");
+    expect(vite[0]?.toVersion).toBe("5.0.12");
+    expect(vite[0]?.lockfilePath).toBe("node_modules/vite");
+    // The transitives moved their reference but not their instance.
+    expect(changes.map((change) => change.name)).not.toContain("@acme/lib");
+    expect(changes.map((change) => change.name)).not.toContain("left-pad");
+  });
+
+  it("says so when nothing moved", () => {
+    const before = parsed(V9);
+    const after = parsed(V9);
+    if (!before.ok || !after.ok) return;
+
+    expect(diffLockfiles(before.snapshot, after.snapshot)).toEqual([]);
+  });
+
+  it("reports a workspace member's own update, at its own path", () => {
+    const moved = V9.replace("version: 1.3.0", "version: 1.3.1").replace(
+      "left-pad@1.3.0:",
+      "left-pad@1.3.1:",
+    );
+    const before = parsed(V9);
+    const after = parsed(moved);
+    if (!before.ok || !after.ok) return;
+
+    const changes = diffLockfiles(before.snapshot, after.snapshot);
+
+    const leftPad = changes.filter((change) => change.name === "left-pad");
+    expect(leftPad).toHaveLength(1);
+    expect(leftPad[0]?.lockfilePath).toBe("node_modules/left-pad");
+    expect(leftPad[0]?.fromVersion).toBe("1.3.0");
+    expect(leftPad[0]?.toVersion).toBe("1.3.1");
+  });
+});

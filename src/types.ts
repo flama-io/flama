@@ -795,7 +795,7 @@ export interface PackageCheckReport {
 }
 
 /** The package ecosystems Flama can check. */
-export type EcosystemId = "npm";
+export type EcosystemId = "npm" | "pnpm";
 
 /**
  * What one `flama check --base <ref>` run concluded.

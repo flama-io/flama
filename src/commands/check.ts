@@ -260,12 +260,14 @@ async function checkPackage(
   change: PackageChange,
   baseRef: string,
   cwd: string,
+  ecosystem: EcosystemId,
   deps: PackageCheckDeps,
 ): Promise<PackageCheckReport> {
   const context: CheckContext = {
     change,
     baseRef,
     cwd,
+    ecosystem,
     policy: deps.policy,
     verbose: deps.verbose,
     shared: deps.shared,
@@ -487,7 +489,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   const detected = await detect({
     baseRef: flags.base,
     cwd,
-    lockfile,
+    ...(lockfile === undefined ? {} : { lockfile }),
   });
 
   if (detected.outcome === "inconclusive") {
@@ -550,7 +552,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     for (const change of detected.changes) {
       io.stderr(`checking ${change.name} (${change.kind})...\n`);
       packages.push(
-        await checkPackage(change, flags.base, cwd, {
+        await checkPackage(change, flags.base, cwd, ecosystem.id, {
           check: runChecksFor,
           checkOverrides,
           io,
