@@ -45,6 +45,7 @@ import { childEnvironment } from "./child-env.js";
 import type { RunResult } from "./build-test-classify.js";
 import type { CommandRunner } from "./build-test-spawn.js";
 import { spawnRunner } from "./build-test-spawn.js";
+import { npmCiArgs } from "./npm-ci.js";
 import { DEFAULT_COMMAND_TIMEOUT_MS, planFor } from "./build-test.js";
 import { writeWorkspaceManifests, type WorkspaceManifests } from "./workspace-manifests.js";
 import { testCommand } from "./env.js";
@@ -179,13 +180,7 @@ async function runSide(
   writeWorkspaceManifests(appDir, workspaces);
 
   const childEnv = { ...childEnvironment(env), NODE_V8_COVERAGE: coverageDir };
-  const installArgs = [
-    "ci",
-    "--ignore-scripts",
-    "--no-audit",
-    "--no-fund",
-    ...(offline ? ["--offline"] : []),
-  ];
+  const installArgs = npmCiArgs(offline);
   const install = await runCommand({
     command: "npm",
     args: installArgs,
