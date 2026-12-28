@@ -135,8 +135,11 @@ than five minutes, this check is `unknown` and the others still answer.
 
 The check reads your own `tsconfig.json` — `include`, `paths`, `extends`, `compilerOptions` — so
 import shortcuts such as `@/orders` resolve the way they do for your app, and it compiles with the
-TypeScript Flama ships rather than the one in your `node_modules`. An app it cannot answer for
-reports `inconclusive` with the reason and how to fix it, never a pass it did not earn.
+TypeScript Flama ships rather than the one in your `node_modules`. A monorepo is checked the way
+`tsc -b` builds it: every project your config links through `references` is compiled under its own
+`tsconfig.json`, its own options and its own files, and a new error is reported in the file it is in,
+naming the config that sees it. An app it cannot answer for reports `inconclusive` with the reason
+and how to fix it, never a pass it did not earn.
 
 See [`docs/typescript.md`](typescript.md) for what it checks, every reason it can come back
 `inconclusive`, real output, and the limits (Vue/Svelte components,

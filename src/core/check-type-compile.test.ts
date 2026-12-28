@@ -578,6 +578,86 @@ describe("what the check leaves behind", () => {
   });
 });
 
+/**
+ * A throwaway working tree in the shape Vite scaffolds: a root `tsconfig.json`
+ * that holds no files of its own and links two projects — `tsconfig.app.json`
+ * over the app's `src`, checked against the DOM, and `tsconfig.node.json` over
+ * `vite.config.ts`, checked against Node with `"types": []`.
+ *
+ * The two configs disagree on `lib` and `types` on purpose, the way the real one
+ * does: compiling their sources under one config instead would report both
+ * `document` and `vite.config.ts` as broken.
+ */
+function viteTree(): string {
+  const tree = mkdtempSync(join(tmpdir(), "flama-type-compile-vite-"));
+  tempDirs.push(tree);
+  const json = (value: unknown): string => `${JSON.stringify(value, null, 2)}\n`;
+  writeFileSync(
+    join(tree, "package.json"),
+    json({
+      name: "ts-compile-fixture-vite",
+      version: "1.0.0",
+      private: true,
+      type: "module",
+      dependencies: { widget: "^1.0.0" },
+    }),
+  );
+  writeFileSync(
+    join(tree, "package-lock.json"),
+    json({ name: "ts-compile-fixture-vite", lockfileVersion: 3, packages: {} }),
+  );
+  writeFileSync(
+    join(tree, "tsconfig.json"),
+    json({
+      files: [],
+      references: [{ path: "./tsconfig.app.json" }, { path: "./tsconfig.node.json" }],
+    }),
+  );
+  writeFileSync(
+    join(tree, "tsconfig.app.json"),
+    json({
+      compilerOptions: {
+        target: "ES2022",
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        lib: ["ES2022", "DOM"],
+        types: [],
+        strict: true,
+        noEmit: true,
+      },
+      include: ["src"],
+    }),
+  );
+  writeFileSync(
+    join(tree, "tsconfig.node.json"),
+    json({
+      compilerOptions: {
+        target: "ES2022",
+        module: "ESNext",
+        moduleResolution: "Bundler",
+        lib: ["ES2022"],
+        types: [],
+        strict: true,
+        noEmit: true,
+      },
+      include: ["vite.config.ts"],
+    }),
+  );
+  mkdirSync(join(tree, "src"), { recursive: true });
+  writeFileSync(
+    join(tree, "src", "main.ts"),
+    [
+      'import { render } from "widget";',
+      "",
+      "// `document` is only in this project's `lib`; the node config never sees this file.",
+      "export const label: string = render(document.title);",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(join(tree, "vite.config.ts"), 'export default { base: "/app/" };\n');
+  return tree;
+}
+
 describe("the compile check on a monorepo linked through project references", () => {
   it("names the file in the package the break is in, not the app's", async () => {
     const tree = monorepoTree();
@@ -601,6 +681,28 @@ describe("the compile check on a monorepo linked through project references", ()
     expect(reasons).toContain("widget");
   });
 
+  it("checks a Vite-shaped root as the projects it links to", async () => {
+    const tree = viteTree();
+    const options = shared({
+      sides: { base: { widget: "v1" }, pr: { widget: "v2" } },
+      packages: ["widget"],
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    // The root config holds no files, so it is not compiled; the app and the node
+    // config are, each under its own `lib` and `types`. What comes back is the
+    // one break the app config's source has, and nothing about the DOM or about
+    // `vite.config.ts` — which is what one program over both configs would say.
+    expect(result.status).toBe("fail");
+    const breaking = (result.findings ?? []).filter((found) => found.status === "breaking");
+    expect(breaking.map((found) => found.locations.join())).toEqual(["src/main.ts:4"]);
+    const reasons = breaking[0]?.reasons.join(" ") ?? "";
+    expect(reasons).toContain("widget");
+    expect(result.evidence + result.reasons?.join(" ")).not.toContain("document");
+    expect(result.findings ?? []).toEqual(breaking);
+  });
+
   it("is unknown when a linked project's config cannot be read", async () => {
     const tree = monorepoTree();
     // `packages/beta` links `../alpha`, and `alpha`'s config is gone: Flama cannot
@@ -619,12 +721,13 @@ describe("the compile check on a monorepo linked through project references", ()
     expect(result.findings ?? []).toEqual([]);
   });
 
-  it("is unknown when a linked project's options differ from the app's", async () => {
+  it("checks two packages whose options differ, each under its own", async () => {
     const tree = monorepoTree();
-    // `packages/beta` keeps every option the app declares but drops `strict`.
-    // Its sources are compiled under the app's options, and the app's strictness
-    // is not the rules beta was written under: the check must not guess what
-    // beta's types mean, and say so instead.
+    // `packages/beta` keeps the app's config but drops `strict`, and `alpha` was
+    // never asked for it either: the two projects build separately, each under
+    // the rules it declares, exactly as `tsc -b` builds them. Nothing between the
+    // two is compared — a Vite app's own root does the same, with an app config
+    // over the DOM and a node config over Node — and the break is still found.
     writeFileSync(
       join(tree, "packages", "beta", "tsconfig.json"),
       `${JSON.stringify(
@@ -644,17 +747,54 @@ describe("the compile check on a monorepo linked through project references", ()
       )}\n`,
     );
     const options = shared({
-      sides: sameSides("v1"),
+      sides: { base: { widget: "v1" }, pr: { widget: "v2" } },
       packages: ["widget"],
       links: [{ name: "@mono/alpha", target: "packages/alpha" }],
     });
 
     const result = await runTypeCompileCheck(contextFor(tree), options);
 
-    expect(result.status).toBe("unknown");
-    const reasons = result.evidence + result.reasons?.join(" ");
-    expect(reasons).toContain("packages/beta/tsconfig.json");
-    expect(reasons).toContain("strict");
-    expect(result.findings ?? []).toEqual([]);
+    expect(result.status).toBe("fail");
+    expect(result.evidence + result.reasons?.join(" ")).not.toContain(
+      "packages/beta/tsconfig.json",
+    );
+    const breaking = (result.findings ?? []).filter((found) => found.status === "breaking");
+    expect(breaking.map((found) => found.locations.join())).toEqual([
+      "packages/beta/src/index.ts:7",
+    ]);
+  });
+
+  it("fails on the break another project showed, naming the one that went unchecked", async () => {
+    const tree = monorepoTree();
+    // `packages/beta` links `../alpha` under an `extends` that is not there, so
+    // what that project compiles its sources under is unknown. The app's own
+    // projects are checked as usual, and the one that could not be read is
+    // named — unless one of them already shows a break.
+    writeFileSync(
+      join(tree, "packages", "beta", "tsconfig.json"),
+      `${JSON.stringify(
+        { extends: "./nope.json", include: ["src"], references: [{ path: "../alpha" }] },
+        null,
+        2,
+      )}\n`,
+    );
+    const options = shared({
+      sides: { base: { widget: "v1" }, pr: { widget: "v2" } },
+      packages: ["widget"],
+      links: [{ name: "@mono/alpha", target: "packages/alpha" }],
+    });
+
+    const result = await runTypeCompileCheck(contextFor(tree), options);
+
+    // The break in `packages/beta` is visible anyway, so the app is reported
+    // broken rather than unknown: a project that could not be read does not hide
+    // what another project already showed.
+    expect(result.status).toBe("fail");
+    const breaking = (result.findings ?? []).filter((found) => found.status === "breaking");
+    expect(breaking.map((found) => found.locations.join())).toEqual([
+      "packages/beta/src/index.ts:7",
+    ]);
+    // ...and the project that was left out is still named.
+    expect(result.evidence).toContain("1 project of the monorepo could not be read");
   });
 });

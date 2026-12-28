@@ -280,11 +280,19 @@ export function filesCoveredByConfig(
     ...DEFAULT_EXCLUDES,
     ...(outDir === undefined ? [] : [toAppPath(configDir, outDir)]),
   ];
-  const explicit = [...declared, ...declaredFiles];
+  // TypeScript's default `include` is every source file under the directory, and
+  // it stands in only when the config names neither `files` nor `include`: a
+  // `files` list — even an empty one — says exactly which files the project
+  // holds, and the `{ "files": [] }` root of a Vite monorepo holds none.
+  const declaresInclude = Array.isArray(rawConfig["include"]);
+  const declaresFiles = Array.isArray(rawConfig["files"]);
+  const explicit =
+    declaresInclude || declaresFiles
+      ? [...(declaresInclude ? declared : []), ...(declaresFiles ? declaredFiles : [])]
+      : undefined;
   const covered = files.filter((absolutePath) => {
     const path = toAppPath(configDir, absolutePath);
-    // TypeScript's default `include` is every source file under the directory.
-    const included = explicit.length === 0 ? true : matchesAny(explicit, path, allowJs);
+    const included = explicit === undefined ? true : matchesAny(explicit, path, allowJs);
     return included && !matchesAny(excluded, path, allowJs);
   });
   return covered;
