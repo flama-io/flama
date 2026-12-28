@@ -5,6 +5,7 @@
  * by the checks. An answer of another form than expected is refused, never guessed at.
  */
 
+import { count, flag, list, oneOf, record, text } from "./facts-form.js";
 import { askHelper, type HelperAnswer, type HelperOptions, type HelperTool } from "./helper.js";
 
 export interface DotnetFinding {
@@ -138,27 +139,6 @@ export function checkDotnetLinks(
 ): Promise<HelperAnswer<DotnetLinks>> {
   return askHelper(tool, { ...packages, question: "links" }, readLinks, options);
 }
-
-type Check = (value: unknown) => boolean;
-const text: Check = (value) => typeof value === "string";
-const count: Check = (value) => typeof value === "number";
-const flag: Check = (value) => typeof value === "boolean";
-const oneOf =
-  (...allowed: string[]): Check =>
-  (value) =>
-    allowed.some((one) => one === value);
-const list =
-  (item: Check): Check =>
-  (value) =>
-    Array.isArray(value) && value.every(item);
-const record =
-  (fields: Readonly<Record<string, Check>>): Check =>
-  (value) =>
-    typeof value === "object" &&
-    value !== null &&
-    Object.entries(fields).every(([name, check]) =>
-      check((value as Record<string, unknown>)[name]),
-    );
 
 const place = { file: text, line: count };
 const finding = record({ ...place, code: text, message: text });

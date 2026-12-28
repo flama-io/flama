@@ -39,8 +39,11 @@ helper: a small program in that language, in `helpers/<id>/`. `src/core/helper.t
   comes back as a reason, and the check says `unknown`.
 - The caller checks the form of the facts before it uses them.
 
-The Python helper needs Python 3.11 or newer and only its standard library. To add a question, write
-a function in a module next to `helpers/python/flama_helper.py` and add it to `QUESTIONS` there.
+The Python helper needs Python 3.11 or newer and only its standard library. `src/core/python-facts.ts`
+lists its questions: what an upgrade changes at each place where the project uses the package, and how
+the API of two versions differs. `library.py` reads a package, `usage.py` reads the project, and
+`compare.py` puts the two together. To add a question, write a function in `compare.py` or in a module
+next to it, and add it to `QUESTIONS` in `flama_helper.py`.
 
 The .NET helper needs the .NET SDK 8 or newer. It is published as C# source: `src/core/dotnet-sdk.ts`
 compiles it once per run with the C# compiler of the SDK, and it reads the project with that same

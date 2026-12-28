@@ -22,13 +22,24 @@ def about(job):
     return {"python": "%d.%d.%d" % tuple(sys.version_info[:3])}
 
 
+def later(question):
+    """A question from compare.py, which old versions of Python cannot parse."""
+
+    def ask(job):
+        import compare
+
+        return getattr(compare, question)(job)
+
+    return ask
+
+
 # Python's -I option leaves this folder out of the import path. Nothing but the
 # helper's own modules is in it.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # One entry for each question. A question raises ValueError with a reason that a
 # reader of the report understands when it cannot be answered.
-QUESTIONS = {"about": about}
+QUESTIONS = {"about": about, "compare": later("compare"), "surface": later("surface")}
 
 
 def answer(job):
