@@ -8,6 +8,9 @@ breaking changes.
 
 - `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
   error with exit code 2. `~` is expanded, and a folder that Flama creates is readable only by you.
+- Projects whose `tsconfig.json` links others through `references`, such as new Vite projects and
+  monorepos, are type-checked: each linked project with its own options. A linked project that cannot
+  be read is named, and the check is `unknown` unless another one shows a break.
 - A package whose types hold a namespace that exports itself, such as `postcss` 8.5.35 and `iconv-lite`
   0.7.4, can be compared again. The API check ended with "Maximum call stack size exceeded".
   Interfaces that such a namespace lists are now compared too.

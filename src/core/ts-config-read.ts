@@ -17,8 +17,8 @@
  * program is created, so no app or dependency code runs.
  */
 
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, relative, resolve, sep } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 import { ts } from "ts-morph";
 
@@ -48,7 +48,25 @@ export interface TsConfigRead {
   readonly compilerOptions: TsCompilerOptions;
   /** Absolute path of the config that was read, or `undefined` when there is none. */
   readonly configPath: string | undefined;
+  /** Every project this config's `references` reach, read the same way. */
+  readonly referencedProjects: readonly TsReferencedProject[];
   readonly problems: readonly TsProjectProblem[];
+}
+
+/**
+ * One project a config's `references` links to, read in its own right.
+ *
+ * `tsc --build` checks a linked project under its own `tsconfig.json`, and this
+ * is that other config: its directory says which of the linked project's files
+ * belong to it, and its options are the ones its own sources were written for.
+ */
+export interface TsReferencedProject {
+  /** Absolute path of the referenced project's own `tsconfig.json`. */
+  readonly configPath: string;
+  /** The path as `references` spells it. */
+  readonly reference: string;
+  readonly rawConfig: Record<string, unknown> | undefined;
+  readonly compilerOptions: TsCompilerOptions;
 }
 
 /** Compiler options of an app whose config could not be read. */
@@ -60,6 +78,7 @@ export const UNREADABLE_COMPILER_OPTIONS: TsCompilerOptions = {
   module: undefined,
   moduleResolution: undefined,
   jsx: undefined,
+  lib: undefined,
   outDir: undefined,
   rootDir: undefined,
   verbatimModuleSyntax: false,
@@ -210,6 +229,10 @@ function toCompilerOptions(parsed: ts.ParsedCommandLine, configDir: string): TsC
     module: enumName(ts.ModuleKind, options.module),
     moduleResolution: enumName(ts.ModuleResolutionKind, options.moduleResolution),
     jsx: enumName(ts.JsxEmit, options.jsx),
+    // Parsed, so already worked out through `target` when the config names no
+    // `lib` of its own: two configs whose parsed libraries differ differ in
+    // what their files may use, whatever set them.
+    lib: Array.isArray(options.lib) ? [...options.lib] : undefined,
     outDir,
     rootDir,
     verbatimModuleSyntax: options.verbatimModuleSyntax === true,
@@ -257,11 +280,19 @@ export function filesCoveredByConfig(
     ...DEFAULT_EXCLUDES,
     ...(outDir === undefined ? [] : [toAppPath(configDir, outDir)]),
   ];
-  const explicit = [...declared, ...declaredFiles];
+  // TypeScript's default `include` is every source file under the directory, and
+  // it stands in only when the config names neither `files` nor `include`: a
+  // `files` list — even an empty one — says exactly which files the project
+  // holds, and the `{ "files": [] }` root of a Vite monorepo holds none.
+  const declaresInclude = Array.isArray(rawConfig["include"]);
+  const declaresFiles = Array.isArray(rawConfig["files"]);
+  const explicit =
+    declaresInclude || declaresFiles
+      ? [...(declaresInclude ? declared : []), ...(declaresFiles ? declaredFiles : [])]
+      : undefined;
   const covered = files.filter((absolutePath) => {
     const path = toAppPath(configDir, absolutePath);
-    // TypeScript's default `include` is every source file under the directory.
-    const included = explicit.length === 0 ? true : matchesAny(explicit, path, allowJs);
+    const included = explicit === undefined ? true : matchesAny(explicit, path, allowJs);
     return included && !matchesAny(excluded, path, allowJs);
   });
   return covered;
@@ -285,6 +316,103 @@ function everyExtendsTargetReported(
   );
 }
 
+/** Whether `path` is an existing file. */
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
+/** Whether `path` sits inside `root`, the root itself included. */
+function inside(root: string, path: string): boolean {
+  const from = relative(root, path);
+  return from === "" || (!from.startsWith("..") && !isAbsolute(from));
+}
+
+/**
+ * The `tsconfig.json` a `references` entry names, or `undefined` when there is
+ * none to read.
+ *
+ * The entry is a path relative to the config that declares it, and TypeScript
+ * reads either a `tsconfig.json` inside it or the JSON file it names itself.
+ */
+function resolveReference(target: string): string | undefined {
+  if (isFile(target)) return target;
+  const nested = join(target, "tsconfig.json");
+  return isFile(nested) ? nested : undefined;
+}
+
+/** The reason a `references` entry could not be read, for a report. */
+function unreadableReference(reference: string): string {
+  return `a project reference to \`${reference}\` has no readable \`tsconfig.json\` there — Flama cannot read that project's types, so it cannot say what it makes of this app's; create it, or point \`references\` at a project that exists`;
+}
+
+/** The reason a `references` entry outside the app could not be read. */
+function outsideAppDirectory(reference: string): string {
+  return `a project reference to \`${reference}\` sits outside the app directory, where Flama compiles this directory's files only — run the check in a directory that holds both projects, so the linked one is checked with its own sources and its own errors land in its own files`;
+}
+
+/**
+ * The projects `configPath` links to, read one level deeper.
+ *
+ * The walk is depth-first and stops at a project already read, so a reference
+ * back to the app, or two projects naming the same third, is read once. A
+ * reference that cannot be read is a problem of the config that named it, and
+ * it stops there: its sources were never read, so there is nothing to say about
+ * them beyond the reason.
+ */
+function readReferences(
+  configPath: string,
+  appRoot: string,
+  rawConfig: Record<string, unknown> | undefined,
+  alreadyRead: Set<string>,
+): { projects: readonly TsReferencedProject[]; problems: readonly TsProjectProblem[] } {
+  const projects: TsReferencedProject[] = [];
+  const problems: TsProjectProblem[] = [];
+  const configDir = dirname(configPath);
+  for (const reference of projectReferences(rawConfig)) {
+    const target = resolve(configDir, reference);
+    // Where the reference points is asked before whether it can be read: a project
+    // outside the app directory is not compiled either way, and the app has to be
+    // told which of the two it is looking at.
+    if (!inside(appRoot, target)) {
+      problems.push(
+        problem(
+          "project-references",
+          toAppPath(appRoot, configPath),
+          outsideAppDirectory(reference),
+        ),
+      );
+      continue;
+    }
+    const config = resolveReference(target);
+    if (config === undefined) {
+      problems.push(
+        problem(
+          "project-references",
+          toAppPath(appRoot, configPath),
+          unreadableReference(reference),
+        ),
+      );
+      continue;
+    }
+    if (alreadyRead.has(config)) continue;
+    alreadyRead.add(config);
+    const nested = readConfig(config, appRoot, undefined, alreadyRead);
+    projects.push({
+      configPath: config,
+      reference,
+      rawConfig: nested.rawConfig,
+      compilerOptions: nested.compilerOptions,
+    });
+    projects.push(...nested.referencedProjects);
+    problems.push(...nested.problems);
+  }
+  return { projects, problems };
+}
+
 /**
  * Reads one `tsconfig.json` and reports what could not be used.
  *
@@ -297,6 +425,16 @@ export function readTsConfig(
   appRoot: string,
   text?: string,
 ): TsConfigRead {
+  return readConfig(configPath, appRoot, text, new Set());
+}
+
+/** `readTsConfig`, with the set of configs already read along the reference walk. */
+function readConfig(
+  configPath: string | undefined,
+  appRoot: string,
+  text: string | undefined,
+  alreadyRead: Set<string>,
+): TsConfigRead {
   const problems: TsProjectProblem[] = [];
   const reportedExtends = new Set<string>();
   if (configPath === undefined) {
@@ -304,9 +442,11 @@ export function readTsConfig(
       rawConfig: undefined,
       compilerOptions: UNREADABLE_COMPILER_OPTIONS,
       configPath: undefined,
+      referencedProjects: [],
       problems,
     };
   }
+  alreadyRead.add(configPath);
   const configDir = dirname(configPath);
   let raw: string;
   try {
@@ -319,6 +459,7 @@ export function readTsConfig(
       rawConfig: undefined,
       compilerOptions: UNREADABLE_COMPILER_OPTIONS,
       configPath,
+      referencedProjects: [],
       problems: [
         problem(
           "tsconfig-unreadable",
@@ -343,16 +484,8 @@ export function readTsConfig(
     );
   }
 
-  const references = projectReferences(rawConfig);
-  if (references.length > 0) {
-    problems.push(
-      problem(
-        "project-references",
-        toAppPath(appRoot, configPath),
-        `declares ${String(references.length)} project reference(s) (${references.join(", ")}); Flama loads one project at a time, so the sources of a linked project are not in this list — run it on the directory holding the tsconfig.json of the project that changed`,
-      ),
-    );
-  }
+  const references = readReferences(configPath, appRoot, rawConfig, alreadyRead);
+  problems.push(...references.problems);
 
   for (const target of extendsTargets(rawConfig)) {
     // A package name (`@tsconfig/node22/tsconfig.json`) is resolved out of
@@ -413,5 +546,11 @@ export function readTsConfig(
       );
     }
   }
-  return { rawConfig, compilerOptions, configPath, problems };
+  return {
+    rawConfig,
+    compilerOptions,
+    configPath,
+    referencedProjects: references.projects,
+    problems,
+  };
 }

@@ -19,6 +19,22 @@
  * are never the app's source — the file discovery `app-usage.ts` provides says
  * which files those are, and it is the same list used here.
  *
+ * A project that links others through tsconfig `references` is read the way
+ * `tsc --build` reads it: every project the references reach — directly, or
+ * through the projects they name in turn — comes back under `projects` with its
+ * own config, its own options and its own files, and each is compiled once under
+ * the rules it declares. The Vite layout is the everyday case: the root config
+ * is `{ "files": [], "references": [...] }` and holds no source at all, while
+ * `tsconfig.app.json` compiles the app against the DOM and `tsconfig.node.json`
+ * compiles `vite.config.ts` against Node with `"types": []`. Reading those under
+ * one config would report a wall of errors that no project has. So the projects
+ * are never compared with each other — they build separately, and what each one
+ * says about its own files is the answer.
+ *
+ * A reference that cannot be read — no `tsconfig.json` there, or one outside the
+ * app directory — comes back as a problem naming it, so the app is never
+ * reported as checked when a linked project was not.
+ *
  * Parsing only: the config is parsed, the sources are parsed, and nothing in
  * the app or in `node_modules` is run.
  */
@@ -36,6 +52,7 @@ import {
   toAppPath,
   UNREADABLE_COMPILER_OPTIONS,
   type TsConfigRead,
+  type TsReferencedProject,
 } from "./ts-config-read.js";
 
 export { type ImportResolution, resolveImport } from "./ts-import-resolution.js";
@@ -121,6 +138,13 @@ export interface TsCompilerOptions {
   readonly module: string | undefined;
   readonly moduleResolution: string | undefined;
   readonly jsx: string | undefined;
+  /**
+   * The libraries every file may use, as TypeScript spells them (e.g.
+   * `lib.es2022.d.ts`, `lib.dom.d.ts`), already worked out through `target`
+   * when the config names no `lib` of its own. `undefined` only when the
+   * compiler parsed no options at all.
+   */
+  readonly lib: readonly string[] | undefined;
   /** Absolute, or `undefined` when the app does not set one. */
   readonly outDir: string | undefined;
   /**
@@ -141,8 +165,35 @@ export interface TsProjectFile {
   readonly file: string;
   readonly absolutePath: string;
   readonly language: TsSourceLanguage;
-  /** True when the app's own `tsconfig.json` `include`/`files` covers it. */
+  /**
+   * True when the owning `tsconfig.json`'s `include`/`files` covers it: the
+   * app's for `files`, the project's for a linked project's sources.
+   */
   readonly included: boolean;
+}
+
+/**
+ * One project of the reference graph: a tsconfig, the options it declares, and
+ * the sources it holds.
+ *
+ * A project is a unit of its own, read and compiled the way `tsc --build`
+ * treats it: its own directory says which files it claims, and its own options
+ * are the rules its files were written under. A monorepo is a list of these, and
+ * the type check compiles each one separately and joins what they said.
+ */
+export interface TsProjectUnit {
+  /** Absolute path of the project's own `tsconfig.json`. */
+  readonly configPath: string;
+  /** The project's directory, app-relative, `/` separators. */
+  readonly projectDir: string;
+  /** The options the project declares for itself, `extends` applied. */
+  readonly compilerOptions: TsCompilerOptions;
+  /**
+   * Every source file found in the project's directory, each marked `included`
+   * by the project's own `tsconfig.json`. Only the included ones are compiled;
+   * the rest are here because the compiler follows an `import` into them.
+   */
+  readonly files: readonly TsProjectFile[];
 }
 
 /** An app's TypeScript project, loaded from its own `tsconfig.json`. */
@@ -158,6 +209,15 @@ export interface TsProject {
   readonly tsConfigPath: string | undefined;
   /** Every app source file, including ones the config does not include. */
   readonly files: readonly TsProjectFile[];
+  /**
+   * Every project of the reference graph: the app's own config first, then each
+   * project the `references` reach, in the order they are reached.
+   *
+   * A project appears once however many others reference it. One with no source
+   * files of its own — the `{ "files": [] }` root of a Vite monorepo — is here
+   * with an empty list: it has nothing to compile, and that is not a fault.
+   */
+  readonly projects: readonly TsProjectUnit[];
   /** The subset of `files` the config's own `include`/`files` covers. */
   readonly includedFiles: readonly string[];
   readonly compilerOptions: TsCompilerOptions;
@@ -256,6 +316,82 @@ function readSource(
 }
 
 /**
+ * The language of a file `collectSourceFiles` returned.
+ *
+ * Discovery only returns the extensions in `SOURCE_EXTENSIONS`, and every one
+ * of them is one `languageOf` knows, so the fallback never fires; it lives here
+ * once, shared by the app's own files and the linked projects', instead of being
+ * reinvented at each mapping.
+ */
+function discoveredLanguage(absolutePath: string): TsSourceLanguage {
+  return languageOf(absolutePath) ?? "typescript";
+}
+
+/**
+ * The projects this app links to through `references`.
+ *
+ * Every one is read the way `tsc --build` would read it: the project's own
+ * directory is walked with this repository's rules, and *its* `tsconfig.json`
+ * says which of those files belong to it. What that project claims is compiled
+ * under the options that project declares, and never under the app's.
+ *
+ * Each project's walk is its own: a linked project can sit in a directory the
+ * app's walk never enters (`dist`, `build` and dot-directories are skipped), so
+ * a truncated walk here is reported as a `source-tree-limit` problem of its own,
+ * naming the directory that hit the limit, rather than assumed to have been
+ * caught by the app's walk.
+ */
+function referencedUnits(
+  appRoot: string,
+  projects: readonly TsReferencedProject[],
+): {
+  units: readonly TsProjectUnit[];
+  problems: readonly TsProjectProblem[];
+} {
+  const units: TsProjectUnit[] = [];
+  const problems: TsProjectProblem[] = [];
+  for (const project of projects) {
+    const directory = dirname(project.configPath);
+    const projectDir = toAppPath(appRoot, directory);
+    const { files: discovered, truncated } = collectSourceFiles(directory);
+    if (truncated) {
+      problems.push(
+        problem(
+          "source-tree-limit",
+          projectDir,
+          `the project linked at ${projectDir} holds more source files, or larger ones, than Flama will read, so its list of sources is incomplete — take the generated files out of the tree, or raise the limit`,
+        ),
+      );
+    }
+    const covered = new Set(
+      filesCoveredByConfig(
+        discovered,
+        project.rawConfig,
+        directory,
+        project.compilerOptions.allowJs,
+        project.compilerOptions.outDir,
+      ),
+    );
+    const files: TsProjectFile[] = [];
+    for (const absolutePath of discovered) {
+      files.push({
+        file: toAppPath(appRoot, absolutePath),
+        absolutePath,
+        language: discoveredLanguage(absolutePath),
+        included: covered.has(absolutePath),
+      });
+    }
+    units.push({
+      configPath: project.configPath,
+      projectDir,
+      compilerOptions: project.compilerOptions,
+      files: files.sort((left, right) => left.file.localeCompare(right.file)),
+    });
+  }
+  return { units, problems };
+}
+
+/**
  * Reads the app's TypeScript project.
  *
  * Never throws for what is wrong with the app: a missing, unreadable, malformed
@@ -288,6 +424,7 @@ export function loadTsProject(root: string, options: TsProjectOptions = {}): TsP
       isTypeScript: false,
       tsConfigPath: undefined,
       files: [],
+      projects: [],
       includedFiles: [],
       compilerOptions: UNREADABLE_COMPILER_OPTIONS,
       problems: [],
@@ -309,6 +446,7 @@ export function loadTsProject(root: string, options: TsProjectOptions = {}): TsP
       rawConfig: undefined,
       compilerOptions: UNREADABLE_COMPILER_OPTIONS,
       configPath: undefined,
+      referencedProjects: [],
       problems: [problem("tsconfig-missing", missingPath(appRoot, missing), reason)],
     };
   }
@@ -327,7 +465,7 @@ export function loadTsProject(root: string, options: TsProjectOptions = {}): TsP
   const files: TsProjectFile[] = discovered.map((absolutePath) => ({
     file: toAppPath(appRoot, absolutePath),
     absolutePath,
-    language: languageOf(absolutePath) ?? "typescript",
+    language: discoveredLanguage(absolutePath),
     included: covered.has(absolutePath),
   }));
 
@@ -339,11 +477,22 @@ export function loadTsProject(root: string, options: TsProjectOptions = {}): TsP
   }
   problems.push(...syntaxProblems(texts));
 
+  const linked = referencedUnits(appRoot, read.referencedProjects);
+  problems.push(...linked.problems);
+
+  const self: TsProjectUnit = {
+    configPath: tsConfigPath ?? join(appRoot, "tsconfig.json"),
+    projectDir: toAppPath(appRoot, configDir) || ".",
+    compilerOptions: read.compilerOptions,
+    files,
+  };
+
   return {
     root: appRoot,
     isTypeScript: true,
     tsConfigPath,
     files,
+    projects: [self, ...linked.units],
     includedFiles: files.filter((file) => file.included).map((file) => file.file),
     compilerOptions: read.compilerOptions,
     problems: [...problems].sort(

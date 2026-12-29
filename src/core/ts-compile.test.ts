@@ -26,7 +26,12 @@ import { join, resolve } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { compileApp, openTsCompileProgram, packageNameOfFile } from "./ts-compile.js";
+import {
+  compileApp,
+  compiledSourceFiles,
+  openTsCompileProgram,
+  packageNameOfFile,
+} from "./ts-compile.js";
 import { type TsProject, loadTsProject } from "./ts-project.js";
 
 const FIXTURES = resolve(import.meta.dirname, "../../tests/fixtures/ts-compile");
@@ -163,7 +168,7 @@ describe("compileApp", () => {
 
     const outcome = compileApp({ appDir });
 
-    expect(outcome).toEqual({ status: "compiled", errors: [] });
+    expect(outcome).toEqual({ status: "compiled", errors: [], problems: [] });
   });
 
   it("reports a problem when nothing is installed, rather than clean", () => {
@@ -245,7 +250,7 @@ describe("openTsCompileProgram", () => {
     if (opened.status !== "ready") return;
     expect(opened.project.appDir).toBe(resolve(appDir));
     expect(opened.project.tsConfigPath).toBe(join(appDir, "tsconfig.json"));
-    expect(opened.project.program.getSourceFiles().length).toBeGreaterThan(0);
+    expect(compiledSourceFiles(opened.project).length).toBeGreaterThan(0);
   });
 });
 
@@ -273,7 +278,7 @@ describe("packageNameOfFile", () => {
     const project = { ...loadTsProject(original), root: copy };
     const opened = openTsCompileProgram({ appDir: copy, project });
     if (opened.status !== "ready") throw new Error("the program did not open");
-    const files = opened.project.program.getSourceFiles().map((file) => file.fileName);
+    const files = compiledSourceFiles(opened.project).map((file) => file.fileName);
     expect(files.filter((file) => file.startsWith(original))).toEqual([]);
     expect(files).toContain(join(copy, "src", "aliased.ts"));
     expect(files).toContain(join(copy, "node_modules", "@types", "ambient", "index.d.ts"));
