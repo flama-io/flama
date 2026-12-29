@@ -11,7 +11,7 @@ been used by these implementations, so expect a fourth to change it. Open an iss
 
 ### What `python` has so far
 
-The first step only, and deliberately so:
+The first steps:
 
 - `detectChanges` reads `uv.lock` and reports which packages the pull request changed, with the
   name, the version on each side, whether the project asks for it directly or reaches it through
@@ -25,8 +25,12 @@ The first step only, and deliberately so:
   commit is a change however steady its version looks. A git address is read as three things — the
   repository, the branch or tag the requirement asked for, and the commit uv resolved it to — and
   the last of those is what the reason names.
-- Every check answers `unknown` with the reason. Without a check the verdict is `inconclusive`,
-  which is the honest answer for a language nothing verifies yet.
+- `app-usage` follows each of the project's uses through the source of both versions, and
+  `api-surface` compares what they offer, and follows the other installed packages that depend on the
+  changed one in the same way (`src/core/check-python.ts`). Both get the unpacked versions
+  from a `PythonPackageSource`. Nothing downloads from PyPI yet, so they answer `unknown` for now.
+- `type-compile` passes, because Python has nothing to compile. Every other check answers `unknown`
+  with the reason, which keeps the verdict at `untested` or below.
 - The lockfile is read by the Python helper with `tomllib` (`helpers/python/uv_lock.py`). Reading
   it installs, builds and runs nothing: not the packages, not the project.
 - A package that came from git, a URL, a path or the repository's own code is not on PyPI. When the
@@ -87,7 +91,8 @@ helper: a small program in that language, in `helpers/<id>/`. `src/core/helper.t
 
 The Python helper needs Python 3.11 or newer and only its standard library. `src/core/python-facts.ts`
 lists its questions: what an upgrade changes at each place where the project uses the package, and how
-the API of two versions differs. `library.py` reads a package, `usage.py` reads the project, and
+the API of two versions differs. `library.py` reads a package, `usage.py` reads the project, `unchanged.py`
+tells whether a call that cannot be followed is defined the same in both versions, and
 `compare.py` puts the two together. `uv_lock.py` reads a `uv.lock` with `tomllib`, for the questions in
 `src/core/uv-lock-*.ts`. To add a question, write a function in `compare.py` or in a module
 next to it, and add it to `QUESTIONS` in `flama_helper.py`.
