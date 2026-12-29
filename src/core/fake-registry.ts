@@ -52,7 +52,7 @@ export interface RegisteredVersion {
   readonly servedBytes?: Uint8Array;
   /**
    * Publish timestamp of this version, as the real packument's `time` map carries
-   * it. Read by the trust check's minimum-release-age rule; omit it to publish a
+   * it. Omit it to publish a
    * packument with no timestamp at all (the check must then report `unknown`).
    */
   readonly publishedAt?: string;
@@ -70,7 +70,7 @@ export interface RegisteredVersion {
   readonly attestations?: { readonly provenance?: { readonly bundleUrl?: string } };
   /**
    * `dependencies` of this version, as the registry publishes them in the version
-   * manifest. Read by the trust check's new-dependency rule; omit it for a version
+   * manifest. Omit it for a version
    * with none.
    */
   readonly dependencies?: Readonly<Record<string, string>>;
@@ -82,7 +82,7 @@ export interface RegisteredVersion {
   readonly scripts?: Readonly<Record<string, string>>;
   /**
    * `dist.tarball` to publish instead of the URL the fake registry serves from.
-   * For the trust check's "changed package source" case: a release whose download
+   * A release whose download
    * points somewhere other than the configured registry. The check reads this
    * URL as text and never fetches it.
    */
@@ -306,7 +306,7 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
             latest: registered.at(-1)?.version ?? "0.0.0",
           },
           // The real full packument carries a `time` map; a packument with none
-          // is the "no release date published" case the trust check has to see.
+          // is the "no release date published" case a reader has to handle.
           ...(Object.keys(times).length === 0 ? {} : { time: times }),
           // A packument keys its versions by version string, as the real one does.
           versions: Object.fromEntries(
@@ -317,7 +317,7 @@ export async function startFakeRegistry(): Promise<FakeRegistry> {
                 version: entry.version,
                 dist: {
                   // The npm-canonical download location, which is what a real
-                  // registry publishes and what the trust check compares against.
+                  // registry publishes and what a reader compares against.
                   tarball:
                     entry.tarballUrl ??
                     `${baseUrl()}/${encodeURIComponent(name)}/-/${name}-${entry.version}.tgz`,

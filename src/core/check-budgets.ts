@@ -22,8 +22,8 @@
  *
  * The memory budget covers this process and nothing else. The sampler reads
  * `process.memoryUsage().heapUsed`, which is flama's own V8 heap; the memory the
- * checks that do the heavy lifting actually spend — the `npm ci`, `npm test`,
- * `tsc` and coverage runs they spawn — is neither sampled nor capped, so a
+ * checks that do the heavy lifting actually spend — the `npm ci`
+ * and compiler runs they spawn — is neither sampled nor capped, so a
  * memory-hungry child is bounded only by that check's time limit. A child that
  * fills the machine can have flama OOM-killed by the kernel, with no handler
  * running: what survives is the journal named on stderr when the run started, and

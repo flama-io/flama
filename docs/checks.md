@@ -1,20 +1,21 @@
 # The checks
 
 `flama check` runs these checks on every package a pull request changed and your application can run. Each one answers `pass`,
-`fail` or `unknown`; the two that look for proof can also answer `differs`. A check that cannot
-answer says `unknown` and gives the reason. It never counts as a pass.
+`fail` or `unknown`. A check that cannot answer says `unknown` and gives the reason. It never counts as a pass.
 
-| Check          | Question                                                                             |
-| -------------- | ------------------------------------------------------------------------------------ |
-| `api-surface`  | Does the public API of the new version still accept what callers wrote?              |
-| `type-compile` | Does your TypeScript app compile with no new error?                                  |
-| `app-usage`    | Do your own imports of the package still work?                                       |
-| `build-test`   | Does your app still install, build, lint and type-check, and do its tests pass?      |
-| `reachability` | Can your app load any of the code that changed?                                      |
-| `build-output` | Is what you deploy identical?                                                        |
-| `coverage`     | Did your tests run the code that changed?                                            |
-| `trust`        | Are the release's scripts, provenance, signatures, dependencies and age as expected? |
-| `pr-contents`  | Does the pull request change only what a dependency update may change?               |
+| Check             | Question                                                                    |
+| ----------------- | --------------------------------------------------------------------------- |
+| `pr-contents`     | Does the pull request change only what a dependency update may change?      |
+| `install-scripts` | Does the new version add or change a script that runs when it is installed? |
+| `reachability`    | Is the code the same, or does your project use nothing that changed?        |
+| `api-surface`     | Did something you use disappear or change its signature?                    |
+| `type-compile`    | Does your TypeScript app compile with no new error?                         |
+| `app-usage`       | Do your own imports of the package still work?                              |
+
+They run in this order. When `reachability` proves that both versions contain the same code, there is
+nothing left to ask, and the checks after it do not run. Only a proof can `merge`: when code that you use
+changed and no check finds a break, the answer is `inconclusive`, and
+[a model can review it](cli.md#asking-a-model).
 
 ## When a run ends early
 
@@ -25,9 +26,7 @@ stated rather than hidden:
 - **Every check runs under a budget.** A check may take at most five minutes by default, and at most
   the heap this machine actually gives Node minus 10% headroom — or the number `FLAMA_CHECK_MEMORY_MB`
   names, for a container whose memory limit is far below what Node reports (see
-  [Configuration](configuration.md)). The checks that run real commands get a longer budget, because
-  they wait on a real build: `type-compile` and `build-test` 30 minutes, `reachability` 25, and
-  `build-output` and `coverage` 65. A check that crosses either limit is reported `unknown` with
+  [Configuration](configuration.md)). `type-compile` gets 30 minutes, because it installs and compiles. A check that crosses either limit is reported `unknown` with
   the reason, and its JSON result carries an `overrun` field — `"timeout"` or `"memory"` — so a
   machine reader does not have to parse the sentence. JavaScript gives no way to stop a running
   function, and a check that reaches the runtime's own memory ceiling is aborted by the runtime,
@@ -35,8 +34,7 @@ stated rather than hidden:
   that overruns keeps running in the background with its answer never reported. A check that
   overran its budget has not been checked, and says so.
 - **The memory budget covers flama's own process.** The watchdog samples this process's V8 heap, and
-  nothing samples or caps the memory of what a check spawns — `npm ci`, `npm test`, `tsc`, the
-  coverage run. So a memory-hungry child is bounded by that check's time limit only, and if it
+  nothing samples or caps the memory of what a check spawns: `npm ci` and the compiler. So a memory-hungry child is bounded by that check's time limit only, and if it
   fills the machine the kernel may kill flama outright: a `SIGKILL` or an OOM kill runs no handler,
   so the finished answers survive in the journal file whose path was printed on stderr when the run
   started, and the report is not printed. `FLAMA_CHECK_MEMORY_MB` is this process's heap budget, not
@@ -80,14 +78,14 @@ compare, so the checks ask something else:
 - **added:** nothing relied on an earlier version, so `api-surface` and `app-usage` pass;
 - **removed:** `breaking` if your code still imports it, with the file and line.
 
-`type-compile` compiles your project with and without the package, and `coverage` counts all of its
-code as changed. `trust` asks for a review of every new package.
+`install-scripts` asks for a review of an added package that has one. An added package is `inconclusive`,
+because there is no earlier version to compare it with.
 
 ## Packages for other machines
 
 Tools with native parts publish one package per operating system and processor, and npm installs only
 the one that fits. The others are in your lockfile but cannot be loaded or compared here. For those,
-Flama checks only where they come from (trust), marks them `not compared on this machine` and lists
+Flama checks only their install scripts, marks them `not compared on this machine` and lists
 them by name. The verdict is about the packages that can be compared. If you ship to another system
 than the one your CI runs on, run Flama there too.
 
@@ -117,13 +115,12 @@ reported as what moved and not as one package changed and another removed.
 Which checks still answer in a pnpm repository depends on whether they need an installed
 `node_modules` tree, and Flama only knows how to install npm's (`npm ci`):
 
-- `api-surface`, `trust` and `pr-contents` read the registry, the published tarball and the
+- `api-surface`, `install-scripts` and `pr-contents` read the registry, the published tarball and the
   repository, and resolve nothing through `node_modules`. They answer the same under pnpm.
-- `type-compile`, `app-usage`, `build-test`, `reachability`, `build-output` and `coverage` read the
-  application's installed tree — `reachability` and `build-output` copy the application and `npm ci`
-  it, and `app-usage` typechecks the app and runs its own command. Under pnpm Flama does not run any
-  of them: each answers `unknown` with the reason that it needs an installed pnpm tree Flama cannot
-  install. They never pass or fail on a tree it did not look at.
+- `reachability` can prove that both versions contain the same code. Who uses the package is only read
+  in npm projects.
+- `type-compile` and `app-usage` need the application's installed tree. Under pnpm they answer `unknown`
+  with that reason. They never pass or fail on a tree they did not look at.
 - With `--lockfile` naming a `package-lock.json` in a pnpm repository the run is npm's again, and
   these checks run as usual — the gate follows the ecosystem the named lockfile belongs to.
 
@@ -237,112 +234,14 @@ See [`docs/typescript.md`](typescript.md) for what it checks, every reason it ca
 `inconclusive`, real output, and the limits (Vue/Svelte components,
 compiler upgrades).
 
-## Build and test
-
-This check installs the base and the PR sides with `npm ci` in
-separate throwaway copies of the repository — your working tree is never written
-to — and runs the configured build and test commands on both under a time limit,
-with lifecycle scripts off by default (`FLAMA_ALLOWED_INSTALL_SCRIPTS` names
-the packages that may run them). A failure only on the PR side is re-run once: a
-repeat failure is `breaking`, a pass on the re-run is `inconclusive` (a flaky
-suite is not evidence in either direction). A failing base, missing tests or zero
-tests ran are `inconclusive`. The verdict is derived only from exit codes, npm's
-error code for a failed install and the outcome files Flama writes itself — never
-from test output text — and child
-processes receive an allowlisted environment with no tokens or credentials
-(`FLAMA_BUILD_COMMAND`, `FLAMA_TEST_COMMAND` and
-`FLAMA_BUILD_TEST_TIMEOUT_MS` configure it).
-
-All the packages of a pull request are installed, built and tested together, once.
-When it changes several packages and this check fails, the evidence says that it does
-not show which of them caused the failure. Testing them one at a time could need
-versions that do not fit together.
-
-An install that fails only on the PR side is `breaking` when npm says that the
-packages are the cause: peer dependencies that do not fit together (`ERESOLVE`), a
-version that does not exist (`ETARGET`) or a lockfile that does not match
-`package.json` (`EUSAGE`). Any other code, such as a lost connection, is
-`inconclusive`.
-
-When both sides install and build, the check also runs the project's own lint and
-type-check scripts on both: `lint`, `eslint`, `lint:js`, `lint:ts`, `typecheck`,
-`type-check`, `check-types`, `check:types`, `types:check`, `tsc` and `check`. One
-that passes on the base and fails twice on the PR is `breaking`. One that already
-fails on the base, keeps watching for changes or does not finish within five
-minutes is left out. This also happens when the project has no tests or its tests
-already fail, but passing scripts never replace tests.
-
-When both sides install, the check also loads each package that your source files
-import, on both sides. One that loads on the base and fails twice on the PR is
-`breaking`: `react` without the `react-dom` that fits it, for example. This works in
-projects without tests too. It only shows that the package loads. A wrong option or a
-class that is gone shows up when your code runs.
-
-Loading runs the package's code, so Flama does it without network, in a Linux network
-namespace (`unshare`). Where it cannot make one (macOS, Windows, and Linux systems that
-do not let normal users create namespaces) it loads nothing, says so in the log and
-gives the answer of the other steps.
-
-GitHub's Ubuntu runners are one of those systems. To load packages there, add this step
-before Flama. It turns off an Ubuntu protection for the rest of that job, which matters
-little on a runner that is thrown away, and more on one of your own:
-
-```yaml
-- run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-```
-
-These failures are left out, because they say
-little about the upgrade: a package that wants a browser, a bundler or the network, a
-compiled add-on, and a package whose install script was not allowed to run.
-
-## Coverage
-
-This check answers whether the application's own tests actually ran
-the code the dependency change touched: it lists every function and top-level
-unit that changed between the two versions, keeps the ones in files the
-application can reach, and runs the tests on both versions in throwaway copies
-with V8 coverage recording on — child processes included. Only the project's own
-copy of a package counts, not one that npm brings for itself. Each changed unit is
-reported as run or not run, with its file and line. An upgrade is `tested` only
-when every changed, reachable unit ran; otherwise it is `untested`, a review.
-Removed code counts as uncovered unless the _base_ test run executed it, and
-coverage that cannot be mapped — bundled, minified or transpiled builds —
-counts as uncovered too, never as a guess. And running a line is not proof it
-is right: a unit that ran had its code executed, which says nothing about its
-behaviour. A line that executes with the wrong input, or with no assertion
-after it, counts as run.
-
-Two limits worth knowing before trusting a green coverage line:
-
-- A **top-level** change is answered at module granularity. V8 records a module's
-  top level as one range over the whole file and nothing finer, so "this top-level
-  statement ran" can only be said as "this file's top level ran": the file loaded,
-  its top level executed. A function unit is answered exactly, at its own offsets.
-- The check needs both versions installed and tested, so it runs two `npm ci`
-  installs (the PR side, and the base side, which is what shows whether removed
-  code ever executed) and two test runs. All the packages of a pull request share
-  them.
-
-If a package changed but none of its changed code is in a file the application
-can reach, the check answers `unknown`, not a pass: nothing was measured about the
-change. That does not hold back a `proven` upgrade, which claims exactly that.
-
 ## Reachability
 
-This check looks for a proof that none of the changed code can run.
-It installs both sides in throwaway copies and follows every import from the
-application's entry points, by Node's resolution rules, through `node_modules`. It
-passes when both installs load the same files and each one is identical or differs
-only in comments and formatting. When the application can load changed code it
-answers `differs`, with the import path. When something cannot be followed it
-answers `unknown` and names the line: a computed `require`, `eval`, a child process,
-a native addon, a changed package with an install script or one that looks up its
-own directory at runtime. Real applications often contain one of these.
+This check looks for a proof that the upgrade cannot change what your project does. It installs nothing
+and needs no settings.
 
-Before any of that, Flama compares the two published versions of the package. When they contain the
-same code, nothing your project runs can behave differently, so the check passes without knowing your
-project: no entry points, no install, no tests, and with pnpm too. The package is then `proven`,
-whatever the other checks could not find out. Only these may differ:
+First, Flama compares the two published versions of the package. When they contain the same code, nothing
+your project runs can behave differently, so the check passes without knowing your project, with pnpm too.
+The package is then `proven`, whatever the other checks could not find out. Only these may differ:
 
 - comments and formatting in scripts and type declarations, except comments that tools act on;
 - the readme, changelog and license, source maps, and fields of `package.json` that only describe it;
@@ -353,41 +252,19 @@ not count: its behaviour can depend on the version number alone.
 
 When the code did change, Flama looks at who uses it. It reads your project's imports of the package and
 the published code of the installed packages that depend on it, and follows them into both versions. When
-none of the files they reach changed, or nothing loads the package at all, the upgrade is `proven` too,
-again without an install. The question stays open when something names the package outside an import, such
+none of the files they reach changed, or nothing loads the package at all, the upgrade is `proven` too. The question stays open when something names the package outside an import, such
 as a config file or a style sheet, when a package that uses it is not in the npm registry, or when a file
 on the way loads others by a computed name. This works for npm projects.
 
-## Build output
+## Install scripts
 
-This check looks for the other proof: that what you deploy is
-identical. It builds the base twice, to know the build reproduces itself, then the
-pull request, all at the same path, and compares every output file by hash. It also
-traces what the output still loads from `node_modules`, because an identical
-`require("express")` says nothing about express. The proof holds for the platform
-and Node version in the report. An application with no build step passes with
-nothing to compare, and reachability decides alone.
+This check reads `preinstall`, `install` and `postinstall` of both versions from the registry. A new one,
+or one whose command changed, needs a person: it runs on every machine that installs the package, and no
+comparison of the code your project uses says anything about it. An added package is judged by the scripts
+it has. When the registry cannot be read, the answer is `unknown`, which also asks for a person.
 
-### Telling both proofs about your application
-
-Reachability and build output read `.flama.json` at the base ref:
-
-```json
-{
-  "entryPoints": ["src/server.ts", "src/worker.ts"],
-  "deployedOutput": ["dist"]
-}
-```
-
-`entryPoints` must be **complete**: code started from a file it leaves out is never
-looked at. Without it the check uses `main`, `bin` and `start` scripts of the form
-`node file.js`, and answers `unknown` for any other `start` script.
-`deployedOutput` must name **everything** that is deployed, and is never guessed.
-
-`differs` (`≠` in the report) is not a failure. It means the upgrade changes what
-the application runs, as most useful upgrades do, so the tests have to decide.
-
-These two add up to five `npm ci` installs and three builds per changed package.
+Flama does not look at the age of a release, its signatures or its provenance. Dependabot, Renovate, Snyk
+and npm have settings for those.
 
 ## Pull-request contents
 

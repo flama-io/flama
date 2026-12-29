@@ -94,14 +94,14 @@ describe("an upgrade of a Python package", () => {
     expect(verdict).toBe("breaking");
   });
 
-  it("passes when every use still fits, and is never more than untested", async () => {
+  it("passes when every use still fits, and is never proves the upgrade", async () => {
     const { results, verdict } = await check(
       { "main.py": "from lib import kept\nkept(1)\n" },
       `${OLD}def more(): pass\n`,
     );
-    expect(results["app-usage"]).toMatchObject({ status: "pass", imported: true });
+    expect(results["app-usage"]).toMatchObject({ status: "pass" });
     expect(results["api-surface"]?.status).toBe("pass");
-    expect(verdict).toBe("untested");
+    expect(verdict).toBe("inconclusive");
   });
 
   it("shows a default that changed, without calling it a break", async () => {
@@ -170,7 +170,7 @@ describe("an upgrade of a Python package", () => {
     expect(broken.result?.findings?.[0]?.locations).toEqual(["web/web/__init__.py:2"]);
 
     const fine = await api({ fine: "import lib\nlib.kept(1)\n" });
-    expect(fine).toMatchObject({ verdict: "untested", result: { status: "pass" } });
+    expect(fine).toMatchObject({ verdict: "inconclusive", result: { status: "pass" } });
     expect(fine.result?.evidence).toContain("fine does not need any of that");
 
     const nobody = await api({});

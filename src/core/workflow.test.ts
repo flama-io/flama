@@ -266,14 +266,14 @@ describe("the report summariser", () => {
   });
 
   it("says the pull request is flama by the same rule as the terminal report", () => {
-    const base = { status: "compared", verdict: "tested", decision: "merge", packages: [{}] };
+    const base = { status: "compared", verdict: "proven", decision: "merge", packages: [{}] };
     const says = (extra: object): boolean =>
       runSummariser(JSON.stringify({ ...base, ...extra })).stdout.includes("This PR is flama");
 
     expect(says({})).toBe(true);
     expect(says({ decision: "review", runMode: { decisionBeforeSwitches: "merge" } })).toBe(true);
     expect(says({ decision: "review" })).toBe(false);
-    expect(says({ verdict: "untested" })).toBe(false);
+    expect(says({ verdict: "reviewed" })).toBe(false);
     expect(says({ status: "no-changes", verdict: null, packages: [] })).toBe(false);
     expect(says({ packages: [{}, { notInstallable: "another system" }] })).toBe(false);
     expect(says({ packages: [null] })).toBe(true);
@@ -313,14 +313,14 @@ describe("the report summariser", () => {
   it("exits 0 even without a summary file to append to", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "flama-nosummary-"));
     const reportFile = path.join(dir, "report.json");
-    writeFileSync(reportFile, JSON.stringify({ verdict: "tested", decision: "review" }), "utf8");
+    writeFileSync(reportFile, JSON.stringify({ verdict: "proven", decision: "review" }), "utf8");
     const script = path.join(dir, "summarise.mjs");
     writeFileSync(script, summariserSource(), "utf8");
     const stdout = execFileSync(process.execPath, [script, reportFile], {
       encoding: "utf8",
       env: { ...process.env, GITHUB_STEP_SUMMARY: "" },
     });
-    expect(stdout).toContain("Verdict: tested");
+    expect(stdout).toContain("Verdict: proven");
   });
 });
 

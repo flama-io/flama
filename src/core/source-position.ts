@@ -1,8 +1,7 @@
 /**
  * Where a position in an app's build output actually is in its source.
  *
- * A build-and-test, coverage or build-output report that names an app file has
- * to name the file a person can open. When a test runner or a bundler runs
+ * A report that names an app file has to name the file a person can open. When a test runner or a bundler runs
  * *generated* JavaScript — `lib/index.js` out of `src/index.ts` — the line the
  * report saw belongs to that generated file, and printing it as though it were
  * source sends the reader to the wrong line of a file they did not write.
@@ -35,29 +34,8 @@
  *
  * Nothing here runs the app, the build, or anything in the map.
  *
- * ## Who asks, and who does not
- *
- * Today exactly one check uses this: `app-usage` on a TypeScript app
- * (`ts-app-usage.ts`), because it is the only check that reports a position it
- * read out of the app's files — the file and line of every use of the package —
- * and a TypeScript app can leave compiled output in its tree next to the sources
- * it was read from.
- *
- * The other three checks that could run a build do not, and for a reason worth
- * writing down rather than re-deriving:
- *
- * - `build-test` (`build-test-classify.ts`) reports what its two commands did —
- *   whether the build and test run passed on both branches, or whether the
- *   failure is a flake. It has no `locations` at all: it never names a line, and
- *   a test failure is reported as the test that failed, which is what the runner
- *   named and what the app's test script names.
- * - `coverage` (`coverage-judge.ts`) attributes a coverage *number* to a package
- *   version and a run. Its answers are about the package, not about a line.
- * - `build-output` (`check-build-output.ts`) compares whole output files by hash,
- *   so it has no positions to translate.
- *
- * So there is one caller, and it is the check that reads positions. Adding a
- * second caller means adding a position to a report, not a new map reader.
+ * One check uses this: `app-usage` on a TypeScript app (`ts-app-usage.ts`), because it reports positions
+ * read out of the app's files, and a TypeScript app can leave compiled output next to its sources.
  */
 
 import { readFileSync, realpathSync, statSync } from "node:fs";

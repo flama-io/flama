@@ -3,8 +3,8 @@
 ## What does "This PR is flama" mean?
 
 In Seville, something is _flama_ when it is good: well made, a pleasure, amazing. Flama says it about
-a pull request when every changed package was compared, each one came out `proven` or `tested`, and no
-check asked for a review. It is still evidence and not a guarantee, like any other pass.
+a pull request when every changed package was compared, each one came out `proven`, and no check
+asked for a review. It is still evidence and not a guarantee, like any other pass.
 
 A repository in report-only mode, or with auto-merge off, sees the line too: those settings decide who
 merges, not how the upgrade did.
@@ -21,8 +21,8 @@ side effects and performance can all change without an API difference.
 
 ## Does running it execute my dependency code?
 
-`flama verify` never does: package files are parsed as data. `flama check` does, because it runs your
-project's own build and tests, in throwaway copies and without credentials. See the
+No. Package files are read as data. To check types, `flama check` installs your project's dependencies in
+a temporary copy, without install scripts, and compiles it there with its own compiler. See the
 [security model](security-model.md#the-check-step).
 
 ## Why is my upgrade "breaking" when the release notes call it a patch?

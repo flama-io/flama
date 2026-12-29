@@ -38,6 +38,10 @@ const checkedOn = new Date(data.date).toLocaleDateString("en-GB", {
       Each package comes from npm and is used by a small app with one test. We run that test with the
       new version to see whether the upgrade really breaks the app, and then ask Flama.
     </p>
+    <p>
+      These answers come from a version that also built the app and ran its test. The current one does
+      neither: what it finds no break in, and cannot prove safe, is <code>inconclusive</code>.
+    </p>
 
     <div class="table">
       <table>

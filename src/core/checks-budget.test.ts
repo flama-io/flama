@@ -17,6 +17,7 @@ import { join } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { categoryOf } from "./check-categories.js";
 import { CHECK_DEFINITIONS, runChecks, type CheckContext } from "./checks.js";
 import type { CheckId, CheckResult } from "../types.js";
 import type { PackageChange } from "./lockfile-diff.js";
@@ -81,7 +82,7 @@ function hangs(): (context: CheckContext) => Promise<CheckResult> {
 function answers(id: CheckId): (context: CheckContext) => Promise<CheckResult> {
   return async () => ({
     check: id,
-    category: "trust" as const,
+    category: categoryOf(id),
     status: "pass" as const,
     evidence: `simulated answer for ${id}`,
   });
@@ -91,8 +92,8 @@ describe("a check that runs out of time", () => {
   it("is reported unknown with the reason, and the run carries on", async () => {
     const results = await run(
       contextFor({ checkTimeoutMs: 5 }),
-      { "api-surface": hangs(), trust: answers("trust") },
-      ["api-surface", "trust"],
+      { "api-surface": hangs(), "app-usage": answers("app-usage") },
+      ["api-surface", "app-usage"],
     );
 
     const timedOut = results.find((result) => result.check === "api-surface");
@@ -100,15 +101,15 @@ describe("a check that runs out of time", () => {
     expect(timedOut?.overrun).toBe("timeout");
     expect(timedOut?.evidence).toContain("did not finish");
     // The check behind it still ran: one slow check is not the end of the run.
-    expect(results.find((result) => result.check === "trust")?.status).toBe("pass");
+    expect(results.find((result) => result.check === "app-usage")?.status).toBe("pass");
   });
 
   it("hands its unfinished answer to whoever is writing results down", async () => {
     const seen: CheckResult[] = [];
     const results = await run(
       contextFor({ checkTimeoutMs: 5, onResult: (result) => seen.push(result) }),
-      { "api-surface": hangs(), trust: answers("trust") },
-      ["api-surface", "trust"],
+      { "api-surface": hangs(), "app-usage": answers("app-usage") },
+      ["api-surface", "app-usage"],
     );
 
     expect(seen).toEqual(results);
@@ -121,11 +122,11 @@ describe("a check that uses too much memory", () => {
     // at its next sample rather than the test allocating a gigabyte.
     const results = await run(
       contextFor({ checkMemoryLimitBytes: 1 }),
-      { "api-surface": answers("api-surface"), trust: hangs() },
-      ["api-surface", "trust"],
+      { "api-surface": answers("api-surface"), "app-usage": hangs() },
+      ["api-surface", "app-usage"],
     );
 
-    const stopped = results.find((result) => result.check === "trust");
+    const stopped = results.find((result) => result.check === "app-usage");
     expect(stopped?.status).toBe("unknown");
     expect(stopped?.overrun).toBe("memory");
     expect(stopped?.evidence).toContain("memory");
@@ -137,11 +138,11 @@ describe("writing results down as they are earned", () => {
     const seen: CheckId[] = [];
     await run(
       contextFor({ onResult: (result) => seen.push(result.check) }),
-      { "api-surface": answers("api-surface"), trust: answers("trust") },
-      ["api-surface", "trust"],
+      { "api-surface": answers("api-surface"), "app-usage": answers("app-usage") },
+      ["api-surface", "app-usage"],
     );
 
-    expect(seen).toEqual(["api-surface", "trust"]);
+    expect(seen).toEqual(["api-surface", "app-usage"]);
   });
 
   it("never fails the run over bookkeeping that cannot be written", async () => {
@@ -151,8 +152,8 @@ describe("writing results down as they are earned", () => {
           throw new Error("the disk is full");
         },
       }),
-      { "api-surface": answers("api-surface"), trust: answers("trust") },
-      ["api-surface", "trust"],
+      { "api-surface": answers("api-surface"), "app-usage": answers("app-usage") },
+      ["api-surface", "app-usage"],
     );
 
     expect(results.map((result) => result.status)).toEqual(["pass", "pass"]);

@@ -6,7 +6,7 @@ import { join } from "node:path";
 
 import { afterEach, expect, it, vi } from "vitest";
 
-import { EXIT_MERGE, EXIT_REVIEW, runCheckCommand } from "../commands/check.js";
+import { EXIT_MERGE, EXIT_INCONCLUSIVE, runCheckCommand } from "../commands/check.js";
 import { contextFor, makeApp } from "../core/app-tree.test-helper.js";
 import { startFakeRegistry } from "../core/fake-registry.js";
 import type { Answer } from "./review.js";
@@ -80,6 +80,6 @@ it("merges when both reviews say safe, and says what was sent", async () => {
 
 it("does not merge when one of them does not", async () => {
   const { exitCode, out } = await run("safe", "unsure");
-  expect(exitCode).toBe(EXIT_REVIEW);
+  expect(exitCode).toBe(EXIT_INCONCLUSIVE);
   expect(out).toContain("model review by made-up: unsure");
 });

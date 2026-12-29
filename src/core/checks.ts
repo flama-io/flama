@@ -1,19 +1,16 @@
 import { verifyUpgrade } from "./analyzer.js";
 import { categoryOf } from "./check-categories.js";
+import { isGateCategory } from "../types.js";
 import { installRequiredResult, needsInstall } from "./install-support.js";
-import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
 import type { SharedWork } from "./shared-work.js";
 import { assessApiUse, type ApiUse } from "./api-usage.js";
 import { namesToScan, runAppUsageCheck, scanAppUsageForChange } from "./check-app-usage.js";
-import { runBuildOutputCheck, BUILD_OUTPUT_TIMEOUT_MS } from "./check-build-output.js";
-import { runReachabilityCheck, REACHABILITY_TIMEOUT_MS } from "./check-reachability.js";
 import { sameCodeResult } from "./same-code.js";
 import { unusedChangesResult } from "./unused-changes.js";
 import { runTypeCompileCheck } from "./check-type-compile.js";
 import { TYPE_COMPILE_TIMEOUT_MS } from "./type-compile-compare.js";
-import { runCoverageCheck, COVERAGE_TIMEOUT_MS } from "./check-coverage.js";
 import { gitWorkingFiles } from "./git.js";
-import { runTrustCheck } from "./check-trust.js";
+import { runInstallScriptsCheck } from "./check-install-scripts.js";
 import { runPrContentsCheck } from "./check-pr-contents.js";
 import { resolvePackage } from "./package-source.js";
 import { readTypeOnlyFacts } from "./type-only-package.js";
@@ -25,7 +22,6 @@ import type {
   BreakingChange,
   CheckId,
   CheckResult,
-  CoverageReport,
   EcosystemId,
   VerificationResult,
 } from "../types.js";
@@ -34,8 +30,7 @@ import type {
  * The registry of checks `flama check` runs on every changed package.
  *
  * Every check shares one interface: it takes a {@link CheckContext} and returns
- * a {@link CheckResult} whose status is `pass`, `fail` or `unknown` — or
- * `differs`, from the two checks that look for proof. A check
+ * a {@link CheckResult} whose status is `pass`, `fail` or `unknown`. A check
  * that cannot answer reports `unknown` rather than guessing, because a pass is
  * only ever claimed for something that was checked.
  *
@@ -104,8 +99,6 @@ export interface CheckContext {
   readonly verbose?: boolean;
   /** Work shared by every package of the run; without it each check does its own. */
   readonly shared?: SharedWork;
-  /** How many packages this run compares, this one included. */
-  readonly packagesTogether?: number;
   /**
    * The merge policy read from the base ref (`core/policy.ts`), or `undefined`
    * when the caller has not read one.
@@ -129,11 +122,6 @@ export interface CheckDefinition {
   /** `undefined` while it is unwritten: the check reports `unknown`. */
   readonly run?: CheckRunner;
   /**
-   * An answer that needs nothing installed, asked for first and in every
-   * ecosystem. `undefined` leaves the question to `run`.
-   */
-  readonly shortcut?: (context: CheckContext) => Promise<CheckResult | undefined>;
-  /**
    * How long this check may take, overriding `CheckContext.checkTimeoutMs`.
    * Only the checks that run real commands need one: they run real commands, in
    * real child processes, under their own time limits.
@@ -141,20 +129,30 @@ export interface CheckDefinition {
   readonly timeoutMs?: number;
 }
 
-/** The registry, in the order the checks run. */
+/** The registry, in the order the checks run: the quick and decisive ones first. */
 export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
+  {
+    id: "pr-contents",
+    summary: "the pull request touches only what a dependency bump may touch",
+    run: runPrContentsCheck,
+  },
+  {
+    id: "install-scripts",
+    summary: "the new version runs no new script when it is installed",
+    run: runInstallScriptsCheck,
+  },
+  {
+    id: "reachability",
+    summary: "nothing that the project uses of the package has changed",
+    run: runReachabilityCheck,
+  },
   {
     id: "api-surface",
     summary: "the public API of the new version breaks nothing in use",
     run: runApiSurfaceCheck,
   },
   {
-    // Deliberately ahead of `app-usage`: that check asks for the settled compile
-    // comparison of this working tree (`settledTypeCompileComparison`) to decide
-    // whether a type-only break it found is also a break of the whole app, and it
-    // runs in this same process. Read the order the other way round and the
-    // comparison is still installing when app-usage asks — it gets `undefined`,
-    // and the demotion it was written to apply never fires.
+    // Ahead of `app-usage`, which reads this comparison once it is settled.
     id: "type-compile",
     summary: "the app's TypeScript compiler reports no new error with the new version",
     run: runTypeCompileCheck,
@@ -165,50 +163,34 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
     summary: "the app's own imports of the package still work with the new version",
     run: runAppUsageCheck,
   },
-  {
-    id: "build-test",
-    summary: "the application still builds and its tests still pass",
-    // Its answer is about the project, so every package gets the same one.
-    run: async (context) =>
-      withUnknownCause(
-        await (context.shared?.once("build-test", () => runBuildTestCheck(context)) ??
-          runBuildTestCheck(context)),
-        context.packagesTogether ?? 1,
-      ),
-    timeoutMs: BUILD_TEST_TIMEOUT_MS,
-  },
-  {
-    id: "reachability",
-    summary: "the application can load none of the code that changed",
-    shortcut: async (context) =>
-      (await sameCodeResult(context)) ?? (await unusedChangesResult(context)),
-    run: runReachabilityCheck,
-    timeoutMs: REACHABILITY_TIMEOUT_MS,
-  },
-  {
-    id: "build-output",
-    summary: "what the application deploys is identical with the new version",
-    run: runBuildOutputCheck,
-    timeoutMs: BUILD_OUTPUT_TIMEOUT_MS,
-  },
-  {
-    id: "coverage",
-    summary: "the application's tests ran every changed reachable unit of the new version",
-    run: runCoverageCheck,
-    timeoutMs: COVERAGE_TIMEOUT_MS,
-  },
-  {
-    id: "trust",
-    summary:
-      "the new release's scripts, provenance, signatures, dependencies, source and age are as expected",
-    run: runTrustCheck,
-  },
-  {
-    id: "pr-contents",
-    summary: "the pull request touches only what a dependency bump may touch",
-    run: runPrContentsCheck,
-  },
 ];
+
+/**
+ * Whether a proof already answers what this check asks.
+ *
+ * The same code leaves nothing to ask. When only what the project loads is the same,
+ * the package may still ask for another Node version or have lost a command, and
+ * `app-usage` looks at that.
+ */
+function isSettled(id: CheckId, results: readonly CheckResult[]): boolean {
+  if (isGateCategory(categoryOf(id))) return false;
+  if (results.some(({ sameCode }) => sameCode === true)) return true;
+  return id !== "app-usage" && results.some(({ unused }) => unused === true);
+}
+
+/** The proofs that nothing in use changed. Both read published files and run nothing. */
+async function runReachabilityCheck(context: CheckContext): Promise<CheckResult> {
+  const guard = unversionedChange("reachability", context.change);
+  if (guard !== undefined) return guard;
+  const proof = (await sameCodeResult(context)) ?? (await unusedChangesResult(context));
+  const { name } = context.change;
+  return (
+    proof ??
+    unknown("reachability", `${name}: something changed that the project may use`, [
+      "neither the same code in both versions nor the same loaded files could be shown",
+    ])
+  );
+}
 
 /** A runner replacement for one check, used by tests and later commands. */
 export type CheckOverrides = Partial<Record<CheckId, CheckRunner>>;
@@ -229,18 +211,16 @@ export async function runChecks(
   const ecosystem = context.ecosystem ?? "npm";
   for (const definition of CHECK_DEFINITIONS) {
     if (only !== undefined && !only(definition)) continue;
-    const early =
-      overrides[definition.id] === undefined ? await definition.shortcut?.(context) : undefined;
+    if (isSettled(definition.id, results)) continue;
     // A check that resolves the package through `node_modules` cannot run in an
     // ecosystem Flama cannot install in: it says `unknown` with the reason, and
     // never runs against a tree that is not there.
-    if (early === undefined && needsInstall(definition.id, ecosystem)) {
+    if (needsInstall(definition.id, ecosystem)) {
       context.log(`checking ${definition.id}: ${definition.summary}`);
       results.push(installRequiredResult(definition.id, ecosystem));
       continue;
     }
-    const runner =
-      early === undefined ? (overrides[definition.id] ?? definition.run) : async () => early;
+    const runner = overrides[definition.id] ?? definition.run;
     context.log(`checking ${definition.id}: ${definition.summary}`);
     const result =
       runner === undefined
@@ -266,22 +246,6 @@ export async function runChecks(
     results.push(result);
   }
   return results;
-}
-
-/**
- * Says that a failure of the whole project does not point at one package.
- *
- * All the packages of a pull request are installed, built and tested together, so
- * with more than one of them the failure is about the pull request.
- */
-function withUnknownCause(result: CheckResult, packages: number): CheckResult {
-  if (result.status !== "fail" || packages < 2) return result;
-  return {
-    ...result,
-    evidence:
-      `${result.evidence}. The ${String(packages)} changed packages were tested together, ` +
-      "so this does not show which of them caused it",
-  };
 }
 
 /**
@@ -411,14 +375,11 @@ async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
         evidence: `${what}, but none that the project uses: ${use.detail}`,
       };
     }
-    return {
-      ...unknown(
-        "api-surface",
-        `${what}, and whether that affects the project could not be decided: ${use.detail}`,
-        [use.detail],
-      ),
-      knownBreak: true,
-    };
+    return unknown(
+      "api-surface",
+      `${what}, and whether that affects the project could not be decided: ${use.detail}`,
+      [use.detail],
+    );
   }
   if (verification.verdict.outcome === "error") {
     return unknown(
@@ -556,22 +517,14 @@ export function unversionedChange(id: CheckId, change: PackageChange): CheckResu
 /**
  * Builds an `unknown` result.
  *
- * Shared with the runner in `check-app-usage.ts`. `coverage` is optional: a
- * coverage check that could not measure anything still carries the report of
- * what it did look at, and the reporter prints it.
+ * Shared with the runner in `check-app-usage.ts`.
  */
-export function unknown(
-  id: CheckId,
-  evidence: string,
-  reasons: readonly string[],
-  coverage?: CoverageReport,
-): CheckResult {
+export function unknown(id: CheckId, evidence: string, reasons: readonly string[]): CheckResult {
   return {
     check: id,
     category: categoryOf(id),
     status: "unknown",
     evidence,
     reasons,
-    ...(coverage === undefined ? {} : { coverage }),
   };
 }

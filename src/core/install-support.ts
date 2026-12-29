@@ -25,26 +25,15 @@ const INSTALLABLE_ECOSYSTEMS: readonly EcosystemId[] = ["npm"];
  * Every one of them either installs the application itself (in a copy of it) or
  * runs the application's compiler, tests or own command against its tree:
  *
- * - `type-compile`, `coverage` and `build-test` compile, measure or build the
- *   project, which needs its dependencies present;
- * - `reachability` and `build-output` copy the application and `npm ci` the copy,
- *   and `app-copies.ts` reads an npm lockfile to do it — a pnpm repository has
- *   nothing for them to install from;
+ * - `type-compile` compiles the project, which needs its dependencies present;
  * - `app-usage` typechecks the application's sources and runs its own command,
  *   both through its `node_modules`.
  *
- * `api-surface`, `trust` and `pr-contents` are not here: they read the
+ * `api-surface`, `install-scripts`, `reachability` and `pr-contents` are not here: they read the
  * registry, the tarball and the repository, and resolve nothing through
  * `node_modules`. They answer the same in every ecosystem.
  */
-export const INSTALL_REQUIRED_CHECKS: readonly CheckId[] = [
-  "type-compile",
-  "app-usage",
-  "build-test",
-  "reachability",
-  "build-output",
-  "coverage",
-];
+export const INSTALL_REQUIRED_CHECKS: readonly CheckId[] = ["type-compile", "app-usage"];
 
 /** Whether a check of this id needs an installed tree in an ecosystem. */
 export function needsInstall(id: CheckId, ecosystem: EcosystemId): boolean {

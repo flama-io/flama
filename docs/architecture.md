@@ -1,6 +1,6 @@
 # Architecture
 
-Flama answers one question about a pull request: does changing these dependencies break this project?
+Flama answers one question about a pull request: can it be merged without a person looking at it?
 
 ```text
 base branch ──► policy ─────────────────────────────────┐
@@ -13,8 +13,8 @@ lockfiles ──► changed packages ──► checks ──► verdict ──�
    rules (`src/core/policy-read.ts`).
 2. **Changed packages.** The lockfile at the base ref is compared with the one in the working tree
    (`src/core/lockfile-diff.ts`).
-3. **Checks.** Every check runs on every changed package and answers `pass`, `fail`, `unknown` or
-   `differs`, with evidence (`src/core/checks.ts`).
+3. **Checks.** Every check runs on every changed package and answers `pass`, `fail` or
+   `unknown`, with evidence (`src/core/checks.ts`).
 4. **Verdict.** A pure function turns the answers into a verdict and a decision
    (`src/core/verdict.ts`). It reads nothing and runs nothing, so every rule can be tested.
 5. **Report.** The same result is printed for people or as JSON (`src/output/`).
@@ -26,10 +26,10 @@ The rest is shared. See [Adding an ecosystem](adding-an-ecosystem.md).
 
 - **Never report a pass for something that was not checked.** Unknown, skipped, empty, timed out and
   crashed all mean `inconclusive`.
-- **The pull request is untrusted.** It cannot supply the policy, and nothing its tests print can
-  change the verdict.
-- **`verify` never runs dependency code.** Only `check` does, in throwaway copies, without
-  credentials. See the [security model](security-model.md#the-check-step).
+- **The pull request is untrusted.** It cannot supply the policy, and nothing in it can change how
+  it is judged.
+- **Nothing is executed.** Neither the project nor its dependencies. See the
+  [security model](security-model.md#the-check-step).
 - **Flama never merges.** There is no code path that does.
 - **A pull request gets the worst decision among its packages.**
 

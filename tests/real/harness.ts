@@ -8,10 +8,7 @@
  * `tests/fixtures/real/`, so the suite never touches the network and the lockfile
  * carries the integrity hash the registry actually serves.
  *
- * Nothing is stubbed in the first layer: the run answers with what the real
- * checks reach. The second layer stands in for the checks that build and test the
- * application (see `checksNotBuiltYet()`), because those answers are about the
- * repository's own build, not about this package.
+ * Nothing is stubbed: the run answers with what the real checks reach.
  */
 
 import { execFileSync } from "node:child_process";
@@ -26,8 +23,7 @@ import type {
   RegisteredVersion,
   TarballFiles,
 } from "../../src/core/fake-registry.js";
-import type { CheckOverrides } from "../../src/core/checks.js";
-import type { CheckCategory, CheckId, CheckResult, CheckRunReport } from "../../src/types.js";
+import type { CheckRunReport } from "../../src/types.js";
 import type { RealCase } from "./cases.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -141,8 +137,6 @@ export interface RunOptions {
   readonly testCase: RealCase;
   /** Scratch directory to build the repository in. */
   readonly scratch: string;
-  /** Check runners standing in for checks that cannot run in this suite. */
-  readonly overrides?: CheckOverrides;
 }
 
 /**
@@ -228,10 +222,7 @@ export async function runCase(options: RunOptions): Promise<CaseRun> {
   let exitCode: number;
   try {
     process.chdir(dir);
-    exitCode = await runCheckCommand(
-      { base: "HEAD", registry: registry.url, json: true },
-      options.overrides === undefined ? {} : { checkOverrides: options.overrides },
-    );
+    exitCode = await runCheckCommand({ base: "HEAD", registry: registry.url, json: true }, {});
   } finally {
     process.stdout.write = writeStdout;
     process.stderr.write = writeStderr;
@@ -252,57 +243,4 @@ export async function runCase(options: RunOptions): Promise<CaseRun> {
   const printed = stdout.join("");
   const report = JSON.parse(printed) as CheckRunReport;
   return { exitCode, report, stderr: stderr.join("") };
-}
-
-/**
- * The checks that answer about the *repository*, stood in for with a pass.
- *
- * These ask about the sample app's own build and its supply chain, never about the
- * package being upgraded. Each one is stood in for its own reason, and the reason
- * is part of the stand-in:
- *
- * - `reachability` and `build-output` run for real in the first layer. Here they
- *   are stood in with the answers these apps deserve — every sample app loads the
- *   package it upgrades, and none has a build step — so a merge in this layer is a
- *   `tested` one, never a `proven` one.
- * - `build-test` needs a `test` script, and the sample apps have none, so for real
- *   it answers `unknown`.
- * - `coverage` **has a runner**, but it needs a real test run of the app
- *   with V8 coverage, and the sample apps have nothing to run.
- * - `trust` **has a runner**, but it reads signatures,
- *   provenance and attestations out of the registry packument, and the loopback
- *   registry serves unsigned tarballs it builds itself, minutes ago. The real check
- *   therefore *cannot* pass here for any upgrade: standing it in is what keeps the
- *   gate question answerable at all.
- *
- * For the gate question — *given a repository that would otherwise merge, which
- * upgrades still come back review?* — they are stood in for here. Nothing else
- * is: `api-surface`, `app-usage` and `pr-contents` all run for real, and they
- * are what decides the gate.
- */
-export function checksStoodInFor(): CheckOverrides {
-  const standing = (check: CheckId, category: CheckCategory, evidence: string): CheckResult => ({
-    check,
-    category,
-    status: "pass",
-    evidence,
-  });
-  return {
-    "build-test": async () =>
-      standing("build-test", "build-test", "stood in: the repository's build passes"),
-    reachability: async () => ({
-      ...standing("reachability", "reachability", "stood in: the changed code is reachable"),
-      status: "differs",
-    }),
-    "build-output": async () =>
-      standing("build-output", "build-output", "stood in: the application has no build step"),
-    trust: async () =>
-      standing("trust", "trust", "stood in: the download is signed and old enough"),
-    // No `coverage` report is returned: a stand-in has no V8 dump to describe it
-    // from, and inventing entries would be a fabricated measurement. `coverage`
-    // and `uncovered` stay undefined, which is what "stood in, nothing measured"
-    // looks like on `CheckResult`.
-    coverage: async () =>
-      standing("coverage", "coverage", "stood in: the tests exercised every changed line"),
-  };
 }

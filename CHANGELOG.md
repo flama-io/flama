@@ -6,6 +6,18 @@ breaking changes.
 
 ## Unreleased
 
+- **Breaking:** `flama check` answers one question: can this update be merged without human review? It no
+  longer builds the project, runs its tests, measures coverage, compares build output or looks at release
+  age, signatures and provenance.
+  - The verdicts `tested` and `untested` are gone. An upgrade that changes code your project uses is now
+    `inconclusive` (exit `2`) unless a check finds a break or `--review` settles it.
+  - The checks `build-test`, `coverage`, `build-output` and `trust` are gone. `install-scripts` is new: a
+    new or changed install script always asks for a review.
+  - `.flama.json` accepts only `reportOnly` and `autoMerge`. Any other setting is an error, so remove
+    the old ones.
+  - These variables are no longer read: `FLAMA_ALLOW_UNCOVERED_MERGE`, `FLAMA_BUILD_COMMAND`,
+    `FLAMA_TEST_COMMAND`, `FLAMA_ALLOWED_INSTALL_SCRIPTS`, `FLAMA_BUILD_TEST_TIMEOUT_MS`,
+    `FLAMA_MIN_RELEASE_AGE_DAYS` and `FLAMA_URGENT_TRUST_EXCEPTIONS`.
 - `flama check --review` asks a Claude model about an upgrade that the checks can neither prove nor
   refuse, with your own API key. Two reviews must both say it is safe; the verdict is then `reviewed` and
   the run exits `0`. It is off by default, because it sends the dependency's diff and your code that uses

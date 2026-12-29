@@ -48,7 +48,7 @@ import { makeTarballFromEntries, startFakeRegistry, type FakeRegistry } from "./
 import { resetTypeCompileCache, typeCompileComparison } from "./type-compile-cache.js";
 import type { ChangedPackagesResult } from "./lockfile-diff.js";
 import type { GitOutcome } from "./git.js";
-import type { RunResult } from "./build-test-classify.js";
+import type { RunResult } from "./build-test-spawn.js";
 
 const tempDirs: string[] = [];
 const openRegistries: FakeRegistry[] = [];
@@ -152,7 +152,7 @@ describe("the check registry", () => {
     const ids = CHECK_DEFINITIONS.map((definition) => definition.id);
     expect(ids).toContain("api-surface");
     expect(ids).toContain("reachability");
-    expect(ids).toContain("coverage");
+    expect(ids).toContain("install-scripts");
     expect(new Set(ids).size).toBe(ids.length);
   });
 
@@ -214,26 +214,6 @@ describe("a check that cannot answer", () => {
     }
   });
 
-  it("says why the two proofs could not be attempted", async () => {
-    const results = await runChecks(contextFor(), {});
-    for (const id of ["reachability", "build-output"] as const) {
-      const answer = results.find((result) => result.check === id);
-      expect(answer?.status).toBe("unknown");
-      expect(answer?.evidence).toContain("package-lock.json");
-    }
-  });
-
-  it("has the coverage check answer for itself now, on its own terms", async () => {
-    // The throwaway project has no lockfile, which is a precondition the
-    // coverage check can settle without reading a line of package code. It must
-    // say *that*, rather than keep reporting a task number.
-    const results = await runChecks(contextFor(), {});
-    const coverage = results.find((result) => result.check === "coverage");
-
-    expect(coverage?.status).toBe("unknown");
-    expect(coverage?.evidence).toContain("package-lock.json");
-  });
-
   it("cannot merge a changed package when nothing could be checked", async () => {
     const verdict = deriveCheckVerdict(await runChecks(contextFor(), {}));
 
@@ -241,37 +221,49 @@ describe("a check that cannot answer", () => {
     expect(verdict.decision).toBe("review");
   });
 
-  it("does not reach proven when a real proof check could not answer, however many others pass", async () => {
-    for (const real of ["reachability", "build-output"] as const) {
-      const overrides: CheckOverrides = {};
-      for (const definition of CHECK_DEFINITIONS) {
-        if (definition.id !== real) overrides[definition.id] = passResult(definition.id);
-      }
-      const results = await runChecks(contextFor(), overrides);
-
-      expect(results.find((result) => result.check === real)?.status).toBe("unknown");
-      expect(deriveCheckVerdict(results).verdict).not.toBe("proven");
+  it("does not reach proven without a proof, however many others pass", async () => {
+    const overrides: CheckOverrides = {};
+    for (const { id } of CHECK_DEFINITIONS) {
+      if (id !== "reachability") overrides[id] = passResult(id);
     }
+    const results = await runChecks(contextFor(), overrides);
+
+    expect(results.find((result) => result.check === "reachability")?.status).toBe("unknown");
+    expect(deriveCheckVerdict(results).verdict).toBe("inconclusive");
+  });
+
+  it("asks nothing more about the code once a proof has answered it", async () => {
+    const ran = async (proof: Partial<CheckResult>): Promise<CheckId[]> => {
+      const overrides: CheckOverrides = {};
+      for (const { id } of CHECK_DEFINITIONS) overrides[id] = passResult(id);
+      overrides.reachability = async (context) => ({
+        ...(await passResult("reachability")(context)),
+        ...proof,
+      });
+      return (await runChecks(contextFor(), overrides)).map(({ check }) => check);
+    };
+    const gates = ["pr-contents", "install-scripts", "reachability"];
+    expect(await ran({ sameCode: true })).toEqual(gates);
+    // The package may still ask for a newer Node, or have lost a command.
+    expect(await ran({ unused: true })).toEqual([...gates, "app-usage"]);
+    expect(await ran({})).toEqual(CHECK_DEFINITIONS.map(({ id }) => id));
   });
 
   it("reports a check that crashes as unknown with the reason", async () => {
     const results = await runChecks(contextFor(), {
       reachability: async () => {
-        throw new Error("the coverage report is missing");
+        throw new Error("the archive is damaged");
       },
     });
     const reachability = results.find((result) => result.check === "reachability");
 
     expect(reachability?.status).toBe("unknown");
-    expect(reachability?.evidence).toContain("the coverage report is missing");
+    expect(reachability?.evidence).toContain("the archive is damaged");
     expect(reachability?.evidence).toContain("not checked");
   });
 
   it("reports a check that hangs as unknown instead of waiting forever", async () => {
     const context: CheckContext = { ...contextFor(), checkTimeoutMs: 20 };
-    // `app-usage` is hung here rather than `coverage` on purpose: a check whose
-    // own definition names a timeout keeps that timeout, which is not what this
-    // test is about.
     const results = await runChecks(context, {
       "app-usage": () => new Promise<CheckResult>(() => undefined),
       reachability: stub("pass"),
@@ -284,11 +276,8 @@ describe("a check that cannot answer", () => {
 
   it("gives every check id a category", () => {
     expect(categoryOf("api-surface")).toBe("compatibility");
-    expect(categoryOf("build-test")).toBe("build-test");
     expect(categoryOf("reachability")).toBe("reachability");
-    expect(categoryOf("build-output")).toBe("build-output");
-    expect(categoryOf("coverage")).toBe("coverage");
-    expect(categoryOf("trust")).toBe("trust");
+    expect(categoryOf("install-scripts")).toBe("install-scripts");
     expect(categoryOf("pr-contents")).toBe("pr-contents");
   });
 
@@ -296,6 +285,9 @@ describe("a check that cannot answer", () => {
     expect(CHECK_TIMEOUT_MS).toBeGreaterThan(0);
   });
 });
+
+/** Leaves the question of what changed open, so that every other check is asked. */
+const NO_PROOF: CheckOverrides = { reachability: stub("unknown") };
 
 describe("the API surface check", () => {
   it("answers unknown with the refusal reason when the new tarball has a hostile entry", async () => {
@@ -328,7 +320,7 @@ describe("the API surface check", () => {
     await publish(registry, "1.0.0");
     await publish(registry, "1.3.0");
 
-    const results = await runChecks({ ...contextFor(), registryUrl: registry.url }, {});
+    const results = await runChecks({ ...contextFor(), registryUrl: registry.url }, NO_PROOF);
     const api = results.find((result) => result.check === "api-surface");
 
     expect(api?.status).toBe("pass");
@@ -406,7 +398,7 @@ describe("the API surface check", () => {
       join(context.cwd, "package-lock.json"),
       JSON.stringify({ lockfileVersion: 3, packages: { "node_modules/left-pad": {} } }),
     );
-    const results = await runChecks(context, {});
+    const results = await runChecks(context, NO_PROOF);
     const api = results.find((result) => result.check === "api-surface");
 
     expect(api?.status).toBe("pass");
@@ -805,16 +797,13 @@ describe("checks that need an installed tree", () => {
     const gated = results
       .filter((result) => result.status === "unknown")
       .map((result) => result.check);
-    // Exactly the install-requiring ones: `reachability`, `build-output` and
-    // `app-usage` are in this list because they read the app's installed tree,
-    // which only npm's install path produces.
     expect([...gated].sort()).toEqual([...INSTALL_REQUIRED_CHECKS].sort());
     for (const result of results.filter((entry) => entry.status === "unknown")) {
       expect(result.evidence).toContain("pnpm");
       expect(result.reasons?.length ?? 0).toBeGreaterThan(0);
     }
     // The registry-only checks still answer the same way under pnpm.
-    for (const id of ["api-surface", "trust", "pr-contents"] as const) {
+    for (const id of ["api-surface", "install-scripts", "pr-contents"] as const) {
       expect(results.find((entry) => entry.check === id)?.status).toBe("pass");
     }
   });
@@ -825,7 +814,7 @@ describe("checks that need an installed tree", () => {
       called = true;
       return stub("pass")(context);
     };
-    await runChecks({ ...contextFor(), ecosystem: "pnpm" }, { coverage: runner });
+    await runChecks({ ...contextFor(), ecosystem: "pnpm" }, { "app-usage": runner });
     expect(called).toBe(false);
   });
 

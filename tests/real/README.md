@@ -43,19 +43,9 @@ served by the loopback registry from `tests/fixtures/real/`, so the lockfile car
 hash the registry really serves. Every case is checked to have compared the two lockfiles and to have
 looked at exactly one package, so a case cannot pass by being about nothing.
 
-The suite runs in two layers, and the difference between them is the point:
-
-1. **What the checks reach today.** Nothing is stubbed. Each case has to answer the verdict its row
-   names. Reachability installs both versions with a real `npm ci` from the loopback registry, and the
-   suite fails if it passes for an upgrade whose loaded code differs. Most real upgrades answer
-   `inconclusive` here, because the sample apps have no tests to run, so nothing shows how the new
-   version behaves.
-2. **What the gate holds.** With the checks about the _repository_ stood in for (`checksStoodInFor()`
-   in `harness.ts` — build, reachability, build output, trust, coverage), every case runs against a
-   repository that would otherwise merge. That is the only layer in which the gate question — _given a
-   repository ready to merge, which upgrades still come back review?_ — has an answer. Nothing else is
-   stubbed: `api-surface`, `app-usage` and the PR-contents gate all run for real, and they are what
-   decides.
+Nothing is stubbed. Each case has to answer the verdict its row names, and a known-bad upgrade that comes
+back `merge` fails the run (`merge-gate.ts`). Upgrades that change code the sample app uses answer
+`inconclusive`: the checks show what changed, not that the new behaviour is fine.
 
 ## How it reaches CI
 

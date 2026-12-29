@@ -63,7 +63,7 @@ export interface WorkflowOptions {
  */
 const SUMMARISER = `import { readFileSync } from "node:fs";
 
-const KNOWN_VERDICTS = new Set(["proven", "tested", "reviewed", "untested", "breaking", "inconclusive"]);
+const KNOWN_VERDICTS = new Set(["proven", "reviewed", "breaking", "inconclusive"]);
 const KNOWN_DECISIONS = new Set(["merge", "review"]);
 
 function known(value, allowed) {
@@ -83,7 +83,7 @@ function isFlama(value) {
     value.status === "compared" &&
     packages.length > 0 &&
     packages.every((entry) => entry?.notInstallable === undefined) &&
-    (value.verdict === "proven" || value.verdict === "tested") &&
+    value.verdict === "proven" &&
     asked === "merge"
   );
 }

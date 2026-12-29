@@ -8,13 +8,13 @@
 [![CI](https://github.com/flama-io/flama/actions/workflows/ci.yml/badge.svg)](https://github.com/flama-io/flama/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-94BB1E.svg)](LICENSE)
 
-Does this upgrade break something you use, where, and did your tests run it? Flama answers that for
-every dependency of your application that a pull request changes, before you merge it. Development
-dependencies are named as not checked and do not hold back the merge.
+Can this dependency update be merged without a person looking at it? Flama answers that for every
+dependency of your application that a pull request changes. Development dependencies are named as not
+checked and do not hold back the merge.
 
-It compares the old and new version of each package a pull request changes, looks at how your code
-uses them, builds and tests your project with both, and gives one answer with its evidence. When
-something could not be checked it says so. It never counts that as a pass.
+It compares the published code of both versions and looks at what your project uses of it. It says yes
+only when it can prove it, says no when something you use broke, and names what it could not settle. It
+does not run your project or the dependency.
 
 ```text
 left-pad 1.0.0 -> 2.0.0 [node_modules/left-pad]
@@ -64,14 +64,13 @@ npx flama init
 
 | Verdict        | Meaning                                                                                    | Exit code  |
 | -------------- | ------------------------------------------------------------------------------------------ | ---------- |
-| `proven`       | Nothing your project runs has changed.                                                     | `0`        |
-| `tested`       | Nothing you use broke, and your tests ran the changed code.                                | `0` or `3` |
+| `proven`       | The code is the same, or nothing your project uses has changed.                            | `0` or `3` |
 | `reviewed`     | The checks left it open, and two model reviews both said it is safe. Only with `--review`. | `0`        |
-| `untested`     | Nothing you use broke, but your tests do not show it. What they missed is listed.          | `3`        |
 | `breaking`     | Something you use broke. Flama says what and where.                                        | `1`        |
-| `inconclusive` | Flama could not tell whether something you use broke. The reason is listed.                | `2`        |
+| `inconclusive` | Something you use changed, or Flama could not tell. The reason is listed.                  | `2`        |
 
-Exit code `3` asks a person to look before merging. Add `--json` for the same report in a form scripts can read.
+Exit code `3` asks a person to look before merging: the pull request changes more than dependencies, or
+a new version adds or changes an install script. Add `--json` for the same report in a form scripts can read.
 
 Flama reports. It never merges, comments or pushes.
 
@@ -89,18 +88,18 @@ It is off by default, because it sends that code to Anthropic. See
 
 ## What it checks
 
-- **API surface:** removed exports, changed signatures and types.
-- **Your usage:** your imports, and your TypeScript project compiled against both versions.
-- **Build and tests:** your own commands, run before and after in throwaway copies.
-- **Reachability and build output:** whether the change can reach your running code at all.
-- **Coverage:** whether your tests ran the code that changed.
-- **Release trust:** new install scripts, lost provenance, changed signing keys, very recent releases.
+- **The change itself:** whether the two versions contain the same code, and whether what changed is
+  something your project uses.
+- **Your usage:** removed exports, changed signatures and types, at the places where you use them.
+- **Install scripts:** new or changed ones always ask for a person.
+- **The pull request:** whether it changes anything besides dependency files.
 
 [The checks](docs/checks.md) explains each one and where it stops.
 
-Flama is not a vulnerability scanner, and a pass is evidence, not a guarantee: a package can keep its
-API and still behave differently. `flama check` runs your project's build and tests, so read the
-[security model](docs/security-model.md) before you run it on code you do not trust.
+Flama is not a vulnerability scanner, and it does not look at how old a release is or who signed it:
+Dependabot, Snyk and npm do that. To check types, `flama check` still installs your project's
+dependencies in a temporary copy, without install scripts. See the
+[security model](docs/security-model.md).
 
 ## Documentation
 

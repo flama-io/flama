@@ -160,8 +160,8 @@ describe("the reachability check of a package with the same code", () => {
 
   const others: readonly CheckResult[] = [
     { check: "api-surface", category: "compatibility", status: "unknown", evidence: "?" },
-    { check: "build-output", category: "build-output", status: "unknown", evidence: "?" },
-    { check: "coverage", category: "coverage", status: "unknown", evidence: "?" },
+    { check: "type-compile", category: "compatibility", status: "unknown", evidence: "?" },
+    { check: "app-usage", category: "compatibility", status: "unknown", evidence: "?" },
   ];
 
   it.each(["npm", "pnpm"] as const)(
@@ -184,19 +184,19 @@ describe("the reachability check of a package with the same code", () => {
   it("still asks for a review when a gate does, and never hides a failure", async () => {
     const same = await sameCodeResult(await context("exports.a = 1;"));
     if (same === undefined) throw new Error("expected the same code");
-    const trust: CheckResult = {
-      check: "trust",
-      category: "trust",
+    const gate: CheckResult = {
+      check: "install-scripts",
+      category: "install-scripts",
       status: "fail",
       evidence: "new",
     };
-    expect(deriveCheckVerdict([same, trust])).toMatchObject({
+    expect(deriveCheckVerdict([same, gate])).toMatchObject({
       verdict: "proven",
       decision: "review",
     });
     const broken: CheckResult = {
-      check: "build-test",
-      category: "build-test",
+      check: "app-usage",
+      category: "compatibility",
       status: "fail",
       evidence: "tests fail",
     };

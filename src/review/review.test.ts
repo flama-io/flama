@@ -33,7 +33,7 @@ describe("two answers", () => {
 });
 
 describe("the verdict", () => {
-  const open: CheckVerdict = { verdict: "untested", decision: "review", reasons: ["no tests"] };
+  const open: CheckVerdict = { verdict: "inconclusive", decision: "review", reasons: ["no tests"] };
   const entry = (verdict: CheckVerdict, ...checks: Partial<CheckResult>[]): PackageCheckReport =>
     ({ verdict, checks }) as unknown as PackageCheckReport;
 
@@ -46,19 +46,23 @@ describe("the verdict", () => {
     });
     for (const verdict of ["breaks", "unsure", "none"] as const) {
       expect(withReview(open, { ...review, verdict })).toMatchObject({
-        verdict: "untested",
+        verdict: "inconclusive",
         decision: "review",
       });
     }
   });
 
   it("is only open when no check refused", () => {
-    const unknown = { status: "unknown", category: "coverage" } as const;
+    const unknown = { status: "unknown", category: "reachability" } as const;
     expect(isOpenQuestion(entry(open, unknown))).toBe(true);
     expect(isOpenQuestion(entry({ ...open, decision: "merge" }, unknown))).toBe(false);
     expect(isOpenQuestion(entry({ ...open, verdict: "breaking" }))).toBe(false);
-    expect(isOpenQuestion(entry(open, { status: "fail", category: "trust" }))).toBe(false);
-    expect(isOpenQuestion(entry(open, { status: "unknown", category: "trust" }))).toBe(false);
+    expect(isOpenQuestion(entry(open, { status: "fail", category: "install-scripts" }))).toBe(
+      false,
+    );
+    expect(isOpenQuestion(entry(open, { status: "unknown", category: "install-scripts" }))).toBe(
+      false,
+    );
     expect(isOpenQuestion({ ...entry(open), notInstallable: "other machine" })).toBe(false);
   });
 });

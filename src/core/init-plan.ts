@@ -38,15 +38,11 @@ export const SCRIPT_NAME = "flama";
  *
  * A repository that has just installed Flama has not decided anything yet,
  * so the starter cannot claim a verdict is safe: `reportOnly` keeps the check
- * informational while the team watches what it says, and
- * `allowUncoveredMerge: false` means a package no check covers is never a pass.
- * Both are the strict defaults, written out so the file is self-explanatory.
+ * informational while the team watches what it says.
  */
 export const STARTER_POLICY = `${JSON.stringify(
   {
     reportOnly: true,
-    allowUncoveredMerge: false,
-    minimumReleaseAgeDays: 7,
   },
   null,
   2,

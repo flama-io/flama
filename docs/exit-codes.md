@@ -9,8 +9,8 @@
 | `1`  | At least one package has breaking changes.                                                                                                                                      |
 | `2`  | At least one package could not be verified — an `inconclusive` or `error` verdict — or the command line was invalid (unknown option, missing or malformed `name@version` spec). |
 
-`check` adds a fourth code: `3`, for a run that found nothing broken but still needs a human (an
-`untested` upgrade, or a failed gate). See
+`check` adds a fourth code: `3`, for an upgrade that is `proven` but still needs a person, because the
+pull request changes other files, a version adds or changes an install script, or the policy says so. See
 [Exit codes for `check`](cli.md#flama-check). The two commands share `0`, `1` and `2`, and both keep
 `1` reserved for "this breaks something".
 

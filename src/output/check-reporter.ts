@@ -15,20 +15,12 @@ import type { ChalkInstance } from "chalk";
 import { DISABLE_AUTO_MERGE_ENV } from "../core/env.js";
 import { isFlama } from "../core/verdict.js";
 import type { AutoMergeSummary } from "../types.js";
-import type {
-  CheckResult,
-  CheckRunReport,
-  CheckStatus,
-  CoverageEntry,
-  UpgradeVerdict,
-} from "../types.js";
+import type { CheckResult, CheckRunReport, CheckStatus, UpgradeVerdict } from "../types.js";
 
 /** Colors and markers for a verdict. */
 const VERDICT_STYLE: Readonly<Record<UpgradeVerdict, ChalkInstance>> = {
   proven: chalk.green,
-  tested: chalk.green,
   reviewed: chalk.green,
-  untested: chalk.yellow,
   breaking: chalk.red,
   inconclusive: chalk.yellow,
 };
@@ -37,7 +29,6 @@ const VERDICT_STYLE: Readonly<Record<UpgradeVerdict, ChalkInstance>> = {
 const STATUS_STYLE: Readonly<Record<CheckStatus, ChalkInstance>> = {
   pass: chalk.green,
   fail: chalk.red,
-  differs: chalk.cyan,
   unknown: chalk.yellow,
 };
 
@@ -45,7 +36,6 @@ const STATUS_STYLE: Readonly<Record<CheckStatus, ChalkInstance>> = {
 const STATUS_MARKER: Readonly<Record<CheckStatus, string>> = {
   pass: "✓",
   fail: "✗",
-  differs: "≠",
   unknown: "?",
 };
 
@@ -95,71 +85,7 @@ function findingLines(check: CheckResult): string[] {
 /** How many development dependencies the report names. */
 const NOT_CHECKED_SHOWN = 10;
 
-/** How many changed units the coverage check lists before it stops. */
-const COVERAGE_LIST_LIMIT = 20;
-
-const COVERAGE_STATE_STYLE: Readonly<Record<"run" | "not-run" | "unknown", ChalkInstance>> = {
-  run: chalk.dim,
-  "not-run": chalk.yellow,
-  unknown: chalk.yellow,
-};
-
-const COVERAGE_STATE_LABEL: Readonly<Record<"run" | "not-run" | "unknown", string>> = {
-  run: "ran",
-  "not-run": "NOT run",
-  unknown: "unknown",
-};
-
-/**
- * Where to find one entry and what it is.
- *
- * An unparsed file has no unit to point at: the whole file is the entry, which
- * is why it carries no line of its own beyond the top.
- */
-function describeCoverageEntry(entry: CoverageEntry): string {
-  const where = entry.kind === "unparsed-file" ? entry.file : `${entry.file}:${String(entry.line)}`;
-  const name =
-    entry.kind === "unparsed-file"
-      ? " unparsed file"
-      : entry.kind === "function"
-        ? ` ${entry.name ?? "(anonymous function)"}`
-        : " top-level code";
-  return `${where}${name} (${entry.change})`;
-}
-
-/**
- * One line per changed unit, whether it ran or not, with where to find it.
- *
- * A passing coverage check prints its list too. "The tests ran everything" is
- * only useful if the reader can see which lines that claim covers — and the
- * check does not claim those lines are correct, only that they executed.
- */
-function coverageLines(check: CheckResult): string[] {
-  const coverage = check.coverage;
-  if (coverage === undefined) return [];
-  const lines: string[] = [];
-  const listed = coverage.entries.slice(0, COVERAGE_LIST_LIMIT);
-  for (const entry of listed) {
-    const style = COVERAGE_STATE_STYLE[entry.state];
-    lines.push(
-      style(`      ${COVERAGE_STATE_LABEL[entry.state]}: ${describeCoverageEntry(entry)}`),
-    );
-    if (entry.why !== undefined) {
-      lines.push(chalk.dim(`          - ${entry.why}`));
-    }
-  }
-  const hidden = coverage.entries.length - listed.length;
-  if (hidden > 0) {
-    lines.push(
-      chalk.dim(
-        `      ... and ${String(hidden)} more changed unit(s); see --json for the full list`,
-      ),
-    );
-  }
-  return lines;
-}
-
-/** One indented line per check result, plus the code the tests did not run. */
+/** One indented line per check result. */
 function checkLines(checks: readonly CheckResult[]): string[] {
   const lines: string[] = [];
   for (const check of checks) {
@@ -169,7 +95,6 @@ function checkLines(checks: readonly CheckResult[]): string[] {
     for (const reason of check.reasons ?? []) {
       lines.push(chalk.dim(`      - ${reason}`));
     }
-    lines.push(...coverageLines(check));
   }
   return lines;
 }

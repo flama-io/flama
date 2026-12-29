@@ -83,20 +83,18 @@ describe("the policy is read from the base ref", () => {
   it("reads the policy the base branch committed, not the one in the working tree", async () => {
     const dir = freshDir("base-ref-policy");
     const baseRef = repository(dir, {
-      [POLICY_FILE_NAME]: JSON.stringify({ minimumReleaseAgeDays: 30, reportOnly: true }),
+      [POLICY_FILE_NAME]: JSON.stringify({ reportOnly: true }),
     });
     // The pull request rewrites the policy to waive everything.
     write(dir, {
-      [POLICY_FILE_NAME]: JSON.stringify({ reportOnly: false, allowUncoveredMerge: true }),
+      [POLICY_FILE_NAME]: JSON.stringify({ reportOnly: false }),
     });
 
     const outcome = await readMergePolicy(baseRef, dir);
 
     expect(outcome.status).toBe("base-ref");
     if (outcome.status === "base-ref") {
-      expect(outcome.policy.minimumReleaseAgeDays).toBe(30);
       expect(outcome.policy.reportOnly).toBe(true);
-      expect(outcome.policy.allowUncoveredMerge).toBe(false);
     }
   });
 
@@ -269,25 +267,20 @@ describe("what a pull request may contain", () => {
   });
 
   it("refuses a pull request that edits the policy file, and it is the base policy that applies", async () => {
-    // The acceptance criterion. The pull request grants itself a wide policy —
-    // no age rule, uncovered merges allowed, reporting off — and none of it is
-    // what the run is judged by.
+    // The acceptance criterion. The pull request grants itself a wider policy,
+    // which is not what the run is judged by.
     const dir = freshDir("loosen-own-policy");
     const baseRef = repository(dir, {
-      [POLICY_FILE_NAME]: JSON.stringify({ minimumReleaseAgeDays: 30 }),
+      [POLICY_FILE_NAME]: JSON.stringify({ reportOnly: true }),
       "package.json": MANIFEST,
     });
-    const loosened = JSON.stringify({
-      reportOnly: false,
-      allowUncoveredMerge: true,
-      minimumReleaseAgeDays: 1,
-    });
+    const loosened = JSON.stringify({ reportOnly: false });
     write(dir, { [POLICY_FILE_NAME]: loosened, "package.json": BUMPED_MANIFEST });
 
     const policy = await readMergePolicy(baseRef, dir);
     expect(policy).toEqual({
       status: "base-ref",
-      policy: { ...DEFAULT_MERGE_POLICY, minimumReleaseAgeDays: 30 },
+      policy: { ...DEFAULT_MERGE_POLICY, reportOnly: true },
       path: POLICY_FILE_NAME,
     });
 

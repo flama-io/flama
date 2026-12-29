@@ -2,8 +2,7 @@
 
 A dependency upgrade in JavaScript changes code. In TypeScript it can change something else too:
 what the compiler accepts. An export that disappears, a parameter that tightens, a type that loses a
-member — none of that is visible to `npm test` if the app never imports the symbol, and none of it is
-a runtime break either, so a build-and-test check cannot see it.
+member — none of that is a runtime break, so running the app does not show it.
 
 Flama answers that second question with the **type-compile** check: it compiles your app against
 both ends of the upgrade and reports what the compiler says on the new side that it did not say on
@@ -68,8 +67,7 @@ For each changed package, the check compares the app compiled twice:
 2. The base copy is given the **base ref's** `package.json` and lockfile; the working copy keeps the
    pull request's. Only the dependencies differ.
 3. Each copy is installed with `npm ci --ignore-scripts --no-audit --no-fund`. Lifecycle scripts never
-   run here — this comparison needs the package files, not a compiled native module — so
-   `FLAMA_ALLOWED_INSTALL_SCRIPTS` does not apply to it.
+   run here because this comparison needs the package files, not a compiled native module.
 4. The app is compiled on both sides with Flama's own compiler, and the two diagnostic lists are
    diffed, position by position.
 
@@ -333,7 +331,7 @@ findings are pinned in `src/core/check-type-compile.test.ts`.
 - **Checking the compiler upgrade itself.** When a pull request changes the `typescript` dependency,
   the type-compile check compares the app under **one** compiler — the bundled one — on both sides, so
   it cannot say what a newer TypeScript would do to the app. The `typescript` change is still checked
-  as an ordinary package change: API surface, build and tests, trust.
+  as an ordinary package change: what changed in it and what you use.
 
 ## Related
 

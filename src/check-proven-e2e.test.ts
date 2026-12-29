@@ -1,13 +1,11 @@
 /**
  * `flama check` reaching `proven`, with nothing stood in.
  *
- * A real repository, the real CLI entry point, the real `npm ci` and real builds,
- * against a loopback registry. The registry signs nothing, so the trust gate asks
- * for a review every time: the verdict is what these tests are about.
+ * A real repository and the real CLI entry point, against a loopback registry.
  */
 
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -64,7 +62,7 @@ afterAll(() => registry.close());
 /** Commits `app` on left-pad 1.0.0, moves it to 1.0.1 and runs the CLI. */
 async function check(
   app: Files,
-): Promise<{ report: CheckRunReport; statuses: Record<string, CheckStatus> }> {
+): Promise<{ dir: string; report: CheckRunReport; statuses: Record<string, CheckStatus> }> {
   const manifests = (version: string): Files => {
     const manifest = {
       name: "app",
@@ -122,42 +120,31 @@ async function check(
   const report = JSON.parse(printed) as CheckRunReport;
   const checks = report.packages[0]?.checks ?? [];
   return {
+    dir,
     report,
     statuses: Object.fromEntries(checks.map((entry) => [entry.check, entry.status])),
   };
 }
 
-const TEST_SCRIPT = `node -e "console.log('1 test')"`;
-
 describe("flama check, for real", () => {
-  it("proves an upgrade of a package the app never loads", async () => {
-    const { report, statuses } = await check({
-      "package.json": { scripts: { start: "node server.js", test: TEST_SCRIPT } },
-      "server.js": `console.log("up");\n`,
-    });
-    expect(statuses).toMatchObject({ reachability: "pass", "build-output": "pass" });
-    expect(report.verdict).toBe("proven");
+  it("merges an upgrade of a package that nothing loads", async () => {
+    const { report, statuses } = await check({ "server.js": `console.log("up");\n` });
+    expect(statuses).toMatchObject({ reachability: "pass", "install-scripts": "pass" });
+    expect(report).toMatchObject({ verdict: "proven", decision: "merge", exitCode: 0 });
   }, 60_000);
 
-  it("proves an upgrade that leaves the deployed build identical", async () => {
-    const { report, statuses } = await check({
-      "package.json": { scripts: { build: "node build.js", test: TEST_SCRIPT } },
-      "build.js": `require("left-pad").pad("x"); require("fs").cpSync("src", "dist", { recursive: true });\n`,
-      "src/app.js": `console.log("up");\n`,
-      ".flama.json": { deployedOutput: ["dist"], entryPoints: ["src/app.js"] },
-      ".gitignore": "dist\n",
-    });
-    expect(statuses["build-output"]).toBe("pass");
-    expect(report.verdict).toBe("proven");
+  it("does not merge an upgrade that changed what the app loads", async () => {
+    const { report } = await check({ "server.js": `require("left-pad").pad("x");\n` });
+    expect(report).toMatchObject({ verdict: "inconclusive", decision: "review", exitCode: 2 });
   }, 60_000);
 
-  it("does not prove an upgrade the app loads", async () => {
-    const { report, statuses } = await check({
-      "package.json": { scripts: { start: "node server.js", test: TEST_SCRIPT } },
+  it("never runs what the project calls its build and its tests", async () => {
+    const ran = `node -e "require('fs').writeFileSync('ran', '')"`;
+    const { dir } = await check({
+      "package.json": { scripts: { build: ran, test: ran, prepare: ran, postinstall: ran } },
       "server.js": `require("left-pad").pad("x");\n`,
     });
-    expect(statuses["reachability"]).toBe("differs");
-    expect(report.verdict).not.toBe("proven");
-    expect(report.decision).toBe("review");
+    expect(existsSync(join(dir, "ran"))).toBe(false);
+    expect(existsSync(join(dir, "node_modules"))).toBe(false);
   }, 60_000);
 });

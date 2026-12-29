@@ -39,7 +39,7 @@ import {
   typeCompileComparison,
 } from "./type-compile-cache.js";
 import type { CommandRunner, RunRequest } from "./build-test-spawn.js";
-import type { RunResult } from "./build-test-classify.js";
+import type { RunResult } from "./build-test-spawn.js";
 import type { ChangedPackagesResult } from "./lockfile-diff.js";
 import type { CheckContext } from "./checks.js";
 import type { GitOutcome } from "./git.js";

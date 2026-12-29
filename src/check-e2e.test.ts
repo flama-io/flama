@@ -32,15 +32,7 @@ import {
   writeTree,
   type AppUsageReport,
 } from "./check-e2e-harness.js";
-import {
-  EXIT_BREAKING,
-  EXIT_INCONCLUSIVE,
-  EXIT_MERGE,
-  EXIT_REVIEW,
-  runCheckCommand,
-} from "./commands/check.js";
-import type { CheckOverrides } from "./core/checks.js";
-import type { CheckCategory, CheckId, CheckResult } from "./types.js";
+import { EXIT_BREAKING, EXIT_INCONCLUSIVE, EXIT_MERGE } from "./commands/check.js";
 
 beforeAll(useScratchDirectory);
 beforeEach(useCacheDirectory);
@@ -61,7 +53,6 @@ describe("flama check in a real repository", () => {
     expect(run.stdout).toContain("nothing to check");
     // Nothing was checked, so nothing may claim a verdict about the code.
     expect(run.stdout).not.toContain("proven");
-    expect(run.stdout).not.toContain("tested");
   });
 
   it("exits 0 in JSON form with a null verdict when nothing changed", async () => {
@@ -93,9 +84,8 @@ describe("flama check in a real repository", () => {
     // changed are the lockfiles — so the assertion is about the checks about
     // the code: none of them may claim a pass they did not reach.
     expect(run.stdout).toContain("✓ pr-contents");
-    expect(run.stdout).not.toContain("✓ trust");
+    expect(run.stdout).not.toContain("✓ install-scripts");
     expect(run.stdout).not.toContain("✓ reachability");
-    expect(run.stdout).not.toContain("✓ coverage");
     expect(run.stdout).toMatch(/PR verdict: inconclusive — review \(exit 2\)/);
   });
 
@@ -136,25 +126,6 @@ describe("flama check in a real repository", () => {
     expect(report.exitCode).toBe(run.exitCode);
     // The progress messages went to stderr, not into the JSON document.
     expect(run.stderr).toContain("1 changed package since HEAD");
-  });
-
-  it("exits 3 when the checks pass but the tests left reachable code unrun", async () => {
-    // The checks that install and run the app are stood in for here: the report path, the reasons and the exit code are exercised
-    // end to end over a real repository and a real lockfile diff.
-    const { dir, registryUrl } = await publishedRepository("1.1.0");
-
-    const output = captureOutput();
-    process.chdir(dir);
-    const exitCode = await runCheckCommand(
-      { base: "HEAD", registry: registryUrl },
-      { checkOverrides: checksThatPassedExceptCoverage() },
-    );
-
-    expect(exitCode).toBe(EXIT_REVIEW);
-    expect(output.stdout).toContain("PR verdict: untested — review (exit 3)");
-    expect(output.stdout).toContain("not exercised by the tests: src/legacy.ts");
-    // The uncovered case is not merged by default; the environment opt-in is
-    // covered in commands/check.test.ts, where the gates are not in the way.
   });
 
   it("exits 2 for a base ref the repository does not have", async () => {
@@ -334,32 +305,3 @@ describe("the app-usage check in a real repository", () => {
     expect(run.stdout).toMatch(/PR verdict: inconclusive — review \(exit 2\)/);
   });
 });
-
-/**
- * Stand-ins for the checks that install the app: the upgrade reaches it, and the
- * tests left some of the changed code unrun.
- */
-function checksThatPassedExceptCoverage(): CheckOverrides {
-  const passing = (check: CheckId, category: CheckCategory, evidence: string): CheckResult => ({
-    check,
-    category,
-    status: "pass",
-    evidence,
-  });
-  return {
-    "build-test": async () => passing("build-test", "build-test", "the build and the tests passed"),
-    reachability: async () => ({
-      ...passing("reachability", "reachability", "src/app.ts loads the changed code"),
-      status: "differs",
-    }),
-    "build-output": async () =>
-      passing("build-output", "build-output", "the application has no build step"),
-    coverage: async () => ({
-      check: "coverage",
-      category: "coverage",
-      status: "pass",
-      evidence: "the tests ran part of the changed code",
-      uncovered: ["src/legacy.ts"],
-    }),
-  };
-}

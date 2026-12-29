@@ -38,25 +38,23 @@ PR verdict: breaking — review (exit 1)`;
       <code>npx flama init</code> sets it up in GitHub Actions, next to Dependabot, Renovate or Snyk.
     </p>
 
-    <h2>Five possible answers</h2>
+    <h2>Three possible answers</h2>
     <div class="table">
       <table>
         <thead><tr><th scope="col">Verdict</th><th scope="col">What it means</th></tr></thead>
         <tbody>
-          <tr><td><code>proven</code></td><td>Nothing your project runs has changed.</td></tr>
-          <tr><td><code>tested</code></td><td>Nothing you use broke, and your tests ran the changed code.</td></tr>
-          <tr>
-            <td><code>untested</code></td>
-            <td>Nothing you use broke, but your tests do not show it. What they missed is listed.</td>
-          </tr>
+          <tr><td><code>proven</code></td><td>The code is the same, or nothing you use has changed.</td></tr>
           <tr><td><code>breaking</code></td><td>Something you use broke. Flama says what and where.</td></tr>
           <tr>
             <td><code>inconclusive</code></td>
-            <td>Flama could not tell whether something you use broke. The reason is listed.</td>
+            <td>Something you use changed, or Flama could not tell. The reason is listed.</td>
           </tr>
         </tbody>
       </table>
     </div>
+    <p>
+      With your own API key, a Claude model can review what is still <code>inconclusive</code>.
+    </p>
     <p>If Flama did not check something, it says so. It never counts that as a pass.</p>
 
     <h2>See it on real upgrades</h2>
@@ -67,11 +65,11 @@ PR verdict: breaking — review (exit 1)`;
 
     <h2>What it looks at</h2>
     <ul>
-      <li>Exports, signatures and types that changed or disappeared</li>
-      <li>How your code imports the package, compiled against both versions</li>
-      <li>Your build and tests, run before and after the upgrade</li>
-      <li>Whether your app can reach the changed code, and whether your tests ran it</li>
-      <li>Signs of a suspicious release, such as a new install script or lost provenance</li>
+      <li>Whether the two versions contain the same code</li>
+      <li>Whether your project uses anything that changed</li>
+      <li>Exports, signatures and types that you use and that changed or disappeared</li>
+      <li>New or changed install scripts</li>
+      <li>Whether the pull request changes anything besides dependencies</li>
     </ul>
     <p><a href="/docs/checks">How each check works, and where it stops</a></p>
 

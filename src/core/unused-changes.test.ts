@@ -121,8 +121,8 @@ describe("nothing that is used changed", () => {
     const { context } = await ask({ app: uses("dep/a") });
     const results = await runChecks(context, {}, ({ id }) => id === "reachability");
     const others: CheckResult[] = [
-      { check: "build-test", category: "build-test", status: "unknown", evidence: "?" },
-      { check: "coverage", category: "coverage", status: "unknown", evidence: "?" },
+      { check: "api-surface", category: "compatibility", status: "unknown", evidence: "?" },
+      { check: "app-usage", category: "compatibility", status: "unknown", evidence: "?" },
     ];
     expect(deriveCheckVerdict([...results, ...others])).toMatchObject({
       verdict: "proven",
