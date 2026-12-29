@@ -5,6 +5,8 @@ import type {
   CheckStatus,
   CheckVerdict,
   MergeDecision,
+  ModelReview,
+  PackageCheckReport,
   UpgradeVerdict,
 } from "../types.js";
 import { isGateCategory } from "../types.js";
@@ -69,8 +71,9 @@ const VERDICT_RANK: Readonly<Record<UpgradeVerdict, number>> = {
   breaking: 0,
   inconclusive: 1,
   untested: 2,
-  tested: 3,
-  proven: 4,
+  reviewed: 3,
+  tested: 4,
+  proven: 5,
 };
 
 /**
@@ -190,6 +193,34 @@ export function deriveCheckVerdict(
     ...gateEvidence,
   ];
   return inconclusive(dedupe(reasons), "review");
+}
+
+/**
+ * Whether a model may be asked about this package.
+ *
+ * Only an open question is worth asking. A break that a check found stays one, and
+ * so does a gate that asked for a person: no opinion outweighs either.
+ */
+export function isOpenQuestion({ verdict, checks, notInstallable }: PackageCheckReport): boolean {
+  return (
+    verdict.decision === "review" &&
+    verdict.verdict !== "breaking" &&
+    notInstallable === undefined &&
+    checks.every(
+      ({ status, category }) =>
+        status !== "fail" && (status === "pass" || !isGateCategory(category)),
+    )
+  );
+}
+
+/** The verdict once a model has spoken. Only "safe" changes the decision. */
+export function withReview(verdict: CheckVerdict, review: ModelReview): CheckVerdict {
+  const said = review.reasons.map((reason) => `${review.model}: ${reason}`);
+  if (review.verdict === "safe") {
+    return { verdict: "reviewed", decision: "merge", reasons: [...said, ...verdict.reasons] };
+  }
+  const answer = review.verdict === "none" ? "no review" : `the review says "${review.verdict}"`;
+  return { ...verdict, reasons: [...said.map((line) => `${answer}, ${line}`), ...verdict.reasons] };
 }
 
 /**

@@ -77,7 +77,15 @@ import { readMergePolicy, type PolicyReadOutcome } from "../core/policy-read.js"
 import type { MergePolicy } from "../core/policy.js";
 import { DEFAULT_MERGE_POLICY } from "../core/policy.js";
 import { appendDecisionRecord } from "../core/decision-log.js";
-import { checkExitCode, deriveCheckVerdict, derivePullRequestVerdict } from "../core/verdict.js";
+import {
+  checkExitCode,
+  deriveCheckVerdict,
+  derivePullRequestVerdict,
+  isOpenQuestion,
+  withReview,
+} from "../core/verdict.js";
+import { anthropicReviewer } from "../review/anthropic.js";
+import { reviewChange, type Reviewer } from "../review/review.js";
 import {
   openResultJournal,
   openResultJournalAt,
@@ -142,6 +150,11 @@ export interface CheckFlags {
   /** npm registry base URL a check may download from. */
   readonly registry?: string;
   /**
+   * Ask a model about what the checks leave open: `true` for the default one, or
+   * its name. Never on by itself, because it sends code to the model's provider.
+   */
+  readonly review?: boolean | string;
+  /**
    * Append the run's decision to this JSONL file instead of only reporting it.
    *
    * The log is what `flama audit` compares with what happened afterwards, so
@@ -176,6 +189,8 @@ export interface CheckDeps {
   ) => Promise<CheckResult[]>;
   /** Per-check runner replacements; used by tests to answer with known data. */
   readonly checkOverrides?: CheckOverrides;
+  /** The model that `--review` asks; tests answer in its place. */
+  readonly reviewer?: Reviewer;
   /** Where report/JSON output and progress messages go. */
   readonly io?: CheckIo;
   /**
@@ -249,6 +264,9 @@ function inconclusiveReport(
   };
 }
 
+/** Each review is two requests. */
+const REVIEWS_AT_ONCE = 4;
+
 /** Everything {@link checkPackage} needs beyond the change itself. */
 interface PackageCheckDeps {
   readonly shared: SharedWork;
@@ -297,6 +315,40 @@ function pullRequestVerdict(packages: readonly PackageCheckReport[]): CheckVerdi
         .join(", ")}`,
     ],
   };
+}
+
+/**
+ * Asks the model about the packages that the checks left open.
+ *
+ * One package that cannot merge holds the whole pull request, so then there is
+ * nothing to gain from an opinion about the others, and none is paid for.
+ */
+async function reviewOpenQuestions(
+  packages: readonly PackageCheckReport[],
+  contextOf: (change: PackageChange) => CheckContext,
+  reviewer: Reviewer,
+  io: CheckIo,
+): Promise<readonly PackageCheckReport[]> {
+  const open = packages.filter(isOpenQuestion);
+  const held = packages.some(
+    (entry) =>
+      entry.notInstallable === undefined &&
+      entry.verdict.decision === "review" &&
+      !open.includes(entry),
+  );
+  if (held || open.length === 0) return packages;
+  const reviewed = new Map<PackageCheckReport, PackageCheckReport>();
+  for (let at = 0; at < open.length; at += REVIEWS_AT_ONCE) {
+    await Promise.all(
+      open.slice(at, at + REVIEWS_AT_ONCE).map(async (entry) => {
+        const review = await reviewChange(contextOf(entry.change), reviewer, (line) => {
+          io.stderr(`${line}\n`);
+        });
+        reviewed.set(entry, { ...entry, review, verdict: withReview(entry.verdict, review) });
+      }),
+    );
+  }
+  return packages.map((entry) => reviewed.get(entry) ?? entry);
 }
 
 async function checkPackage(
@@ -601,7 +653,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     `${String(total)} changed ${total === 1 ? "package" : "packages"} since ${flags.base}\n`,
   );
 
-  const packages: PackageCheckReport[] = [];
+  let packages: PackageCheckReport[] = [];
   const otherMachines = packagesForOtherMachines(cwd, changes);
   const packagesTogether = changes.filter(
     (change) => !otherMachines.has(change.lockfilePath),
@@ -699,6 +751,23 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
           },
         ),
       );
+    }
+    if (flags.review !== undefined && flags.review !== false && contents.result.status === "pass") {
+      const reviewer =
+        deps.reviewer ??
+        anthropicReviewer(typeof flags.review === "string" ? flags.review : undefined);
+      const contextOf = (change: PackageChange): CheckContext => ({
+        change,
+        baseRef: flags.base,
+        cwd,
+        ecosystem: ecosystem.id,
+        lockfile,
+        policy,
+        shared,
+        ...(flags.registry === undefined ? {} : { registryUrl: flags.registry }),
+        log: () => undefined,
+      });
+      packages = [...(await reviewOpenQuestions(packages, contextOf, reviewer, io))];
     }
   } catch (error) {
     // A check took the run down with it. The report is still owed: the packages

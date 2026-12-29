@@ -27,6 +27,7 @@ import type {
 const VERDICT_STYLE: Readonly<Record<UpgradeVerdict, ChalkInstance>> = {
   proven: chalk.green,
   tested: chalk.green,
+  reviewed: chalk.green,
   untested: chalk.yellow,
   breaking: chalk.red,
   inconclusive: chalk.yellow,
@@ -171,6 +172,17 @@ function checkLines(checks: readonly CheckResult[]): string[] {
     lines.push(...coverageLines(check));
   }
   return lines;
+}
+
+/** What the model said, named as such: it is an opinion and not a check. */
+function reviewLines({ review }: CheckRunReport["packages"][number]): string[] {
+  if (review === undefined) return [];
+  const answer = review.verdict === "none" ? "no answer" : review.verdict;
+  const style = review.verdict === "safe" ? chalk.green : chalk.yellow;
+  return [
+    style(`  ${review.verdict === "safe" ? "✓" : "?"} model review by ${review.model}: ${answer}`),
+    ...review.reasons.map((reason) => chalk.dim(`      - ${reason}`)),
+  ];
 }
 
 /** The verdict line of one package block. */
@@ -324,6 +336,7 @@ export function renderCheckReport(report: CheckRunReport): string {
     const lines = [
       chalk.bold(changeLabel(entry.change)),
       ...checkLines(entry.checks),
+      ...reviewLines(entry),
       packageVerdictLine(entry),
       // The reasons for this package are always shown, with or without
       // --verbose: a decision a script or a human has to act on is not a

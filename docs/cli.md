@@ -111,6 +111,8 @@ Options:
                           repository has, package-lock.json before pnpm-lock.yaml)
   --registry <url>        registry to download missing versions from (default:
                           https://registry.npmjs.org)
+  --review [model]        ask a Claude model about what the checks leave open,
+                          with your own API key (default: claude-sonnet-5-6)
   --record <path>         append the decision to a decision log for 'flama
                           audit' to read
   --pr <number>           pull request number this run decides about (recorded
@@ -174,13 +176,15 @@ else
 fi
 ```
 
-The verdict says what the checks found, and only two can `merge`:
+The verdict says what the checks found. `proven`, `tested` and `reviewed` can `merge`:
 
 - `proven`: nothing your project runs has changed, by one of the two proofs above. It does not need
   the tests to have run the changed code.
 - `tested`: nothing you use broke, the build and tests pass, and the tests ran all the changed code.
   It is a review when Flama could not trace what your application loads, because a package can also
   change files that are not code.
+- `reviewed`: the checks left it open, and two reviews by a model both said it is safe
+  ([Asking a model](#asking-a-model)). An opinion, not a proof.
 - `untested`: nothing you use broke, but the tests do not show it. Your base branch may already
   fail, no test may load the package, some changed code did not run, or no code changed at all (only a
   binary or a data file did). Always a review, with what
@@ -196,6 +200,36 @@ names the package outside an import: in a config file, or in a script that runs 
 
 Flama never merges anything. A `merge` decision means "nothing in the checks asks for a
 review", which is not the same as "this is safe".
+
+### Asking a model
+
+`--review` is a second layer for upgrades that the checks can neither prove nor refuse. Without the
+flag no model is involved. With it, Flama asks a Claude model through Anthropic's API, using the key in
+`ANTHROPIC_API_KEY`. Name another model with `--review claude-opus-5-6`.
+
+- **When it asks.** Only when no check failed, the pull request changes nothing besides dependency
+  files, and every other changed package can merge or is an open question too.
+- **What it sends.** The dependency's name, versions and diff; the files of your project that name it
+  (long ones are cut to the lines around each use); the files of installed packages that load it; `type`,
+  `engines`, `browserslist` and the npm scripts that run its command from your `package.json`. Flama
+  names your files on stderr when it sends them. It does not look for secrets in them: do not use
+  `--review` when a file that imports a dependency also holds a key.
+- **What it takes to merge.** Two independent reviews that both say `safe`. One that says `breaks` or
+  `unsure`, a refusal, an error or an unreadable answer leaves the verdict as it was, with the reason.
+- **What it does not review.** A package that runs a script when it is installed, a changed file that is
+  not text, more than 800 KB of changes, a package used in very many files, or a use that cannot be read.
+  Those stay open. pnpm and Python projects are not supported yet.
+- **What it costs.** A few cents for a small upgrade, and up to a few dollars for the largest.
+
+How far to trust it: we planted 42 changes in real packages and collected 23 upgrades with a known
+break. In two rounds with the default model, none of the planted bugs that broke the project's own use was
+called safe, and neither was any of 10 attacks, such as hidden malware or comments that ask for approval.
+One known break was called safe, correctly for the way that project uses the package. That is a small
+test, and a model can be wrong. The dependency's code is data to the model, but a new kind of attack may
+still mislead it.
+
+On GitHub, pull requests from forks cannot read your secrets, and Dependabot's read only
+[Dependabot secrets](https://docs.github.com/en/code-security/dependabot/working-with-dependabot/automating-dependabot-with-github-actions).
 
 ## `flama audit`
 

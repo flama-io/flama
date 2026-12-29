@@ -18,7 +18,7 @@ rule the code does not enforce. Do not rely on the second kind.
 | Policy integrity          | A policy the PR can rewrite is no policy at all                           | policy file read from the base ref |
 | CI credentials            | A write token in the job that runs PR code can be stolen by that code     | GitHub Actions environment         |
 | Cache integrity           | A poisoned cache replays stale or attacker-chosen API surfaces            | SQLite file under the cache dir    |
-| User's application source | Never modified, never uploaded                                            | your repository                    |
+| User's application source | Never modified; uploaded only with `--review`                             | your repository                    |
 | Registry credentials      | Flama does not use any; must never read or leak them                      | `~/.npmrc` (not ours to touch)     |
 | Machine state             | No telemetry, no update checks, no config mutation                        | —                                  |
 | Developer trust           | Misleading "security tool" framing                                        | docs, README, help text            |
@@ -160,7 +160,7 @@ check-trust.ts` fetches the packument and turns the findings into one result. `t
   responses under one shared budget, an oversized archive and an invalid package name against the
   local fake registry in `src/core/fake-registry.ts`.)_
 - **Silent by default.** No telemetry, no analytics, no update checks, no "phone home" beacon.
-  _(Implemented: the only outbound requests are the documented registry `GET`s of [Network requests](#network-requests).)_
+  _(Implemented: the only outbound requests are the ones listed in [Network requests](#network-requests).)_
 - **Policy is read from the base ref, never from the PR.** The policy that
   decides what may merge, what commands to run and which install scripts are allowed is read from the
   base branch. A pull request cannot change the rules it is judged by, and an invalid policy is an
@@ -310,8 +310,19 @@ A dependency can keep an identical API and change what it does. Run your test su
 
 ## Network requests
 
-Flama talks to exactly one host class: the npm registry configured for your npm client
-(`https://registry.npmjs.org` by default, overridable per call with `registryUrl`).
+Flama talks to the npm registry configured for your npm client (`https://registry.npmjs.org` by
+default, overridable per call with `registryUrl`), and to nothing else unless you pass
+`flama check --review`.
+
+With `--review`, and only then, it sends the diff of a dependency and the parts of your files that use it
+to Anthropic's API, authenticated with your key. [Asking a model](cli.md#asking-a-model) lists what is
+sent. The model has no tools and runs nothing; all it can do is answer `safe`, `breaks` or `unsure`, and
+only two `safe` answers change a decision. What it reads is untrusted, so a dependency could try to talk
+it into one. Failed checks cannot be overruled.
+
+The key is not passed to the commands Flama runs. They run as the same user though, so a build or test
+that a new version tampered with could read it from the memory of the running job. Use a key with a low
+spending limit that is good for nothing else.
 
 | Request                                     | When                                                                                                                                                                                                                                      | Data sent              | Notes                                                                                                                                                                                                                                                                                                                                                                                                               |
 | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

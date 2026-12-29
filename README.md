@@ -62,17 +62,30 @@ npx flama init
 
 ## What the answer means
 
-| Verdict        | Meaning                                                                           | Exit code  |
-| -------------- | --------------------------------------------------------------------------------- | ---------- |
-| `proven`       | Nothing your project runs has changed.                                            | `0`        |
-| `tested`       | Nothing you use broke, and your tests ran the changed code.                       | `0` or `3` |
-| `untested`     | Nothing you use broke, but your tests do not show it. What they missed is listed. | `3`        |
-| `breaking`     | Something you use broke. Flama says what and where.                               | `1`        |
-| `inconclusive` | Flama could not tell whether something you use broke. The reason is listed.       | `2`        |
+| Verdict        | Meaning                                                                                    | Exit code  |
+| -------------- | ------------------------------------------------------------------------------------------ | ---------- |
+| `proven`       | Nothing your project runs has changed.                                                     | `0`        |
+| `tested`       | Nothing you use broke, and your tests ran the changed code.                                | `0` or `3` |
+| `reviewed`     | The checks left it open, and two model reviews both said it is safe. Only with `--review`. | `0`        |
+| `untested`     | Nothing you use broke, but your tests do not show it. What they missed is listed.          | `3`        |
+| `breaking`     | Something you use broke. Flama says what and where.                                        | `1`        |
+| `inconclusive` | Flama could not tell whether something you use broke. The reason is listed.                | `2`        |
 
 Exit code `3` asks a person to look before merging. Add `--json` for the same report in a form scripts can read.
 
 Flama reports. It never merges, comments or pushes.
+
+## Ask a model about the rest
+
+Some upgrades can be neither proven nor refused by the checks. With `--review`, a Claude model reads
+the dependency's diff next to the code of yours that uses it, with your own API key:
+
+```bash
+ANTHROPIC_API_KEY=... npx flama check --base origin/main --review
+```
+
+It is off by default, because it sends that code to Anthropic. See
+[Asking a model](docs/cli.md#asking-a-model) for what is sent and how far to trust the answer.
 
 ## What it checks
 

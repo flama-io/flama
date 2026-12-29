@@ -26,6 +26,9 @@ your shell or CI job, or run the CLI as `node --env-file=.env ./node_modules/.bi
 | `FLAMA_CHECK_MEMORY_MB`         | implemented          | Heap budget for a single check, in megabytes, measured on flama's own process heap. A check that crosses it is stopped and reported `unknown` with the reason. Unset, the limit is the runtime's own heap ceiling less 10% headroom, which is the right number for most machines; set it when the ceiling is not — a container whose memory limit is far lower would be OOM-killed before any in-process watchdog could say anything. It bounds flama, not the children a check spawns: an install, a build or a test child is capped by its time limit alone, and a child that fills the box can be OOM-killed with no report — see [Checks](checks.md#when-a-run-ends-early). |
 | `FLAMA_LOG_LEVEL`               | design rule, pending | Verbosity of diagnostics. **Not read by any code path yet** — setting it today does nothing. See [Security model](security-model.md#configuration).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
 
+`flama check --review` also reads `ANTHROPIC_API_KEY`, through Anthropic's SDK. Flama does not store it,
+and the commands it runs do not see it. See [Asking a model](cli.md#asking-a-model).
+
 The unrelated standard variable `XDG_CACHE_HOME` moves that tarball cache to
 `$XDG_CACHE_HOME/flama` (or `~/.cache/flama`) when `FLAMA_CACHE_DIR` is not set.
 
