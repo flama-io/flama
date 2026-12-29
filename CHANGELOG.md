@@ -16,6 +16,9 @@ breaking changes.
   Interfaces that such a namespace lists are now compared too.
 - Fixed a false `breaking`: a function that became a constant holding the same function, as in
   `@vitejs/plugin-react` 6.4.0, is compared by how it is called.
+- Fixed a false `breaking`: when a package gives the same file a second public path, as `minimatch`
+  11.0.30 does with `./raw`, its exports are no longer reported as gone from the first one. A second
+  path that disappears is now reported.
 - Installing the copies of a pull request no longer starts a program that its `.npmrc` names as `git`.
   `--ignore-scripts` does not cover that.
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
