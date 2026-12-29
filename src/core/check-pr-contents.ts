@@ -44,6 +44,8 @@ import {
   compareSnyk,
   baseName,
   DEFAULT_LOCKFILE,
+  describeOutside,
+  isComparedLockfile,
   type Comparison,
   type Finding,
 } from "./pr-contents.js";
@@ -120,7 +122,7 @@ export async function checkPullRequestContents(
   for (const path of outside) {
     findings.push({
       level: "fail",
-      detail: `${path} is not a file a dependency pull request may change`,
+      detail: describeOutside(path, lockfile),
     });
   }
   if (outside.length > 0) {
@@ -130,8 +132,7 @@ export async function checkPullRequestContents(
   }
 
   for (const path of mergeable) {
-    const name = baseName(path);
-    if (name === baseName(lockfile)) {
+    if (isComparedLockfile(path, lockfile)) {
       notes.push(`${path} changed, which is the dependency change itself`);
       continue;
     }

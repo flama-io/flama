@@ -6,6 +6,9 @@ breaking changes.
 
 ## Unreleased
 
+- Fixed a false "merge": when a pull request also changes a lockfile in another folder, such as
+  `docs/package-lock.json`, the run asks for a review and names it. Only the compared lockfile was read,
+  and the other one passed because it has the same name.
 - A first step for Python: `flama check` lists the packages that a pull request changes in `uv.lock`,
   without installing anything. `app-usage` and `api-surface` can compare two versions from their source,
   but Flama cannot download Python packages yet, so every package is still `inconclusive`.

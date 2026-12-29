@@ -54,7 +54,11 @@ describe("the allowlist", () => {
   it("matches a workspace manifest, which is the same rule as the root one", () => {
     expect(isMergeablePath("package.json")).toBe(true);
     expect(isMergeablePath("apps/host/package.json")).toBe(true);
-    expect(isMergeablePath("apps/host/package-lock.json")).toBe(true);
+    expect(isMergeablePath("package-lock.json")).toBe(true);
+    expect(isMergeablePath("apps/host/package-lock.json", "apps/host/package-lock.json")).toBe(
+      true,
+    );
+    expect(isMergeablePath("package-lock.json", "./package-lock.json")).toBe(true);
     expect(isMergeablePath(".snyk")).toBe(true);
   });
 

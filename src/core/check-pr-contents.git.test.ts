@@ -195,6 +195,20 @@ describe("what a pull request may contain", () => {
     expect((await change("package-lock.json", "pnpm-lock.yaml")).status).toBe("fail");
   });
 
+  it("does not take a lockfile in another folder for the one that is compared", async () => {
+    const files = { "package-lock.json": "{}", "docs/package-lock.json": "{}" };
+    const edit = { "docs/package-lock.json": '{"lockfileVersion": 3}' };
+
+    const other = (await contents(files, edit, "package-lock.json")).result;
+    expect(other.status).toBe("fail");
+    expect(other.evidence).toContain("docs/package-lock.json");
+    expect(JSON.stringify(other)).toContain(
+      "nothing looked at its packages: this run compared package-lock.json",
+    );
+    expect((await contents(files, edit, "docs/package-lock.json")).result.status).toBe("pass");
+    expect((await contents(files, edit, "./docs/package-lock.json")).result.status).toBe("pass");
+  });
+
   it("passes a dependency version bump in the manifest", async () => {
     const found = await contents(
       { "package.json": MANIFEST, "package-lock.json": "{}" },

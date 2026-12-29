@@ -33,6 +33,8 @@
  * differs. Reading the two sides is the job of `core/check-pr-contents.ts`.
  */
 
+import { posix } from "node:path";
+
 import { parseSnykFile, type SnykSection } from "./snyk-file.js";
 
 /** The lockfile of a run that names no other: npm's. */
@@ -42,8 +44,9 @@ export const DEFAULT_LOCKFILE = "package-lock.json";
  * The files a dependency pull request may touch, by base name, next to the
  * lockfile of the run.
  *
- * Only the lockfile that the run compares may change. A repository can hold a
- * second one, and nothing looked at the packages that moved in there.
+ * Only the lockfile that the run compares may change, told by its path. A
+ * repository can hold a second one, of another package manager or of the same
+ * one in another folder, and nothing looked at the packages that moved in there.
  *
  * Matched on the base name, so a workspace's `package.json` counts: the field
  * rule below is what keeps a workspace manifest honest.
@@ -79,8 +82,31 @@ export interface Comparison {
 
 /** Whether a path is one of the files a dependency pull request may touch. */
 export function isMergeablePath(path: string, lockfile: string = DEFAULT_LOCKFILE): boolean {
-  const name = baseName(path);
-  return name === baseName(lockfile) || MERGEABLE_FILE_NAMES.includes(name);
+  return isComparedLockfile(path, lockfile) || MERGEABLE_FILE_NAMES.includes(baseName(path));
+}
+
+/** Whether a changed file is the lockfile the run compares; `./` in front is the same path. */
+export function isComparedLockfile(path: string, lockfile: string): boolean {
+  return path === posix.normalize(lockfile);
+}
+
+/** Lockfiles that hold packages: one that changed and was not compared needs its own run. */
+const LOCKFILE_NAMES: readonly string[] = [
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+  "uv.lock",
+  "packages.lock.json",
+];
+
+/** Why a changed file keeps the pull request from merging without a person. */
+export function describeOutside(path: string, lockfile: string): string {
+  return LOCKFILE_NAMES.includes(baseName(path))
+    ? `${path} changed too, and nothing looked at its packages: this run compared ${lockfile}`
+    : `${path} is not a file a dependency pull request may change`;
 }
 
 /** Splits the changed files into the mergeable ones and everything else. */
