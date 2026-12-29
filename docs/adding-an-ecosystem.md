@@ -54,6 +54,16 @@ questions: what an upgrade breaks in the project's source, how the API of two ve
 whether other compiled packages still find what they need. Its files are in `helpers/dotnet/`, and a
 new question goes into `Program.cs` there.
 
+`src/core/check-dotnet.ts` turns these facts into `type-compile`, `app-usage` and `api-surface`. It gets
+the assemblies from a `DotnetPackageSource`, one set for each target framework in the lockfile. No
+ecosystem uses it yet, because Flama cannot download from NuGet. `src/core/dotnet-project.ts` reads the
+settings and the source files of a project without MSBuild. What it does not understand, or cannot see,
+such as a Razor page, makes the answer `unknown`.
+
+.NET brings its own copy of some packages and uses it unless the package's is newer. To tell which one a
+program uses, the checks need the reference assemblies of the .NET version that the project targets. The
+source can give them (`framework`); NuGet has them as packages, such as `Microsoft.NETCore.App.Ref`.
+
 ## What each check has to establish
 
 [The checks](checks.md) lists the questions. They are the same in every language; how you answer them
