@@ -90,7 +90,8 @@ helper: a small program in that language, in `helpers/<id>/`. `src/core/helper.t
 
 The Python helper needs Python 3.11 or newer and only its standard library. `src/core/python-facts.ts`
 lists its questions: what an upgrade changes at each place where the project uses the package, and how
-the API of two versions differs. `library.py` reads a package, `usage.py` reads the project, and
+the API of two versions differs. `library.py` reads a package, `usage.py` reads the project, `unchanged.py`
+tells whether a call that cannot be followed is defined the same in both versions, and
 `compare.py` puts the two together. `uv_lock.py` reads a `uv.lock` with `tomllib`, for the questions in
 `src/core/uv-lock-*.ts`. To add a question, write a function in `compare.py` or in a module
 next to it, and add it to `QUESTIONS` in `flama_helper.py`.

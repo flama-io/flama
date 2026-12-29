@@ -5,6 +5,7 @@ import inspect
 import os
 
 from library import ABSENT, FUNCTIONS, PRESENT, Class, Function, Instance, Library, Module, Outside, Unknown
+from unchanged import Descriptions, same_call, same_decorators, text
 from usage import Reader, written
 
 Parameter = inspect.Parameter
@@ -87,6 +88,7 @@ class Comparison:
         self.before, self.after = before, after
         self.breaks, self.changed, self.obsolete, self.not_known = [], [], [], []
         self.uses = {}
+        self.described = (Descriptions(before), Descriptions(after))
 
     def file(self, name, tree):
         reader = Reader(tree, self.before.tops() | self.after.tops())
@@ -135,6 +137,8 @@ class Comparison:
         place = {**place, "about": "call"}
         for side in (old, new):
             if not isinstance(side, Function):
+                if same_call(*self.described, use.path, follow):
+                    return
                 reason = side.reason if isinstance(side, Unknown) else "Python itself makes the object in one version only"
                 self.not_known.append({**place, "reason": reason})
                 return
@@ -148,15 +152,22 @@ class Comparison:
             self._break(place, "async", f"{place['name']} has to be awaited now", use)
         if not warns(old) and warns(new):
             self.obsolete.append(place)
+        certain = self.before.certain(old) and self.after.certain(new)
+        clear = certain or same_decorators(*self.described, old, new)
+        unclear = {**place, "about": "call", "reason": "a decorator of it changed, and decides which arguments it takes"}
         if handed_on:
-            return  # Whatever it hands on, the function takes the same as before.
+            # Whatever it hands on, the function takes the same as before.
+            self.not_known += [] if clear else [unclear]
+            return
         bound, shape, _ = bind(call, old)
         if bound is None:
             return  # It did not fit before either, so the source does not say how it is called.
         now, new_shape, reason = bind(call, new)
         if now is None:
-            sure = self.before.certain(old) and self.after.certain(new)
-            self._break(place, "call", f"{place['name']}: {reason}", use, sure)
+            self._break(place, "call", f"{place['name']}: {reason}", use, certain)
+            return
+        if not clear:
+            self.not_known.append(unclear)
             return
         self._meaning(place, bound, shape, now, new_shape)
 
@@ -179,7 +190,7 @@ class Comparison:
 
 def takes(function):
     """The arguments of a function, to tell whether two versions take the same."""
-    return function.bound, [ast.dump(node.args) for node in function.nodes]
+    return function.bound, [text(node.args) for node in function.nodes]
 
 
 def warns(function):
