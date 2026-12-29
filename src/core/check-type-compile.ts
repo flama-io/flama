@@ -229,13 +229,26 @@ export async function runTypeCompileCheck(
   const preExisting = totals === undefined ? diff.alreadyThere.length : totals.target;
 
   if (breaking.length > 0) {
+    // A break found in a project that could be read is a break, even when a
+    // project the app links to could not be read: the report names what was
+    // found and says, beside it, which part of the monorepo went unchecked.
+    const unread = comparison.unread.length;
     return {
       check: "type-compile",
       category: "compatibility",
       status: "fail",
-      evidence: `the upgrade introduced ${String(breaking.length)} new TypeScript error${breaking.length === 1 ? "" : "s"} in this app`,
+      evidence: `the upgrade introduced ${String(breaking.length)} new TypeScript error${breaking.length === 1 ? "" : "s"} in this app${unread === 0 ? "" : `, and ${String(unread)} project${unread === 1 ? "" : "s"} of the monorepo could not be read`}`,
       findings: [...breaking, ...information],
     };
+  }
+  if (comparison.unread.length > 0) {
+    // No new error over part of the app is not the same as no new error, so this
+    // stays `unknown` and names the projects that went unchecked.
+    return unknown(
+      "type-compile",
+      `the app could not be fully type-checked on both sides: ${comparison.unread[0]?.reason ?? "a project went unchecked"}`,
+      [...comparison.unread].map((found) => `${found.file}: ${found.reason}`),
+    );
   }
   return {
     check: "type-compile",

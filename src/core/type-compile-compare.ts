@@ -49,6 +49,7 @@ import {
   type TsCompileDiff,
   type UnreadSide,
 } from "./ts-compile-diff.js";
+import { type TsCompileProblem } from "./ts-compile.js";
 import { sideReader, type SideReader, type StoppedSide } from "./type-compile-side.js";
 import type { CheckContext } from "./checks.js";
 
@@ -86,6 +87,14 @@ export interface TypeCompileComparison {
   readonly changedPackages: readonly string[];
   /** Errors on each side, for the evidence line. */
   readonly totals: { readonly base: number; readonly target: number } | undefined;
+  /**
+   * Projects that went unchecked on either side, each naming itself.
+   *
+   * In a monorepo one project's unreadable config leaves the others to be
+   * checked as usual, so the findings that came back stand — but a *clean* run
+   * over part of the app is not a clean run over the app, and this says so.
+   */
+  readonly unread: readonly TsCompileProblem[];
 }
 
 /** Injection points, so tests can drive this without npm or a compiler. */
@@ -161,6 +170,7 @@ export async function compareSides(
       typeChanges: [],
       changedPackages: [],
       totals: undefined,
+      unread: [],
     };
   }
 
@@ -177,6 +187,7 @@ export async function compareSides(
       typeChanges: [],
       changedPackages: [],
       totals: undefined,
+      unread: [],
     };
   }
   const changed = await readChangedPackages(cwd, baseRef, lockfileName);
@@ -188,6 +199,7 @@ export async function compareSides(
       typeChanges: [],
       changedPackages: [],
       totals: undefined,
+      unread: [],
     };
   }
   const changedPackages = [...new Set(changed.changes.map((entry) => entry.name))];
@@ -207,6 +219,7 @@ export async function compareSides(
       typeChanges: [],
       changedPackages,
       totals: undefined,
+      unread: [],
     };
   }
   const baseManifest = await readBaseFile("package.json", baseRef, cwd);
@@ -218,6 +231,7 @@ export async function compareSides(
       typeChanges: [],
       changedPackages,
       totals: undefined,
+      unread: [],
     };
   }
 
@@ -280,6 +294,7 @@ export async function compareSides(
         typeChanges: [],
         changedPackages,
         totals: undefined,
+        unread: [],
       };
     }
     const prInstall = await install("pr", prDir);
@@ -291,6 +306,7 @@ export async function compareSides(
         typeChanges: [],
         changedPackages,
         totals: undefined,
+        unread: [],
       };
     }
 
@@ -304,6 +320,7 @@ export async function compareSides(
       typeChanges: [],
       changedPackages,
       totals: undefined,
+      unread: [],
     });
     const read = options.readSide ?? sideReader(root, childEnvironment(env));
     const common = { projectDir: cwd, changedPackages };
@@ -327,6 +344,11 @@ export async function compareSides(
       typeChanges: changedSymbolTypes(base, target),
       changedPackages,
       totals: { base: base.errors.length, target: target.errors.length },
+      unread: [
+        ...new Map(
+          [...base.unread, ...target.unread].map((p) => [`${p.file}:${p.reason}`, p]),
+        ).values(),
+      ],
     };
   } finally {
     rmSync(root, { recursive: true, force: true });
