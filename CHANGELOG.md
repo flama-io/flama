@@ -6,6 +6,8 @@ breaking changes.
 
 ## Unreleased
 
+- A first step for Python: `flama check` lists the packages that a pull request changes in `uv.lock`,
+  without installing anything. No check looks at Python packages yet, so each one is `unknown`.
 - An upgrade whose two versions contain the same code is `proven`, without entry points, an install or
   tests. Many small releases only change a version number, comments or a readme.
 - `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an

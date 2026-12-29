@@ -31,7 +31,7 @@ describe("package metadata", () => {
   });
 
   it("publishes dist/, helpers/, README.md and LICENSE via the files array", () => {
-    expect(pkg["files"]).toEqual(["dist", "helpers", "README.md", "LICENSE"]);
+    expect(pkg["files"]).toEqual(["dist", "helpers", "!**/__pycache__", "README.md", "LICENSE"]);
   });
 
   it("does not declare itself as a dependency", () => {

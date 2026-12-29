@@ -26,7 +26,9 @@ PR verdict: breaking — review (exit 1)
 
 > **Status: early.** Flama checks JavaScript and TypeScript projects that use npm with a
 > `package-lock.json`. For packages without types it compares names and parameters
-> only, and some upgrades of the ones you import come out `inconclusive`. Other languages are on the [roadmap](ROADMAP.md).
+> only, and some upgrades of the ones you import come out `inconclusive`. Python projects with a
+> `uv.lock` are read as far as which packages changed; no check is implemented for them yet, so a
+> Python run reports every check `unknown`. Other languages are on the [roadmap](ROADMAP.md).
 
 ## Install
 

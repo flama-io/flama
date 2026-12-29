@@ -629,6 +629,21 @@ Stated plainly so nobody builds on these:
 Most tasks are about a day. T4, T5 and T12 are larger and should be split when they
 are picked up. T1 also sets up the helper of §13, with only the question it needs.
 
+**T1 is built.** `uv.lock` is read by the helper (`helpers/python/uv_lock.py`, question
+`read-uv-lock`), turned into entries and changes in `src/core/uv-lock-snapshot.ts` and
+`src/core/uv-lock-diff.ts`, and reported by `detectUvLockChanges` in `src/core/uv-lock-changes.ts`;
+`src/ecosystems/python.ts` is the ecosystem, and every check it has answers `unknown`. Two things
+differ from the plan above:
+
+- The upload time and the sha256 are read and kept, but not yet reported as part of a change: the
+  trust rules that would use them (T13) are not written. What a change reports today is the
+  version, the kind of change, the role and the scope.
+- `lockfileVersion` is now `number | string`, as §8 item 3 asked; it is uv's `version` field.
+
+Fixtures are real lockfiles written by `uv lock` (uv 0.14.0, CPython 3.13.12, revision 5) in
+`tests/fixtures/python/uv-lock/`, edited only where a second resolution is not reproducible; that
+directory is in `.prettierignore`, because rewriting uv's output would make it not uv's output.
+
 - **T1 — Python lockfile reader (`uv.lock`).** Implement `detectChanges` for
   `uv.lock` with `tomllib`, in the Python helper, returning `name/kind/fromVersion/toVersion` plus the
   sha256 and `upload-time` already in the file, and `inconclusive` for anything
