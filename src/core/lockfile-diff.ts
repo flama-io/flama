@@ -13,14 +13,18 @@
  *   transitive packages, two versions of one package, aliases and workspaces.
  * - {@link detectChangedPackages} does the reading, and every way the reading
  *   can fail becomes an `inconclusive` result with a fix in the message: a base
- *   ref a shallow clone does not have, a v1/yarn/pnpm lockfile, a git or file
- *   dependency, or a `package.json` that changed while its lockfile did not.
- *   A failure is never an empty change list, because an empty list is what a
- *   caller reads as "nothing to check".
+ *   ref a shallow clone does not have, a lockfile of a version it does not read,
+ *   a git or file dependency, or a `package.json` that changed while its
+ *   lockfile did not. A failure is never an empty change list, because an empty
+ *   list is what a caller reads as "nothing to check".
+ *
+ * Two lockfile formats are read: npm's `package-lock.json` (v2 and v3) and
+ * pnpm's `pnpm-lock.yaml` (v6 and v9). Which one a document is, is decided by
+ * its file name, and a name neither manager writes is the caller's problem.
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 
 import { describeLockfileBlocker, type LockfileBlocker } from "./lockfile-blockers.js";
 import {
@@ -30,6 +34,7 @@ import {
   gitRepoRoot,
   gitShowFile,
 } from "./git.js";
+import { pairInstances } from "./lockfile-instances.js";
 import {
   aliasOf,
   isRemoteDependency,
@@ -42,6 +47,7 @@ import {
   type LockfileEntry,
   type LockfileSnapshot,
 } from "./lockfile-snapshot.js";
+import { parsePnpmLockfile } from "./pnpm-lockfile.js";
 
 export type { DependencyRole, DependencyScope } from "./lockfile-snapshot.js";
 export { describeLockfileBlocker } from "./lockfile-blockers.js";
@@ -110,8 +116,10 @@ export interface ChangedPackagesOptions {
 /** Lockfile names of the package managers Flama does not read yet. */
 const OTHER_MANAGERS: readonly (readonly [file: string, manager: string])[] = [
   ["yarn.lock", "yarn"],
-  ["pnpm-lock.yaml", "pnpm"],
 ];
+
+/** The lockfile pnpm writes, which is the one manager besides npm that Flama reads. */
+const PNPM_LOCKFILE = "pnpm-lock.yaml";
 
 /**
  * Compares the lockfile at the base ref with the one in the working tree.
@@ -143,11 +151,11 @@ export async function detectChangedPackages(
     const other = otherManagerIn(root);
     return inconclusive([
       other === undefined
-        ? { kind: "lockfile-missing", path: lockfile }
+        ? { kind: "lockfile-missing", path: lockfile, hint: pnpmHint(root) }
         : {
             kind: "lockfile-unsupported",
             path: other[0],
-            detail: `${other[1]} lockfiles are not supported yet; Flama reads package-lock.json v2 and v3`,
+            detail: `${other[1]} lockfiles are not supported yet; Flama reads package-lock.json v2 and v3 and pnpm-lock.yaml v6 and v9`,
           },
     ]);
   }
@@ -215,10 +223,7 @@ export function diffLockfiles(
   head: LockfileSnapshot,
   rootManifestKeys?: ReadonlySet<string>,
 ): PackageChange[] {
-  const paths = new Set<string>(base.entries.keys());
-  for (const path of head.entries.keys()) {
-    paths.add(path);
-  }
+  const groups = pairInstances(base, head);
 
   const provided = new Set(
     [...head.entries].flatMap(([path, entry]) => (isLinkedPath(path) ? [...entry.commands] : [])),
@@ -226,13 +231,9 @@ export function diffLockfiles(
   const changes: PackageChange[] = [];
   // Head first: an instance that only the base has is looked up there instead.
   const sides: readonly ReadonlyMap<string, LockfileEntry>[] = [head.entries, base.entries];
-  for (const path of paths) {
-    if (path === "") {
-      // The project itself: not a dependency of anything.
-      continue;
-    }
-    const before = base.entries.get(path);
-    const after = head.entries.get(path);
+  for (const group of groups) {
+    const { before, after } = group;
+    const path = group.headPath ?? group.basePath ?? group.key;
     if (before !== undefined && after !== undefined) {
       const change = changedInstance(path, before, after, sides, rootManifestKeys);
       if (change !== undefined) {
@@ -375,6 +376,16 @@ function otherManagerIn(root: string): readonly [string, string] | undefined {
   return undefined;
 }
 
+/**
+ * What to say when the lockfile asked for is not there but pnpm's is: the run
+ * is pointing at the wrong manager more often than the repository has none.
+ */
+function pnpmHint(root: string): string | undefined {
+  return existsSync(join(root, PNPM_LOCKFILE))
+    ? `this repository is installed with pnpm, so read \`pnpm-lock.yaml\` with \`--lockfile ${PNPM_LOCKFILE}\``
+    : undefined;
+}
+
 /** The other manager's lockfile among a list of root entries, if any. */
 function otherManagerAt(entries: readonly string[]): readonly [string, string] | undefined {
   for (const candidate of OTHER_MANAGERS) {
@@ -392,23 +403,58 @@ function parseLockfileOrBlocker(
 ):
   | { readonly ok: true; readonly snapshot: LockfileSnapshot }
   | { readonly ok: false; readonly blocker: LockfileBlocker } {
+  const parsed = basename(path) === PNPM_LOCKFILE ? parsePnpm(raw, path) : parseNpm(raw, path);
+  return parsed.ok
+    ? { ok: true, snapshot: parsed.snapshot }
+    : { ok: false, blocker: parsed.blocker };
+}
+
+/**
+ * A read that did not produce a snapshot, with the fix in its blocker.
+ *
+ * The path is part of the blocker, so each reader builds it rather than having
+ * the caller guess which kind of failure it got.
+ */
+type ParsedDocument =
+  | { readonly ok: true; readonly snapshot: LockfileSnapshot }
+  | { readonly ok: false; readonly blocker: LockfileBlocker };
+
+/**
+ * npm's reader, with the two versions npm writes named in the failure.
+ *
+ * v1 has no `packages` map to read a path from, so the fix is to regenerate it
+ * rather than to support it.
+ */
+function parseNpm(raw: string, path: string): ParsedDocument {
   const parsed = parseLockfile(raw);
   if (parsed.ok) {
-    return { ok: true, snapshot: parsed.snapshot };
+    return parsed;
   }
-  return parsed.kind === "unsupported-version"
-    ? {
-        ok: false,
-        blocker: {
-          kind: "lockfile-unsupported",
-          path,
-          detail:
-            parsed.lockfileVersion === 1
-              ? "lockfileVersion 1 has no `packages` map; regenerate it with `npm install --lockfile-version=3` and commit the result"
-              : `lockfileVersion ${parsed.lockfileVersion} is not supported yet; Flama reads v2 and v3`,
-        },
-      }
-    : { ok: false, blocker: { kind: "lockfile-unsupported", path, detail: parsed.detail } };
+  const detail =
+    parsed.kind !== "unsupported-version"
+      ? parsed.detail
+      : parsed.lockfileVersion === 1
+        ? "lockfileVersion 1 has no `packages` map; regenerate it with `npm install --lockfile-version=3` and commit the result"
+        : `lockfileVersion ${parsed.lockfileVersion} is not supported yet; Flama reads v2 and v3`;
+  return { ok: false, blocker: { kind: "lockfile-unsupported", path, detail } };
+}
+
+/** pnpm's reader, with the versions pnpm writes named in the failure. */
+function parsePnpm(raw: string, path: string): ParsedDocument {
+  const parsed = parsePnpmLockfile(raw);
+  if (parsed.ok) {
+    return parsed;
+  }
+  if (parsed.kind === "unresolved-dependency") {
+    return { ok: false, blocker: { kind: "unresolved-dependency", path, detail: parsed.detail } };
+  }
+  const detail =
+    parsed.kind !== "unsupported-version"
+      ? parsed.detail
+      : parsed.lockfileVersion < 6
+        ? `pnpm-lock.yaml v${parsed.lockfileVersion} has no workspace or peer-dependency record Flama can read; regenerate it with pnpm 8 or newer and commit the result`
+        : `pnpm-lock.yaml v${parsed.lockfileVersion} is not supported yet; Flama reads v6 and v9`;
+  return { ok: false, blocker: { kind: "lockfile-unsupported", path, detail } };
 }
 
 /**

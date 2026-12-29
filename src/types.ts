@@ -145,6 +145,16 @@ export interface ConstantSignature {
   readonly valueType: string;
   /** True when the constant is declared with `let` (mutable binding). */
   readonly isMutable: boolean;
+  /** How to call it, when its type is one function; a caller sees no difference. */
+  readonly callable?: CallableConstant;
+}
+
+/** The function that a constant holds, and what hangs on it. */
+export interface CallableConstant {
+  readonly parameters: readonly Parameter[];
+  readonly returnType: string;
+  /** Its own properties and their types: `f.version` of `typeof f & { version: string }`. */
+  readonly members: Readonly<Record<string, string>>;
 }
 
 /**
@@ -850,7 +860,7 @@ export interface PackageCheckReport {
 }
 
 /** The package ecosystems Flama can check, or is learning to. */
-export type EcosystemId = "npm" | "python" | "nuget";
+export type EcosystemId = "npm" | "pnpm" | "python" | "nuget";
 
 /**
  * What one `flama check --base <ref>` run concluded.

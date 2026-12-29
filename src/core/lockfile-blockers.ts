@@ -25,7 +25,14 @@ export type LockfileBlocker =
       readonly detail: string;
       readonly shallow: boolean;
     }
-  | { readonly kind: "lockfile-missing"; readonly path: string; readonly install?: string }
+  | {
+      readonly kind: "lockfile-missing";
+      readonly path: string;
+      /** The command that writes the lockfile, when the ecosystem knows one. */
+      readonly install?: string;
+      /** A more likely explanation and what to do, when there is one. */
+      readonly hint?: string | undefined;
+    }
   | { readonly kind: "lockfile-unsupported"; readonly path: string; readonly detail: string }
   | { readonly kind: "base-lockfile-missing"; readonly ref: string; readonly path: string }
   | {
@@ -34,6 +41,7 @@ export type LockfileBlocker =
       readonly path: string;
       readonly install?: string;
     }
+  | { readonly kind: "unresolved-dependency"; readonly path: string; readonly detail: string }
   | {
       readonly kind: "unpublishable-dependency";
       readonly names: readonly string[];
@@ -63,7 +71,8 @@ export function describeLockfileBlocker(blocker: LockfileBlocker): string {
     case "lockfile-missing":
       return (
         `there is no ${blocker.path} in the repository; run \`${blocker.install ?? INSTALL}\` ` +
-        "and commit the lockfile so the dependency set can be read"
+        "and commit the lockfile so the dependency set can be read" +
+        (blocker.hint === undefined ? "" : `. ${blocker.hint}`)
       );
     case "lockfile-unsupported":
       return `${blocker.path} cannot be read: ${blocker.detail}`;
@@ -77,6 +86,8 @@ export function describeLockfileBlocker(blocker: LockfileBlocker): string {
         `${blocker.manifests.join(", ")} changed but ${blocker.path} did not, so the manifest and the lockfile ` +
         `disagree; run \`${blocker.install ?? INSTALL}\` and commit the updated lockfile`
       );
+    case "unresolved-dependency":
+      return `${blocker.detail}, so the dependency set of ${blocker.path} is unknown; run \`pnpm install\` and commit the lockfile it writes`;
     case "unpublishable-dependency": {
       const sources = blocker.sources;
       if (sources === undefined) {

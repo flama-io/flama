@@ -6,6 +6,11 @@ breaking changes.
 
 ## Unreleased
 
+- A package whose types hold a namespace that exports itself, such as `postcss` 8.5.35 and `iconv-lite`
+  0.7.4, can be compared again. The API check ended with "Maximum call stack size exceeded".
+  Interfaces that such a namespace lists are now compared too.
+- Fixed a false `breaking`: a function that became a constant holding the same function, as in
+  `@vitejs/plugin-react` 6.4.0, is compared by how it is called.
 - Installing the copies of a pull request no longer starts a program that its `.npmrc` names as `git`.
   `--ignore-scripts` does not cover that.
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
@@ -16,6 +21,16 @@ breaking changes.
   project with 3,177 source files that was about 10 seconds for every changed package.
 - When `build-test` fails and the pull request changes several packages, the report now says that they
   were tested together and that the failure does not show which one caused it.
+- `pnpm-lock.yaml` is read: the changed packages come from pnpm's own lockfile, v6 (pnpm 8) and v9
+  (pnpm 9+), workspaces and peer-suffixed variants included. With no `--lockfile` the repository
+  decides which lockfile the run reads, `package-lock.json` first, and a lockfile version Flama does
+  not read makes the run `inconclusive` with the reason rather than "no changes".
+- `pr-contents` allows only the lockfile that Flama compares to change. In a repository with two, a
+  change in the other one is a review, because nothing looked at it.
+- The six checks that read the application's installed tree — `type-compile`, `app-usage`,
+  `build-test`, `reachability`, `build-output` and `coverage` — answer `unknown` in a pnpm run, with
+  the reason: Flama only knows how to install npm's tree, and will not pass or fail on a tree it did
+  not look at.
 
 ## 0.2.0 (2026-12-28)
 

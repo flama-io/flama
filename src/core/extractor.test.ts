@@ -529,6 +529,43 @@ describe("extractApiSurface: reporting what was skipped", () => {
     expect(surface.skipped.map((skip) => skip.name)).toEqual(["api.missing"]);
   });
 
+  it("ends at a namespace that exports itself, and keeps the name", async () => {
+    // The shape of iconv-lite 0.7.4 and postcss 8.5.35.
+    const surface = await extract(
+      manifest,
+      "index.d.ts",
+      [
+        "declare namespace iconv {",
+        "  export function encode(content: string): void;",
+        "  export type { iconv as Iconv };",
+        "}",
+        "export = iconv;",
+        "",
+      ].join("\n"),
+    );
+    expect(surface.exports.map((api) => `${api.kind}:${api.name}`).sort()).toEqual([
+      "function:iconv.encode",
+      "type:iconv.Iconv",
+    ]);
+  });
+
+  it("reads an interface that a namespace lists, once for all its declarations", async () => {
+    const surface = await extract(
+      manifest,
+      "index.d.ts",
+      [
+        "interface Props { a: string }",
+        "interface Props { b: string }",
+        "export declare namespace api { export { Props }; }",
+        "export {};",
+        "",
+      ].join("\n"),
+    );
+    expect(surface.exports.map((api) => `${api.kind}:${api.name}`)).toEqual(["type:api.Props"]);
+    expect(JSON.stringify(surface.exports)).toContain('"b"');
+    expect(surface.skipped).toEqual([]);
+  });
+
   it("reads CommonJS module.exports assignments", async () => {
     const surface = await extract(
       manifest,

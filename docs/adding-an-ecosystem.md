@@ -3,9 +3,11 @@
 An ecosystem is a way of publishing and installing packages, such as npm. Flama's policy, verdicts,
 report and exit codes are shared by all of them. An ecosystem supplies the parts that differ.
 
-Today there are two, `npm` for JavaScript and TypeScript and `python` for projects installed with
-`uv`. The interface has only been used by two implementations, so expect the second to change it.
-Open an issue before you start.
+Today there are three: `npm` and `pnpm` for JavaScript and TypeScript, and `python` for projects
+installed with `uv`. `pnpm` reads
+`pnpm-lock.yaml` v6 and v9, including workspaces and peer-suffixed variants, but it does not install
+yet: the checks that need an installed tree answer `unknown` with the reason. The interface has only
+been used by these implementations, so expect a fourth to change it. Open an issue before you start.
 
 ### What `python` has so far
 
@@ -19,7 +21,8 @@ The first step only, and deliberately so:
   project's own packages are not changes: their versions move when the repository's code moves.
 - Two entries of one name are told apart by their resolution, so a backport held for two versions
   of Python does not read as one moving. A table whose bytes did not change is not a change even
-  when the markers around it were rewritten.
+  when the markers around it were rewritten, and a git or path dependency that moved to another
+  commit is a change however steady its version looks.
 - Every check answers `unknown` with the reason. Without a check the verdict is `inconclusive`,
   which is the honest answer for a language nothing verifies yet.
 - The lockfile is read by the Python helper with `tomllib` (`helpers/python/uv_lock.py`). Reading
@@ -46,6 +49,7 @@ Every way the comparison stops, and what fixes it:
 | `the base ref 'X' has no uv.lock, so the previous dependency set is unknown`                                                                                 | Compare against a ref that has one.                                                                                                                                                                 |
 | `<name> comes from git at <url>@<ref> …` / `comes from a URL at …` / `comes from a path at …` / `comes from the repository's own code at …`                  | That package has no published version to check, so the whole file is `inconclusive`. Pin it to a release on the package index, or accept that it is out of reach.                                   |
 | `pyproject.toml changed but uv.lock did not, so the manifest and the lockfile disagree`                                                                      | Run `uv lock` and commit the updated lockfile.                                                                                                                                                      |
+
 
 ## The interface
 

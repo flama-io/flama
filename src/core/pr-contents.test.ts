@@ -48,7 +48,7 @@ function bumped(): string {
 
 describe("the allowlist", () => {
   it("names exactly the three files a dependency pull request may touch", () => {
-    expect(MERGEABLE_FILE_NAMES).toEqual(["package-lock.json", "package.json", ".snyk"]);
+    expect(MERGEABLE_FILE_NAMES).toEqual(["package.json", ".snyk"]);
   });
 
   it("matches a workspace manifest, which is the same rule as the root one", () => {

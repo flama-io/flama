@@ -43,6 +43,7 @@ import {
   compareManifest,
   compareSnyk,
   baseName,
+  DEFAULT_LOCKFILE,
   type Comparison,
   type Finding,
 } from "./pr-contents.js";
@@ -51,6 +52,8 @@ import {
 export interface PrContentsInputs {
   readonly baseRef: string;
   readonly cwd: string;
+  /** The lockfile the run compares, the only one that may change. npm's by default. */
+  readonly lockfile?: string | undefined;
 }
 
 /** What the contents check found, beyond the check result. */
@@ -64,7 +67,7 @@ export interface PrContentsReport {
 export async function checkPullRequestContents(
   inputs: PrContentsInputs,
 ): Promise<PrContentsReport> {
-  const { baseRef, cwd } = inputs;
+  const { baseRef, cwd, lockfile = DEFAULT_LOCKFILE } = inputs;
   if (!isSafeRef(baseRef)) {
     return report(
       unknown(
@@ -110,7 +113,7 @@ export async function checkPullRequestContents(
   }
 
   const files = [...new Set([...tracked.value, ...untracked.value])].sort();
-  const { mergeable, outside } = classifyFiles(files);
+  const { mergeable, outside } = classifyFiles(files, lockfile);
   const findings: Finding[] = [];
   const notes: string[] = [];
 
@@ -128,7 +131,7 @@ export async function checkPullRequestContents(
 
   for (const path of mergeable) {
     const name = baseName(path);
-    if (name === "package-lock.json") {
+    if (name === baseName(lockfile)) {
       notes.push(`${path} changed, which is the dependency change itself`);
       continue;
     }
@@ -308,4 +311,10 @@ function report(result: CheckResult, changedFiles: readonly string[]): PrContent
  * the same one N times over.
  */
 export const runPrContentsCheck: CheckRunner = async (context: CheckContext) =>
-  (await checkPullRequestContents({ baseRef: context.baseRef, cwd: context.cwd })).result;
+  (
+    await checkPullRequestContents({
+      baseRef: context.baseRef,
+      cwd: context.cwd,
+      lockfile: context.lockfile,
+    })
+  ).result;
