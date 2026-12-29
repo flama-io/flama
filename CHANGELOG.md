@@ -7,7 +7,8 @@ breaking changes.
 ## Unreleased
 
 - A first step for Python: `flama check` lists the packages that a pull request changes in `uv.lock`,
-  without installing anything. No check looks at Python packages yet, so each one is `unknown`.
+  without installing anything. `app-usage` and `api-surface` can compare two versions from their source,
+  but Flama cannot download Python packages yet, so every package is still `inconclusive`.
 - `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
   error with exit code 2. `~` is expanded, and a folder that Flama creates is readable only by you.
 - Projects whose `tsconfig.json` links others through `references`, such as new Vite projects and

@@ -138,7 +138,8 @@ class Comparison:
                 reason = side.reason if isinstance(side, Unknown) else "Python itself makes the object in one version only"
                 self.not_known.append({**place, "reason": reason})
                 return
-        if any(isinstance(one, ast.Starred) for one in call.args) or any(one.arg is None for one in call.keywords):
+        handed_on = any(isinstance(one, ast.Starred) for one in call.args) or any(one.arg is None for one in call.keywords)
+        if handed_on and takes(old) != takes(new):
             self.not_known.append({**place, "reason": "the call hands on arguments with * or **"})
             return
         del place["about"]
@@ -147,6 +148,8 @@ class Comparison:
             self._break(place, "async", f"{place['name']} has to be awaited now", use)
         if not warns(old) and warns(new):
             self.obsolete.append(place)
+        if handed_on:
+            return  # Whatever it hands on, the function takes the same as before.
         bound, shape, _ = bind(call, old)
         if bound is None:
             return  # It did not fit before either, so the source does not say how it is called.
@@ -172,6 +175,11 @@ class Comparison:
             if left_out and both and parameter.default != other.default:
                 self.changed.append({**place, "kind": "default", "before": f"{name}={parameter.default}",
                                      "after": f"{name}={other.default}"})
+
+
+def takes(function):
+    """The arguments of a function, to tell whether two versions take the same."""
+    return function.bound, [ast.dump(node.args) for node in function.nodes]
 
 
 def warns(function):

@@ -1,9 +1,8 @@
 /**
  * What the Python ecosystem answers today.
  *
- * The checks are not implemented, and this is the test that says so: every one
- * of them reports `unknown` with a reason, because a `pass` here would claim a
- * Python package was verified when nothing looked at it.
+ * A check that does not exist reports `unknown` with a reason, because a `pass`
+ * would claim that a Python package was verified when nothing looked at it.
  */
 
 import { describe, expect, it } from "vitest";
@@ -52,8 +51,9 @@ describe("the Python ecosystem", () => {
       CHECK_DEFINITIONS.map((definition) => definition.id),
     );
     for (const result of results) {
+      if (result.check === "type-compile") continue; // Python has nothing to compile.
       expect(result.status, `${result.check} must not claim to have looked`).toBe("unknown");
-      expect(result.evidence).toContain("Flama has no");
+      expect(result.evidence).toContain("not checked: Flama");
       expect(result.reasons?.length ?? 0).toBeGreaterThan(0);
     }
   });
