@@ -26,7 +26,8 @@ The first steps:
   repository, the branch or tag the requirement asked for, and the commit uv resolved it to — and
   the last of those is what the reason names.
 - `app-usage` follows each of the project's uses through the source of both versions, and
-  `api-surface` compares what they offer (`src/core/check-python.ts`). Both get the unpacked versions
+  `api-surface` compares what they offer, and follows the other installed packages that depend on the
+  changed one in the same way (`src/core/check-python.ts`). Both get the unpacked versions
   from a `PythonPackageSource`. Nothing downloads from PyPI yet, so they answer `unknown` for now.
 - `type-compile` passes, because Python has nothing to compile. Every other check answers `unknown`
   with the reason, which keeps the verdict at `untested` or below.

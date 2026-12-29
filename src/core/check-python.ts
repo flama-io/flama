@@ -11,6 +11,7 @@
  * is never counted as fine.
  */
 
+import { readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 
 import { unknown, type CheckContext } from "./checks.js";
@@ -27,11 +28,22 @@ import type { CheckFinding, CheckResult } from "../types.js";
 
 /** Both versions of a changed package as unpacked folders, or why there are none. */
 export type PythonPackages =
-  | ({ readonly ok: true } & PythonVersions)
+  | ({
+      readonly ok: true;
+      /** The other installed packages that depend on it, unpacked. Absent when nobody looked for them. */
+      readonly users?: readonly PythonUser[];
+      /** Packages that depend on it and could not be unpacked, each as a sentence. */
+      readonly missing?: readonly string[];
+    } & PythonVersions)
   | {
       readonly ok: false;
       readonly reason: string;
     };
+
+export interface PythonUser {
+  readonly name: string;
+  readonly folder: string;
+}
 
 /** Gets both versions without running or building them. The caller of the check removes them. */
 export type PythonPackageSource = (
@@ -190,46 +202,123 @@ export function usageResult(
   };
 }
 
-/** Compares what the package offers, whoever uses it. */
+/** Compares what the package offers, and follows the other installed packages that use it. */
 export async function checkPythonApi(
   { change }: CheckContext,
   packages: PythonPackages,
 ): Promise<CheckResult> {
   if (!packages.ok) return unknown("api-surface", packages.reason, [packages.reason]);
-  const answer = await comparePythonApi(packages);
-  if (!answer.ok) return unknown("api-surface", answer.reason, [answer.reason]);
-  return apiResult(change, answer.facts);
+  const { before, after, users, missing = [] } = packages;
+  const api = await comparePythonApi({ before, after });
+  if (!api.ok) return unknown("api-surface", api.reason, [api.reason]);
+  if (users === undefined) return apiResult(change, api.facts);
+  const read: PythonUserFacts[] = [];
+  for (const user of users) {
+    const sources = pythonFiles(user.folder);
+    if (sources.length === 0) continue;
+    const answer = await comparePython({ before, after, sources });
+    if (!answer.ok) {
+      return unknown("api-surface", `${user.name}: ${answer.reason}`, [answer.reason]);
+    }
+    read.push({ ...user, facts: answer.facts });
+  }
+  return apiResult(change, api.facts, { read, missing });
 }
 
-/** What the facts about the package's API mean. */
-export function apiResult(change: PackageChange, facts: PythonApi): CheckResult {
+/** What the upgrade does to another installed package. */
+export interface PythonUserFacts extends PythonUser {
+  readonly facts: PythonComparison;
+}
+
+/** A package's own source, without the tests that some packages install. */
+function pythonFiles(folder: string): string[] {
+  return readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".py"))
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((file) => !/(?:^|[\\/])tests?[\\/]/u.test(relative(folder, file)))
+    .sort();
+}
+
+/** What the facts about the package's API mean. Without `users`, nobody looked at the other packages. */
+export function apiResult(
+  change: PackageChange,
+  api: PythonApi,
+  users?: { readonly read: readonly PythonUserFacts[]; readonly missing: readonly string[] },
+): CheckResult {
   const step = `${change.name} ${change.fromVersion ?? "?"} -> ${change.toVersion ?? "?"}`;
-  const removed = facts.changes.filter((one) => one.kind === "removed").map((one) => one.name);
-  const changed = facts.changes.filter((one) => one.kind === "changed").map((one) => one.name);
-  if (facts.changes.length > 0) {
-    const parts = [
-      ...(removed.length === 0 ? [] : [`removes ${shortList(removed)}`]),
-      ...(changed.length === 0 ? [] : [`changes how ${shortList(changed)} can be called`]),
-    ];
-    return {
-      ...unknown("api-surface", `${step} ${parts.join(" and ")}`, [
-        "other installed packages may use them, and Flama does not read those yet",
-      ]),
-      knownBreak: true,
-    };
-  }
-  if (facts.notKnown > 0) {
-    return unknown(
-      "api-surface",
-      `${step}: ${String(facts.notKnown)} of ${plural(facts.before, "public name")} could not be compared`,
-      ["the source does not tell what they are, for example in a compiled module"],
-    );
-  }
-  return {
+  const removed = api.changes.filter((one) => one.kind === "removed").map((one) => one.name);
+  const changed = api.changes.filter((one) => one.kind === "changed").map((one) => one.name);
+  const parts = [
+    ...(removed.length === 0 ? [] : [`removes ${shortList(removed)}`]),
+    ...(changed.length === 0 ? [] : [`changes how ${shortList(changed)} can be called`]),
+  ];
+  const known = parts.length > 0 ? { knownBreak: true } : {};
+  const pass = (evidence: string): CheckResult => ({
     check: "api-surface",
     category: "compatibility",
     status: "pass",
-    evidence: `${step} still offers all ${plural(facts.before, "public name")}, and they take the same arguments`,
+    evidence,
     findings: [],
-  };
+  });
+  if (parts.length === 0 && api.notKnown === 0) {
+    return pass(
+      `${step} still offers all ${plural(api.before, "public name")}, and they take the same arguments`,
+    );
+  }
+  const what =
+    parts.length > 0
+      ? `${step} ${parts.join(" and ")}`
+      : `${step}: ${String(api.notKnown)} of ${plural(api.before, "public name")} could not be compared`;
+  if (users === undefined) {
+    return {
+      ...unknown("api-surface", what, [
+        parts.length > 0
+          ? "other installed packages may use them, and Flama did not read those"
+          : "the source does not tell what they are, for example in a compiled module",
+      ]),
+      ...known,
+    };
+  }
+
+  // Each package is read as if it were the project: what breaks it, breaks the project.
+  const results = users.read.map((user) => ({
+    user,
+    result: usageResult(change, user.folder, user.facts),
+  }));
+  const findings = results.flatMap(({ user, result }) =>
+    (result.findings ?? [])
+      .filter((one) => one.status !== "information")
+      .map((one) => ({
+        ...one,
+        message: `${user.name}: ${one.message}`,
+        locations: one.locations.map((place) => `${user.name}/${place}`),
+      })),
+  );
+  const breaking = findings.filter((one) => one.status === "breaking");
+  if (breaking.length > 0) {
+    return {
+      check: "api-surface",
+      category: "compatibility",
+      status: "fail",
+      findings,
+      evidence: `${step} breaks other installed packages: ${shortList(breaking.map((one) => one.message))}`,
+    };
+  }
+  const open = [...users.missing, ...findings.map((one) => one.message)];
+  if (open.length > 0) {
+    return {
+      ...unknown(
+        "api-surface",
+        `${what}. Whether other installed packages still fit is not known in ${plural(open.length, "point")}`,
+        open.slice(0, SHOWN),
+      ),
+      ...known,
+      findings,
+    };
+  }
+  return pass(
+    users.read.length === 0
+      ? `${what}, and no other installed package depends on it`
+      : `${what}, and ${shortList(users.read.map((one) => one.name))} ${users.read.length === 1 ? "does" : "do"} not need any of that`,
+  );
 }

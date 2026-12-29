@@ -25,11 +25,18 @@ async function check(
   after: string,
   change: Partial<CheckContext["change"]> = {},
   getPackages?: () => Promise<PythonPackages>,
+  others?: { readonly users: Files; readonly missing?: readonly string[] },
 ): Promise<{ results: Record<string, CheckResult>; verdict: string }> {
   const cwd = makeTree(project);
   execFileSync("git", ["init", "-q"], { cwd });
   const packages = makeTree({});
   writeFiles(packages, { "old/lib/__init__.py": OLD, "new/lib/__init__.py": after });
+  for (const [name, code] of Object.entries(others?.users ?? {})) {
+    writeFiles(join(packages, "users", name), {
+      [`${name}/__init__.py`]: code,
+      [`${name}/tests/test_old.py`]: "import lib\nlib.never_there()\nlib.gone()\n",
+    });
+  }
   const ecosystem = pythonWith(
     getPackages ??
       (() =>
@@ -37,6 +44,15 @@ async function check(
           ok: true,
           before: [join(packages, "old")],
           after: [join(packages, "new")],
+          ...(others === undefined
+            ? {}
+            : {
+                users: Object.keys(others.users).map((name) => ({
+                  name,
+                  folder: join(packages, "users", name),
+                })),
+                missing: others.missing ?? [],
+              }),
         })),
   );
   const results = await ecosystem.runChecks({
@@ -127,6 +143,43 @@ describe("an upgrade of a Python package", () => {
     // Another installed package may use it.
     expect(results["api-surface"]).toMatchObject({ status: "unknown", knownBreak: true });
     expect(verdict).toBe("inconclusive");
+  });
+
+  it("follows the other installed packages that use it", async () => {
+    const project = { "main.py": "import os\n" };
+    const after = OLD.replace("def gone(): pass", "").replace("Loader=None", "Loader");
+    const api = async (
+      users: Files,
+      missing?: string[],
+    ): Promise<{ result: CheckResult | undefined; verdict: string }> => {
+      const { results, verdict } = await check(project, after, {}, undefined, {
+        users,
+        ...(missing === undefined ? {} : { missing }),
+      });
+      return { result: results["api-surface"], verdict };
+    };
+
+    const broken = await api({
+      web: "import lib\nlib.gone()\n",
+      fine: "import lib\nlib.kept(1)\n",
+    });
+    expect(broken.verdict).toBe("breaking");
+    expect(broken.result?.evidence).toContain(
+      "breaks other installed packages: web: lib.gone is gone",
+    );
+    expect(broken.result?.findings?.[0]?.locations).toEqual(["web/web/__init__.py:2"]);
+
+    const fine = await api({ fine: "import lib\nlib.kept(1)\n" });
+    expect(fine).toMatchObject({ verdict: "untested", result: { status: "pass" } });
+    expect(fine.result?.evidence).toContain("fine does not need any of that");
+
+    const nobody = await api({});
+    expect(nobody.result?.evidence).toContain("no other installed package depends on it");
+
+    const open = await api({ web: "import lib\nlib.load(*things)\n" });
+    expect(open.result).toMatchObject({ status: "unknown", knownBreak: true });
+    const missing = await api({}, ["web has no wheel"]);
+    expect(missing.result).toMatchObject({ status: "unknown", reasons: ["web has no wheel"] });
   });
 
   it("gives the reason when there are no two versions to compare", async () => {
