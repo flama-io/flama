@@ -11,6 +11,8 @@ breaking changes.
   npm is started. See [the checks](docs/checks.md#inspecting-without-running-anything).
 - Version ranges that name a prerelease, such as `^7.4.0 || ^8.0.0-0`, and ranges such as `2 - 3` are
   understood. The answer was "unknown".
+- `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
+  error with exit code 2. `~` is expanded, and a folder that Flama creates is readable only by you.
 - Projects whose `tsconfig.json` links others through `references`, such as new Vite projects and
   monorepos, are type-checked: each linked project with its own options. A linked project that cannot
   be read is named, and the check is `unknown` unless another one shows a break.
@@ -24,7 +26,9 @@ breaking changes.
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
   facts about code. The one for .NET finds what an upgrade breaks, with the compiler of the .NET SDK.
   The one for Python follows each use of a package through the source of both versions.
-  No check uses them yet. See [Adding an ecosystem](docs/adding-an-ecosystem.md).
+  The checks for .NET are written on top of that: whether the project still compiles, which calls now
+  reach another method, and whether other installed packages still find what they need. No ecosystem
+  runs them yet. See [Adding an ecosystem](docs/adding-an-ecosystem.md).
 - `app-usage` reads the project's source files once per pull request instead of once per package. In a
   project with 3,177 source files that was about 10 seconds for every changed package.
 - When `build-test` fails and the pull request changes several packages, the report now says that they

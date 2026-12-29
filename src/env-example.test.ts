@@ -98,8 +98,8 @@ describe(".env.example", () => {
   });
 
   it("gives every variable a placeholder value", () => {
-    // A bare `NAME=` would be a trap: empty means "unset" for the cache
-    // directory, and reads as "works with no value" for everything else.
+    // A bare `NAME=` would be a trap: an empty value is a hard error for the
+    // cache directory (exit 2), and reads as "works with no value" for everything else.
     const text = readFileSync(ENV_EXAMPLE, "utf8");
     const bare: string[] = [];
     for (const line of text.split("\n")) {
@@ -109,6 +109,21 @@ describe(".env.example", () => {
       }
     }
     expect(bare).toEqual([]);
+  });
+
+  it("gives FLAMA_CACHE_DIR an absolute placeholder", () => {
+    // A relative placeholder would be an invalid configuration under the
+    // startup validation (absolute after `~` expansion, exit 2 otherwise):
+    // anyone who copies the template would die before their first command.
+    // A name-only comparison would not see it — check the value itself.
+    const text = readFileSync(ENV_EXAMPLE, "utf8");
+    const values = [...text.matchAll(/^\s*#?\s*FLAMA_CACHE_DIR=(.*)$/gm)].map((match) =>
+      (match[1] as string).trim(),
+    );
+    expect(values.length).toBeGreaterThan(0);
+    for (const value of values) {
+      expect(value, `FLAMA_CACHE_DIR placeholder is not absolute: ${value}`).toMatch(/^\//);
+    }
   });
 
   it("contains no credential-looking value", () => {

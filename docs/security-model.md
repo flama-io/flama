@@ -81,8 +81,9 @@ rule the code does not enforce. Do not rely on the second kind.
   `..` segment, or is anything but a regular file or a directory, so links are never followed. The
   check that needed the archive then answers `unknown` and names the entry. The tests are under
   `hostile archives` in `src/core/resolver-registry.test.ts`. The extraction directory is temporary
-  and removed afterwards. **Not implemented yet:** the cache directory does not get owner-only
-  permissions.
+  and removed afterwards. The cache directory itself is created owner-only (`0o700`,
+  `ensureCacheDir` in `src/core/cache-dir.ts`); _(Implemented: `FLAMA_CACHE_DIR` is also validated
+  at startup — see [Configuration](#configuration). Cached files still use the process umask.)_
 - **Fail closed.** Any error — unparseable source, network failure, unknown version, corrupt cache —
   exits `2` with "unknown", never `0` with "safe". `0` means _verified safe_, not _we gave up_.
   _(Implemented: `main()` in `src/cli.ts` maps any uncaught error to `2`, every resolver failure
@@ -300,8 +301,10 @@ A dependency can keep an identical API and change what it does. Run your test su
    private-registry feature is ever added.)_
 6. **The cache directory is yours.** If you point `FLAMA_CACHE_DIR` at a shared or attacker-
    writable path, you inherit the integrity of that path; Flama validates structurally but cannot
-   authenticate it. _Not implemented yet:_ today the path is used exactly as given, with no symlink
-   resolution and no ownership/permission check ([Configuration](#configuration), [Local data stored on disk](#local-data-stored-on-disk)).
+   authenticate it. _(Partly implemented: the value is validated at startup — absolute after `~`
+   expansion, real or creatable directory, symlinks resolved, created `0700`; an invalid value is
+   exit `2`, never a silent fallback (`src/core/cache-dir.ts`). An ownership/permission check on
+   the directory is not implemented: a shared-but-valid path is still accepted.)_
 
 ---
 
@@ -374,19 +377,19 @@ Bounded, documented behaviour:
 
 Configuration is environment-variable only (see `exit-codes.md`).
 
-> **Not implemented yet.** Every value _should_ be validated at startup, and an invalid value
-> should be a hard error (exit `2`) — never a silent fallback to something more permissive. The
-> validation layer is **not implemented yet**: today `FLAMA_CACHE_DIR` is read directly at the
-> point of use (malformed values are used as-is) and `FLAMA_LOG_LEVEL` is not read at all. Do not
-> treat the "Validation" column below as current behavior.
+> Every value _should_ be validated at startup, and an invalid value
+> should be a hard error (exit `2`) — never a silent fallback to something more permissive.
+> `FLAMA_CACHE_DIR` is validated there now (see the row below); `FLAMA_LOG_LEVEL` is still **not
+> implemented**: it is not read at all. Do not treat the "Validation" column below as current
+> behavior for variables whose row does not say _(Implemented)_ in it.
 
-| Variable                        | Purpose                                                     | Current behavior                                                                                                                                                                                                                                                                                                                     | Intended validation _(Not implemented yet)_                                                                                                                                                                            |
-| ------------------------------- | ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FLAMA_CACHE_DIR`               | Directory for the SQLite cache                              | Used as given, relative to the process cwd when relative. Empty (and, in `src/storage/database.ts`, whitespace-only) means "unset" and falls back to the default. Note the two subsystems read it slightly differently and disagree on whitespace-only values                                                                        | Must be an absolute path after expansion; must resolve to a real directory (or be creatable) inside the user's control; symlinks resolved before use; created `0700`                                                   |
-| `FLAMA_LOG_LEVEL`               | Verbosity of diagnostics                                    | **Not read by any code path yet.** `src/types.ts` only declares the `LogLevel` type (`silent`, `error`, `warn`, `info`, `debug`); nothing parses the variable, so today setting it does nothing                                                                                                                                      | Whitelisted enum matching `LogLevel`; anything else is rejected, not coerced                                                                                                                                           |
-| `FLAMA_ALLOW_UNCOVERED_MERGE`   | Lets `check` merge one review case                          | Read by `src/core/env.ts` as `1`, `true` or `yes` (any case, trimmed); every other value — unset, empty, `0`, `false`, a typo — is off. It changes only the decision for a `tested` verdict whose tests left reachable code unrun — the case the coverage check produces when its tests left changed, reachable code unrun.          | Nothing to validate: the value is a closed set and an unknown value fails safe (off). What it must never do is change what a check answers — a check's status stays what the check reported.                           |
-| `FLAMA_MIN_RELEASE_AGE_DAYS`    | How old a release must be before `check` will merge it      | Read by `src/core/trust-policy.ts`. Unset or blank means **7** days. Must be a whole number between 1 and 36 500; `0`, a negative, a fraction, a unit suffix, hex, an exponent or an absurd number are refused, and the trust check answers `unknown` (review) rather than falling back to the default.                              | Nothing more to validate: the value is validated at the point of use and a bad one fails closed. It must never gain a `0`-means-forever or "unset means never" reading ([Configuration](#configuration) design rules). |
-| `FLAMA_URGENT_TRUST_EXCEPTIONS` | Releases an urgent fix may merge before they are old enough | Read by `src/core/trust-policy.ts` as a comma-separated list of `name@version`. An entry waives **only** the minimum-age rule; every other trust rule still applies and the waiver is named in the report. An entry that is not exactly one release (a range, whitespace, a missing version) makes the trust check answer `unknown`. | Nothing more to validate at this layer.                                                                                                                                                                                |
+| Variable                        | Purpose                                                     | Current behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Validation                                                                                                                                                                                                             |
+| ------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `FLAMA_CACHE_DIR`               | Directory for the SQLite cache                              | _(Implemented.)_ Validated at startup and at every read through the shared `cacheDirFromEnv`/`validateCacheDir` in `src/core/cache-dir.ts`: `~` expansion, absolute, real or creatable directory, symlinks resolved, created `0700`. Empty, whitespace-only, relative or file-valued is an error with exit `2`, never a fallback. The folder is created owner-only; cached files still use the process umask (see [Local data stored on disk](#local-data-stored-on-disk)) | Nothing more for the value itself; an ownership check on the directory (is it yours and not world-writable?) is the remaining follow-up                                                                                |
+| `FLAMA_LOG_LEVEL`               | Verbosity of diagnostics                                    | **Not read by any code path yet.** `src/types.ts` only declares the `LogLevel` type (`silent`, `error`, `warn`, `info`, `debug`); nothing parses the variable, so today setting it does nothing                                                                                                                                                                                                                                                                            | Whitelisted enum matching `LogLevel`; anything else is rejected, not coerced                                                                                                                                           |
+| `FLAMA_ALLOW_UNCOVERED_MERGE`   | Lets `check` merge one review case                          | Read by `src/core/env.ts` as `1`, `true` or `yes` (any case, trimmed); every other value — unset, empty, `0`, `false`, a typo — is off. It changes only the decision for a `tested` verdict whose tests left reachable code unrun — the case the coverage check produces when its tests left changed, reachable code unrun.                                                                                                                                                | Nothing to validate: the value is a closed set and an unknown value fails safe (off). What it must never do is change what a check answers — a check's status stays what the check reported.                           |
+| `FLAMA_MIN_RELEASE_AGE_DAYS`    | How old a release must be before `check` will merge it      | Read by `src/core/trust-policy.ts`. Unset or blank means **7** days. Must be a whole number between 1 and 36 500; `0`, a negative, a fraction, a unit suffix, hex, an exponent or an absurd number are refused, and the trust check answers `unknown` (review) rather than falling back to the default.                                                                                                                                                                    | Nothing more to validate: the value is validated at the point of use and a bad one fails closed. It must never gain a `0`-means-forever or "unset means never" reading ([Configuration](#configuration) design rules). |
+| `FLAMA_URGENT_TRUST_EXCEPTIONS` | Releases an urgent fix may merge before they are old enough | Read by `src/core/trust-policy.ts` as a comma-separated list of `name@version`. An entry waives **only** the minimum-age rule; every other trust rule still applies and the waiver is named in the report. An entry that is not exactly one release (a range, whitespace, a missing version) makes the trust check answer `unknown`.                                                                                                                                       | Nothing more to validate at this layer.                                                                                                                                                                                |
 
 Design rules for configuration (all **Pending** — none is enforced in code today):
 
@@ -474,7 +477,8 @@ Flama stores all of its persistent state inside one or two cache directories (se
 below). `flama cache clear` empties only the analysis database; it leaves the tarball cache in
 place. `flama cache clear --force` skips the confirmation prompt.
 
-- **Location:** the cache directory is `FLAMA_CACHE_DIR` when set and non-empty. When it is not
+- **Location:** the cache directory is `FLAMA_CACHE_DIR` when set; a set-but-invalid value is an
+  error, not a fallback ([Configuration](#configuration)). When it is not
   set, the two subsystems presently differ — the analysis database falls back to `~/.flama`
   (`src/storage/database.ts`) and the tarball cache follows the XDG convention
   (`$XDG_CACHE_HOME/flama` or `~/.cache/flama`, `src/core/resolver.ts`). Unifying these
@@ -489,9 +493,10 @@ place. `flama cache clear --force` skips the confirmation prompt.
 
 - **Sidecars:** SQLite's `-wal` / `-shm` files exist while a database is open and are removed on a
   clean close. They contain the same data, not extra data.
-- **Permissions:** _Not implemented yet._ The cache directory and files should be created with
-  owner-only permissions (`0700` directory, `0600` files). The current implementation uses the
-  process default umask; do not rely on the permissions until this lands. The directory is created
+- **Permissions:** _Partly implemented._ The cache directory is created with owner-only permissions
+  (`0700`) when Flama creates it (`ensureCacheDir` in `src/core/cache-dir.ts`); an existing directory
+  keeps the permissions it has. The cached **files** still use the process default umask; do not rely
+  on their permissions until the file side lands. The directory is created
   on first use, never inside your project.
 - **Temporary files (currently leaked):** each tarball is extracted into a fresh
   `mkdtempSync(join(tmpdir(), "flama-tarball-"))` directory (mode `0700`, created by Node) and
