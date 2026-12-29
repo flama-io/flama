@@ -17,20 +17,12 @@ import { describe, expect, it } from "vitest";
 import { assessCompatibility, type AppContext } from "./compat-assessment.js";
 import type { UsageImport, UsageScan } from "./app-usage.js";
 import { comparePackageFacts, packageFacts, type PackageFacts } from "./package-facts.js";
-import type { UsageTypecheck } from "./usage-typecheck.js";
 
 function factsOf(manifest: unknown): PackageFacts {
   const facts = packageFacts(manifest, "widget");
   expect(facts).toBeDefined();
   return facts as PackageFacts;
 }
-
-const NO_DIFFERENCE = {
-  status: "compared",
-  newErrors: [],
-  totals: { base: 0, target: 0 },
-  reasons: [],
-} satisfies UsageTypecheck;
 
 function scanOf(
   imports: readonly UsageImport[],
@@ -62,9 +54,7 @@ function assess(options: {
   from: PackageFacts;
   to: PackageFacts;
   scan?: UsageScan;
-  typecheck?: UsageTypecheck;
   app?: AppContext;
-  wholeAppSeesNoNewError?: boolean;
 }) {
   return assessCompatibility({
     packageName: "widget",
@@ -72,11 +62,7 @@ function assess(options: {
     to: options.to,
     differences: comparePackageFacts(options.from, options.to),
     scan: options.scan ?? scanOf([]),
-    typecheck: options.typecheck ?? NO_DIFFERENCE,
     app: options.app ?? APP,
-    ...(options.wholeAppSeesNoNewError === undefined
-      ? {}
-      : { wholeAppSeesNoNewError: options.wholeAppSeesNoNewError }),
   });
 }
 
@@ -296,168 +282,6 @@ describe("peer dependency changes", () => {
     expect(assessment.findings.find((f) => f.kind === "peer-dependency")?.status).toBe(
       "information",
     );
-    expect(assessment.status).toBe("pass");
-  });
-});
-
-describe("typecheck results", () => {
-  it("marks a new error in an export the app uses as breaking", () => {
-    const assessment = assess({
-      from: factsOf({ main: "./index.js" }),
-      to: factsOf({ main: "./index.js", version: "2.0.0" }),
-      scan: scanOf([importAt({ named: ["trim"], line: 2 })]),
-      typecheck: {
-        status: "compared",
-        newErrors: [
-          {
-            code: "TS2305",
-            message: "Module '\"widget\"' has no exported member 'trim'.",
-            file: "src/index.ts",
-            line: 2,
-          },
-        ],
-        totals: { base: 0, target: 1 },
-        reasons: [],
-      },
-    });
-
-    const finding = assessment.findings.find((f) => f.kind === "typecheck");
-    expect(finding?.status).toBe("breaking");
-    expect(finding?.message).toContain("TS2305");
-    expect(assessment.status).toBe("fail");
-  });
-
-  it("shows an error the whole-app compile did not see as information, not a break", () => {
-    // The compile check over the app's real project ran and found no new
-    // error, so this isolated typecheck's error is not what the upgrade did.
-    const assessment = assess({
-      from: factsOf({ main: "./index.js" }),
-      to: factsOf({ main: "./index.js", version: "2.0.0" }),
-      scan: scanOf([importAt({ named: ["trim"], line: 2 })]),
-      wholeAppSeesNoNewError: true,
-      typecheck: {
-        status: "compared",
-        newErrors: [
-          {
-            code: "TS2305",
-            message: "Module '\"widget\"' has no exported member 'trim'.",
-            file: "src/index.ts",
-            line: 2,
-          },
-        ],
-        totals: { base: 0, target: 1 },
-        reasons: [],
-      },
-    });
-
-    const finding = assessment.findings.find((f) => f.kind === "typecheck");
-    expect(finding?.status).toBe("information");
-    expect(finding?.reasons.join(" ")).toContain("no new error");
-    expect(assessment.status).toBe("pass");
-  });
-
-  it("shows a new error in a named export the app provably does not import as information", () => {
-    const assessment = assess({
-      from: factsOf({ main: "./index.js" }),
-      to: factsOf({ main: "./index.js", version: "2.0.0" }),
-      scan: scanOf([importAt({ named: ["pad"] })]),
-      typecheck: {
-        status: "compared",
-        newErrors: [
-          {
-            code: "TS2305",
-            message: "Module '\"widget\"' has no exported member 'trim'.",
-            file: "src/index.ts",
-            line: 2,
-          },
-        ],
-        totals: { base: 0, target: 1 },
-        reasons: [],
-      },
-    });
-
-    const finding = assessment.findings.find((f) => f.kind === "typecheck");
-    expect(finding?.status).toBe("information");
-    expect(assessment.status).toBe("pass");
-  });
-
-  it("degrades that to unknown when the scan was not complete", () => {
-    const assessment = assess({
-      from: factsOf({ main: "./index.js" }),
-      to: factsOf({ main: "./index.js", version: "2.0.0" }),
-      scan: scanOf([importAt({ named: ["pad"] })], "undetermined", [
-        "src/runtime.ts:1: a require with a computed specifier",
-      ]),
-      typecheck: {
-        status: "compared",
-        newErrors: [
-          {
-            code: "TS2305",
-            message: "Module '\"widget\"' has no exported member 'trim'.",
-            file: "src/index.ts",
-            line: 2,
-          },
-        ],
-        totals: { base: 0, target: 1 },
-        reasons: [],
-      },
-    });
-
-    const finding = assessment.findings.find((f) => f.kind === "typecheck");
-    expect(finding?.status).toBe("unknown");
-    expect(assessment.status).toBe("unknown");
-  });
-
-  it("stays unknown when the message names nothing it can place", () => {
-    const assessment = assess({
-      from: factsOf({ main: "./index.js" }),
-      to: factsOf({ main: "./index.js", version: "2.0.0" }),
-      scan: scanOf([importAt({ named: ["pad"] })]),
-      typecheck: {
-        status: "compared",
-        newErrors: [
-          {
-            code: "TS2345",
-            message: "Argument of type 'number' is not assignable to parameter of type 'string'.",
-            file: "src/index.ts",
-            line: 3,
-          },
-        ],
-        totals: { base: 0, target: 1 },
-        reasons: [],
-      },
-    });
-
-    const finding = assessment.findings.find((f) => f.kind === "typecheck");
-    expect(finding?.status).toBe("unknown");
-    expect(assessment.status).toBe("unknown");
-  });
-
-  it("reports an inconclusive typecheck as unknown, never a pass", () => {
-    const assessment = assess({
-      from: factsOf({ main: "./index.js" }),
-      to: factsOf({ main: "./index.js" }),
-      typecheck: {
-        status: "inconclusive",
-        newErrors: [],
-        totals: { base: 0, target: 0 },
-        reasons: ["the app has no node_modules"],
-      },
-    });
-
-    expect(assessment.status).toBe("unknown");
-    expect(assessment.findings.some((f) => f.status === "unknown" && f.kind === "typecheck")).toBe(
-      true,
-    );
-  });
-
-  it("passes when both runs produce no new errors", () => {
-    const assessment = assess({
-      from: factsOf({ main: "./index.js" }),
-      to: factsOf({ main: "./index.js" }),
-      scan: scanOf([importAt({ named: ["pad"] })]),
-    });
-
     expect(assessment.status).toBe("pass");
   });
 });

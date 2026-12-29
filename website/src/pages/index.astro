@@ -5,20 +5,18 @@ import { REPOSITORY } from "../lib/docs";
 
 const report = `left-pad 1.0.0 -> 2.0.0 [node_modules/left-pad]
   ✗ api-surface: left-pad 2.0.0 breaks 1 export (trim), and the project uses trim at src/app.ts:1
-  ✗ type-compile: the upgrade introduced 1 new TypeScript error in this app
-      ! Module '"left-pad"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15
   …
 PR verdict: breaking — review (exit 1)`;
 ---
 
 <Base
   title="Flama: find out if a dependency upgrade breaks your project"
-  description="Flama checks each dependency upgrade against your own code, build and tests, and says what breaks and where before you merge. Open source, for JavaScript and TypeScript."
+  description="Flama checks each dependency upgrade against your own code, and says what breaks and where before you merge. Open source, for JavaScript and TypeScript."
 >
   <main id="main" class="landing">
     <h1>Find out if a dependency upgrade breaks your project</h1>
     <p class="lead">
-      Flama checks each upgrade against your own code, build and tests, and tells you what breaks and
+      Flama checks each upgrade against your own code, and tells you what breaks and
       where before you merge.
     </p>
     <div class="actions">

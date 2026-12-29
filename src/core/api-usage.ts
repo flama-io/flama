@@ -22,7 +22,7 @@ import { Node, Project, SyntaxKind, type SourceFile } from "ts-morph";
 
 import type { UsageImport, UsageScan } from "./app-usage.js";
 import { changesRuntime } from "./runtime-shape.js";
-import type { BreakingChange, FunctionSignature } from "../types.js";
+import type { BreakingChange } from "../types.js";
 
 /** The answer for one package's incompatible changes. */
 export type ApiUse =
@@ -48,15 +48,10 @@ export interface ApiUseQuestion {
   readonly scan: UsageScan;
   /** The project's tracked files, relative to `cwd`; `undefined` when unknown. */
   readonly files: readonly string[] | undefined;
-  /**
-   * Whether the project's own program compiles against the new version with no
-   * new error, judged on type declarations. Asked only when it can matter.
-   */
-  readonly compilesClean: () => Promise<boolean>;
 }
 
 /** Decides whether the project uses what broke. */
-export async function assessApiUse(question: ApiUseQuestion): Promise<ApiUse> {
+export function assessApiUse(question: ApiUseQuestion): ApiUse {
   const { cwd, packageName, changes, scan } = question;
   const runtime = question.readFromTypes ? changes.filter(changesRuntime) : changes;
   const roots = new Set(changes.map(rootNameOf));
@@ -83,12 +78,6 @@ export async function assessApiUse(question: ApiUseQuestion): Promise<ApiUse> {
     }
   }
 
-  // The compiler reads every use in a TypeScript file, so a clean compile
-  // outranks a difference in how a type is written.
-  let compiled: boolean | undefined;
-  const settledByCompiler = async (): Promise<boolean> =>
-    scan.imports.every(isTypedImport) && (compiled ??= await question.compilesClean());
-
   // A use that was seen counts, whatever else could not be read.
   // Importing a name that is gone fails even when it was only a type.
   const taken = changes.filter((change) => hits.has(rootNameOf(change)));
@@ -96,34 +85,29 @@ export async function assessApiUse(question: ApiUseQuestion): Promise<ApiUse> {
   const broken = taken.filter(
     (change) => change.category !== "modified" || runtime.includes(change),
   );
-  if (gone.length > 0 || (broken.length > 0 && !(await settledByCompiler()))) {
+  // A name that is gone breaks every use of it. A changed signature may still fit
+  // the use, and a TypeScript project was written against the types: that is a
+  // question for whoever reads the use, not a certain break.
+  const typed = question.readFromTypes && scan.imports.every(isTypedImport);
+  if (gone.length > 0 || (broken.length > 0 && !typed)) {
     const symbols = [...new Set(broken.map(rootNameOf))].sort();
     const locations = [...new Set(symbols.flatMap((symbol) => [...(hits.get(symbol) ?? [])]))];
     return { status: "used", symbols, locations };
   }
-  // `${pad(x)}` compiles with a promise in it, so here a clean compile says little.
-  const nowAsync = taken.find(becameAsync);
-  if (nowAsync !== undefined) {
-    const symbol = rootNameOf(nowAsync);
-    const places = [...(hits.get(symbol) ?? [])].join(", ");
-    return unknown(
-      `${symbol} now returns a promise, and the compiler does not notice every use that needs its value: ${places}`,
-    );
-  }
   if (scan.status !== "determined") {
     return unknown(`the project's imports could not be read in full: ${scan.reasons[0] ?? ""}`);
   }
-  if (hits.size > 0 && !(await settledByCompiler())) {
+  if (hits.size > 0) {
     const [symbol, places] = [...hits][0] ?? ["", new Set<string>()];
     return unknown(
-      `the project uses ${symbol} at ${[...places].join(", ")}, whose types changed, and no type check covers that use`,
+      `the project uses ${symbol} at ${[...places].join(", ")}, which changed, and whether that use still fits could not be decided`,
     );
   }
-  if (unclear !== undefined && !(await settledByCompiler())) {
+  if (unclear !== undefined) {
     return unknown(unclear);
   }
 
-  // Compiled code cannot notice a change in types, so other packages and tools
+  // Running code cannot notice a change in types, so other packages and tools
   // only matter when something changed at run time.
   if (runtime.length > 0) {
     const elsewhere = reachedFromElsewhere(question);
@@ -132,10 +116,6 @@ export async function assessApiUse(question: ApiUseQuestion): Promise<ApiUse> {
 
   if (scan.imports.length === 0) {
     return { status: "unused", detail: `the project does not import ${packageName}` };
-  }
-  // An export the project does take can still return a type that changed.
-  if (await settledByCompiler()) {
-    return { status: "unused", detail: "the project compiles against the new version" };
   }
   return unknown(
     "the project does not name what changed, but an export it does use may depend on it",
@@ -238,18 +218,7 @@ function callsFit(source: SourceFile, found: UsageImport, root: string, limit: n
   });
 }
 
-/** Whether a function that returned its value now returns a promise of it. */
-function becameAsync(change: BreakingChange): boolean {
-  if (change.category !== "modified") return false;
-  const { before, after } = change;
-  if (before.kind !== "function" || after.kind !== "function") return false;
-  return !returnsPromise(before) && returnsPromise(after);
-}
-
-const returnsPromise = (api: FunctionSignature): boolean =>
-  api.isAsync || /^Promise(Like)?</.test(api.returnType);
-
-/** Whether the compiler checks every use that goes through this import. */
+/** Whether this import was written against the package's types. */
 function isTypedImport(found: UsageImport): boolean {
   const compiled = /\.[cm]?tsx?$/.test(found.file);
   return compiled && (found.form === "static-import" || found.form === "re-export");

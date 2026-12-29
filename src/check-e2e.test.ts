@@ -205,9 +205,6 @@ describe("the app-usage check in a real repository", () => {
     // The reasons name the file and the line the project could not read.
     expect(reasonsOf(report)).toEqual([
       expect.stringMatching(/^src\/broken\.ts:1: TypeScript cannot parse this file/),
-      expect.stringMatching(
-        /^the app has no node_modules, so neither version could be typechecked against it$/,
-      ),
     ]);
     // An unreadable file is an unknown, never a silent pass and never a break.
     const statuses =
@@ -269,9 +266,6 @@ describe("the app-usage check in a real repository", () => {
     // something — or started saying it twice — has to fail here.
     expect(reasons).toEqual([
       expect.stringMatching(/^src\/broken\.ts:1: TypeScript cannot parse this file/),
-      expect.stringMatching(
-        /^the app has no node_modules, so neither version could be typechecked against it$/,
-      ),
     ]);
 
     const text = await runCheck(dir, ["--registry", registryUrl]);

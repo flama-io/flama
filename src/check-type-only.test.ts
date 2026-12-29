@@ -9,8 +9,8 @@
  * - The upgrade removes `OrderStatus` and `Order.total`. A package with runtime
  *   code that lost an export is broken, full stop. Here nothing was *removed
  *   from anything that runs*; what changed is what the compiler accepts. So the
- *   answer has to come from the application: an app that no longer compiles is
- *   broken, and an app that still compiles is only told the surface moved.
+ *   answer has to come from the application: an app that uses a type that is gone
+ *   is broken, and any other app is only told the surface moved.
  * - A missing `index.js` is not a finding. There never was one.
  *
  * Both cases run through the CLI in a real repository on a loopback registry,
@@ -193,39 +193,28 @@ const USES_KEPT_TYPE = {
 };
 
 describe("a type-only package in flama check", () => {
-  it("reports the upgrade as breaking when the app stops compiling", async () => {
+  it("reports the upgrade as breaking when the app uses a type that is gone", async () => {
     const app = await typeOnlyApp(USES_REMOVED_TYPE);
 
     const run = await runCheck(app.dir, ["--registry", app.registryUrl]);
 
-    // The app no longer compiles, so this is a break and not information: the
+    // The app can no longer compile, so this is a break and not information: the
     // removed type is exactly what the app wrote.
     expect(run.exitCode).toBe(EXIT_BREAKING);
     expect(run.stdout).toMatch(/PR verdict: breaking — review \(exit 1\)/);
 
-    // The break is evidenced by the app's own compile error, down to the line the
-    // owner wrote — not merely by the surface having moved.
-    expect(run.stdout).toContain(
-      `Module '"orders-types"' has no exported member 'OrderStatus'. (TS2305)`,
-    );
-    expect(run.stdout).toContain("src/orders.ts:1");
-
-    // And the error is pinned on the package that caused it, which for a type-only
-    // package can only come from the import: the symbol is gone, so there is no
-    // declaration left to resolve at that position.
-    expect(run.stdout).toContain("type-compile");
-    expect(run.stdout).not.toMatch(/could not be tied to one package/);
-    expect(run.stdout).not.toMatch(/nothing at .*resolves to a changed package/);
+    // The break is evidenced by the line the owner wrote.
+    expect(run.stdout).toContain("the project uses OrderStatus at src/orders.ts:1");
   }, 120_000);
 
-  it("reports changed types as information when the app still compiles", async () => {
+  it("does not call it a break when the app uses other types", async () => {
     const app = await typeOnlyApp(USES_KEPT_TYPE);
 
     const run = await runCheck(app.dir, ["--json", "--registry", app.registryUrl]);
 
     // The surface moved — `Order.total` and `OrderStatus` are gone — but the app
     // takes none of it, and a package that ships no runtime code has nothing
-    // else that could have broken. That is information, not a break.
+    // else that could have broken. That is not a break.
     const report = JSON.parse(run.stdout) as {
       readonly status: string;
       readonly verdict: string;
@@ -267,8 +256,7 @@ describe("a type-only package in flama check", () => {
  * The reports `docs/typescript.md` prints, checked against runs.
  *
  * The guide shows two runs of this suite's own repository: one where the app
- * still compiles and the moved surface is information, and one where it no
- * longer does. Both blocks are read back out of the document and matched line
+ * uses only what is left, and one where it uses a type that is gone. Both blocks are read back out of the document and matched line
  * for line against what the command printed, so the document cannot drift away
  * from the build in silence.
  */

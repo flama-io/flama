@@ -15,16 +15,7 @@
  */
 
 import { execFileSync } from "node:child_process";
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -42,13 +33,8 @@ import {
   type CheckRunner,
 } from "./checks.js";
 import { categoryOf } from "./check-categories.js";
-import { INSTALL_REQUIRED_CHECKS } from "./install-support.js";
 import { deriveCheckVerdict } from "./verdict.js";
 import { makeTarballFromEntries, startFakeRegistry, type FakeRegistry } from "./fake-registry.js";
-import { resetTypeCompileCache, typeCompileComparison } from "./type-compile-cache.js";
-import type { ChangedPackagesResult } from "./lockfile-diff.js";
-import type { GitOutcome } from "./git.js";
-import type { RunResult } from "./build-test-spawn.js";
 
 const tempDirs: string[] = [];
 const openRegistries: FakeRegistry[] = [];
@@ -60,7 +46,6 @@ beforeEach(() => {
   process.env["FLAMA_CACHE_DIR"] = mkdtempSync(join(tmpdir(), "flama-checks-cache-"));
   // The compile comparison is memoised per working tree for the whole process;
   // a test that settles one must not leave it settled for the next.
-  resetTypeCompileCache();
 });
 
 afterEach(async () => {
@@ -517,15 +502,12 @@ describe("the app-usage check", () => {
     expect(app?.findings?.some((finding) => finding.status === "unknown")).toBe(true);
   });
 
-  it("says so when the typecheck of a JS-only app did not run", async () => {
+  it("passes when the app does not use the subpath that went away", async () => {
     const registry = await startFakeRegistry();
     openRegistries.push(registry);
     await publishWidget(registry, "1.0.0");
     await publishWidget(registry, "2.0.0");
 
-    // No tsconfig.json, so there is no TypeScript program to compare. The check
-    // may still pass on the manifest half alone, but the evidence has to say the
-    // typecheck did not run, so no reader takes it for "typechecked and clean".
     const cwd = project();
     mkdirSync(join(cwd, "src"), { recursive: true });
     writeFileSync(join(cwd, "src", "app.js"), 'import { pad } from "widget";\n');
@@ -539,234 +521,8 @@ describe("the app-usage check", () => {
     const app = results.find((result) => result.check === "app-usage");
 
     expect(app?.status).toBe("pass");
-    expect(app?.evidence).toContain("typecheck of the app did not run");
-    expect(app?.evidence).toContain("no tsconfig.json");
-  });
-
-  it("does not break a package on a type-only change the whole app compiles past", async () => {
-    const registry = await startFakeRegistry();
-    openRegistries.push(registry);
-    await publishDeclarations(registry, "1.0.0");
-    await publishDeclarations(registry, "2.0.0");
-
-    const cwd = tsApp();
-    const context: CheckContext = {
-      ...contextFor({ name: "widget", fromVersion: "1.0.0", toVersion: "2.0.0" }),
-      cwd,
-      registryUrl: registry.url,
-    };
-
-    // Without the whole-app comparison, the error this app's isolated typecheck
-    // finds — a declaration that no longer names `trim` — is all there is, and it
-    // reads as a break.
-    const alone = (await runChecks(context, onlyAppUsage())).find(
-      (result) => result.check === "app-usage",
-    );
-    expect(alone?.status).toBe("fail");
-    expect(alone?.findings?.some((finding) => finding.status === "breaking")).toBe(true);
-
-    // With it settled, and the app compiling with no new error on both sides, the
-    // same error is information: it is not what this upgrade did.
-    const together = (
-      await runChecks(context, { ...onlyAppUsage(), "type-compile": cleanCompile(cwd) })
-    ).find((result) => result.check === "app-usage");
-    expect(together?.status).not.toBe("fail");
-    expect(together?.findings?.some((finding) => finding.status === "breaking")).toBe(false);
-    const typecheck = together?.findings?.find((finding) => finding.kind === "typecheck");
-    expect(typecheck?.status).toBe("information");
-    expect(typecheck?.reasons?.join(" ")).toContain("no new error");
-  });
-
-  it("stays a break when the whole-app compile left a project unchecked", async () => {
-    const registry = await startFakeRegistry();
-    openRegistries.push(registry);
-    await publishDeclarations(registry, "1.0.0");
-    await publishDeclarations(registry, "2.0.0");
-
-    const cwd = tsApp();
-    // The app links a project that sits where the app's own walk never looks and
-    // holds more source than Flama will read, so the whole-app comparison comes
-    // back "compared" — but it names a project whose sources were never read in
-    // full, and the error the app's own typecheck found may well be among them.
-    mkdirSync(join(cwd, "dist", "gamma", "src"), { recursive: true });
-    writeFileSync(join(cwd, "dist", "gamma", "src", "index.ts"), "export const note = 1;\n");
-    writeFileSync(
-      join(cwd, "dist", "gamma", "tsconfig.json"),
-      `${JSON.stringify(
-        {
-          compilerOptions: {
-            target: "ES2022",
-            module: "NodeNext",
-            moduleResolution: "NodeNext",
-            strict: true,
-            composite: true,
-            outDir: "./types",
-            types: [],
-          },
-          include: ["src"],
-        },
-        null,
-        2,
-      )}\n`,
-    );
-    writeFileSync(
-      join(cwd, "dist", "gamma", "generated.ts"),
-      `export const big = "${"x".repeat(2 * 1024 * 1024 + 1)}";\n`,
-    );
-    writeFileSync(
-      join(cwd, "tsconfig.json"),
-      `${JSON.stringify(
-        {
-          compilerOptions: {
-            target: "ES2022",
-            module: "NodeNext",
-            moduleResolution: "NodeNext",
-            strict: true,
-            noEmit: true,
-            types: [],
-          },
-          include: ["src"],
-          references: [{ path: "./dist/gamma" }],
-        },
-        null,
-        2,
-      )}\n`,
-    );
-    const context: CheckContext = {
-      ...contextFor({ name: "widget", fromVersion: "1.0.0", toVersion: "2.0.0" }),
-      cwd,
-      registryUrl: registry.url,
-    };
-
-    const together = (
-      await runChecks(context, { ...onlyAppUsage(), "type-compile": cleanCompile(cwd) })
-    ).find((result) => result.check === "app-usage");
-
-    // A clean run over part of the app is not a clean run over the app, so the
-    // type-only export the app uses stays the break it is.
-    expect(together?.findings?.some((finding) => finding.status === "breaking")).toBe(true);
-    const typecheck = together?.findings?.find((finding) => finding.kind === "typecheck");
-    expect(typecheck?.status).toBe("breaking");
-    expect(typecheck?.reasons?.join(" ")).not.toContain("no new error");
   });
 });
-
-/**
- * A TypeScript app with `widget` 1.0.0 installed and the repository's own
- * `typescript` linked in, so checks that need a real compiler have one. Nothing is
- * fetched and nothing is installed into the working tree.
- */
-function tsApp(): string {
-  const cwd = project();
-  mkdirSync(join(cwd, "src"), { recursive: true });
-  writeFileSync(join(cwd, "src", "index.ts"), 'import { pad, trim } from "widget";\n');
-  writeFileSync(
-    join(cwd, "tsconfig.json"),
-    `${JSON.stringify(
-      {
-        compilerOptions: {
-          target: "ES2022",
-          module: "NodeNext",
-          moduleResolution: "NodeNext",
-          strict: true,
-          noEmit: true,
-          types: [],
-        },
-        include: ["src"],
-      },
-      null,
-      2,
-    )}\n`,
-  );
-  writeFileSync(
-    join(cwd, "package-lock.json"),
-    `${JSON.stringify({ name: "host", lockfileVersion: 3, packages: {} }, null, 2)}\n`,
-  );
-  mkdirSync(join(cwd, "node_modules", "widget"), { recursive: true });
-  writeFileSync(
-    join(cwd, "node_modules", "widget", "package.json"),
-    `${JSON.stringify({ name: "widget", version: "1.0.0", main: "index.js", types: "index.d.ts" })}\n`,
-  );
-  writeFileSync(
-    join(cwd, "node_modules", "widget", "index.js"),
-    "export function pad(value) { return value; }\nexport function trim(value) { return value; }\n",
-  );
-  writeFileSync(
-    join(cwd, "node_modules", "widget", "index.d.ts"),
-    "export declare function pad(value: string): string;\nexport declare function trim(value: string): string;\n",
-  );
-  const typescript = realpathSync(join(import.meta.dirname, "../../node_modules/typescript"));
-  symlinkSync(typescript, join(cwd, "node_modules", "typescript"), "dir");
-  return cwd;
-}
-
-const ranClean: RunResult = { exitCode: 0, timedOut: false, crashed: false, outputBytes: 0 };
-
-/**
- * Settles the whole-app compile comparison as "no new error on either side", which
- * is what `app-usage` asks for when it decides how to show an error of its own.
- *
- * @param cwd The app the comparison is settled for.
- * @returns A `type-compile` runner for the registry.
- */
-function cleanCompile(cwd: string): CheckRunner {
-  return async (context) => {
-    await typeCompileComparison(context, {
-      runCommand: async (request) => {
-        // The copy carries no `node_modules`; this is what `npm ci` would put
-        // there, at the version the app already compiles against.
-        mkdirSync(join(request.cwd, "node_modules"), { recursive: true });
-        cpSync(join(cwd, "node_modules", "widget"), join(request.cwd, "node_modules", "widget"), {
-          recursive: true,
-        });
-        return ranClean;
-      },
-      readChangedPackages: async (): Promise<ChangedPackagesResult> => ({
-        outcome: "compared" as const,
-        lockfileVersion: 3 as const,
-        changes: [
-          {
-            name: context.change.name,
-            kind: "changed" as const,
-            role: "production" as const,
-            scope: "direct" as const,
-            workspace: false,
-            fromVersion: "1.0.0",
-            toVersion: "2.0.0",
-            lockfilePath: "package-lock.json",
-            alias: undefined,
-            integrityChanged: false,
-          },
-        ],
-      }),
-      readBaseFile: async (): Promise<GitOutcome<string>> => ({ ok: true as const, value: "{}\n" }),
-    });
-    return passResult("type-compile")(context);
-  };
-}
-
-/** Publishes `widget` at one version; 2.0.0's declarations drop `trim` only. */
-async function publishDeclarations(registry: FakeRegistry, version: string): Promise<void> {
-  const declarations =
-    version === "2.0.0"
-      ? "export declare function pad(value: string): string;\n"
-      : "export declare function pad(value: string): string;\nexport declare function trim(value: string): string;\n";
-  await registry.addVersion("widget", {
-    version,
-    files: {
-      "package.json": JSON.stringify({
-        name: "widget",
-        version,
-        main: "index.js",
-        types: "index.d.ts",
-      }),
-      // The runtime is the same at both versions: only the types moved.
-      "index.js":
-        "export function pad(value) { return value; }\nexport function trim(value) { return value; }\n",
-      "index.d.ts": declarations,
-    },
-  });
-}
 
 /** Publishes `widget` at one version; 2.0.0 drops the `./legacy` subpath. */
 async function publishWidget(registry: FakeRegistry, version: string): Promise<void> {
@@ -781,57 +537,3 @@ async function publishWidget(registry: FakeRegistry, version: string): Promise<v
     },
   });
 }
-
-describe("checks that need an installed tree", () => {
-  /** Runs the registry with npm's behaviour as the control group. */
-  async function runEcosystem(ecosystem: "npm" | "pnpm"): Promise<CheckResult[]> {
-    const overrides: CheckOverrides = {};
-    for (const definition of CHECK_DEFINITIONS) {
-      overrides[definition.id] = passResult(definition.id);
-    }
-    return runChecks({ ...contextFor(), ecosystem }, overrides);
-  }
-
-  it("answers unknown, with the reason, for every install-requiring check under pnpm", async () => {
-    const results = await runEcosystem("pnpm");
-    const gated = results
-      .filter((result) => result.status === "unknown")
-      .map((result) => result.check);
-    expect([...gated].sort()).toEqual([...INSTALL_REQUIRED_CHECKS].sort());
-    for (const result of results.filter((entry) => entry.status === "unknown")) {
-      expect(result.evidence).toContain("pnpm");
-      expect(result.reasons?.length ?? 0).toBeGreaterThan(0);
-    }
-    // The registry-only checks still answer the same way under pnpm.
-    for (const id of ["api-surface", "install-scripts", "pr-contents"] as const) {
-      expect(results.find((entry) => entry.check === id)?.status).toBe("pass");
-    }
-  });
-
-  it("never calls the runner of a check it would not install for", async () => {
-    let called = false;
-    const runner: CheckRunner = async (context) => {
-      called = true;
-      return stub("pass")(context);
-    };
-    await runChecks({ ...contextFor(), ecosystem: "pnpm" }, { "app-usage": runner });
-    expect(called).toBe(false);
-  });
-
-  it("leaves npm's installs alone: every check runs", async () => {
-    const results = await runEcosystem("npm");
-    for (const id of INSTALL_REQUIRED_CHECKS) {
-      const result = results.find((candidate) => candidate.check === id);
-      expect(result?.status).toBe("pass");
-    }
-  });
-
-  it("defaults to npm when no ecosystem is named", async () => {
-    const results = await runChecks(contextFor(), {});
-    for (const id of INSTALL_REQUIRED_CHECKS) {
-      const result = results.find((candidate) => candidate.check === id);
-      // Whatever it answers, it is the check's own answer, not the install gate.
-      expect(result?.evidence).not.toContain("does not install");
-    }
-  });
-});

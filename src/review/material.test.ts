@@ -143,6 +143,16 @@ describe("the change", () => {
     expect((await material(types)).diff).not.toContain("export const a");
   });
 
+  it("shows them without an import when the types of another package refer to them", async () => {
+    const shown = await material({
+      before: { "index.d.ts": "type Global = number;" },
+      after: { "index.d.ts": "type Global = string;" },
+      user: { "index.js": "", "index.d.ts": 'import "dep";' },
+      app: { "app.ts": "export const a: Global = 1;" },
+    });
+    expect(shown.diff).toContain("+type Global = string;");
+  });
+
   it.each([
     [
       "a new install script",

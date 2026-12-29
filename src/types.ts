@@ -611,7 +611,7 @@ import type { DownloadPart } from "./core/resolver-errors.js";
  * The checks Flama knows about, by what they answer.
  */
 export type CheckId =
-  "api-surface" | "app-usage" | "type-compile" | "reachability" | "install-scripts" | "pr-contents";
+  "api-surface" | "app-usage" | "reachability" | "install-scripts" | "pr-contents";
 
 /**
  * What kind of question a check answers.
@@ -688,7 +688,7 @@ export interface CheckResult {
  */
 export interface CheckFinding {
   readonly status: "breaking" | "information" | "unknown";
-  /** What kind of change produced it, e.g. `exports`, `engines`, `typecheck`. */
+  /** What kind of change produced it, e.g. `exports`, `engines`, `module-form`. */
   readonly kind: string;
   /** One sentence, phrased for a reader who has not seen the manifests. */
   readonly message: string;

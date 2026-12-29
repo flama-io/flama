@@ -58,8 +58,12 @@ async function ask({ app = {}, dep = {}, after = {}, manifest = {}, user, userEn
       ...dep,
       ...changed,
       "package.json": JSON.stringify({ name: "dep", version, main: "index.js", ...manifest }),
-    } as Record<string, string>;
-    await registry.addVersion("dep", { version, files });
+    };
+    const published = Object.entries(files).filter(([, text]) => text !== undefined);
+    await registry.addVersion("dep", {
+      version,
+      files: Object.fromEntries(published) as Record<string, string>,
+    });
   }
   const packages = (version: string): object => ({
     "": { dependencies: { dep: "^1.0.0" } },
@@ -110,6 +114,15 @@ describe("nothing that is used changed", () => {
   it("when an installed package loads only what stayed the same", async () => {
     const { result } = await ask({ user: { "dist/index.js": 'require("dep/a.js")' } });
     expect(result?.evidence).toContain("user loads dep/a.js");
+  });
+
+  it("when only types changed that no one sees", async () => {
+    const setup = { after: { "index.d.ts": "export type A = string;" } };
+    const typescript = { "app.ts": "export const a = 1;\n" };
+    expect((await ask({ ...setup, app: typescript })).result?.status).toBe("pass");
+    // JavaScript has no use for types.
+    const user = { "index.js": "", "index.d.ts": 'export type { A } from "dep";' };
+    expect((await ask({ ...setup, user })).result?.status).toBe("pass");
   });
 
   it("when only a development tool loads what changed", async () => {
@@ -172,6 +185,24 @@ describe("the question stays open", () => {
       /its types changed/,
       {
         app: { "app.ts": 'import type { A } from "dep";\nexport type B = A;\n' },
+        after: { "index.d.ts": "export type A = string;" },
+      },
+    ],
+    [
+      "it ships only types, which a TypeScript project sees without an import",
+      /its types changed/,
+      {
+        app: { "app.ts": "export const a: Global = 1;\n" },
+        dep: { "index.js": undefined, "a.js": undefined, "b.js": undefined },
+        after: { "b.js": undefined, "index.d.ts": "type Global = string;" },
+      },
+    ],
+    [
+      "the types of another package refer to types that changed",
+      /its types changed/,
+      {
+        app: { "app.ts": "export const a = 1;\n" },
+        user: { "index.js": "", "index.d.ts": 'export type { A } from "dep";' },
         after: { "index.d.ts": "export type A = string;" },
       },
     ],

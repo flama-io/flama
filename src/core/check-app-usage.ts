@@ -21,46 +21,16 @@ import type { SharedWork } from "./shared-work.js";
 import { readTsAppImports, scanTsAppUsage, type TsAppImports } from "./ts-app-usage.js";
 import { loadTsProject } from "./ts-project.js";
 import { usageAliasesFor } from "./type-only-package.js";
-import { typecheckApp, type UsageTypecheck } from "./usage-typecheck.js";
-import { settledTypeCompileComparison } from "./type-compile-cache.js";
 import type { CheckFinding, CheckResult } from "../types.js";
-
-/**
- * Whether the whole-app compile comparison found no new error for this app.
- *
- * `undefined` when the compile check has not run for this app yet, so that the
- * compatibility check keeps deciding on its own instead of reading silence as a
- * clean compile. A comparison that left a project unchecked is not one either:
- * the break this check found may be in the part that was never read.
- */
-function wholeAppSeesNoNewError(cwd: string): boolean {
-  const comparison = settledTypeCompileComparison(cwd);
-  return (
-    comparison?.status === "compared" &&
-    comparison.diff !== undefined &&
-    comparison.diff.newErrors.length === 0 &&
-    comparison.unread.length === 0
-  );
-}
 
 /**
  * The `app-usage` check: what a package change does to the *application*.
  *
  * It lives apart from the check registry in `checks.ts` because it is the only
- * check that reads the application's own source and typechecks it; the registry
+ * check that reads the application's own source; the registry
  * file holds the shared interface, the timeouts and the guards both
  * compatibility checks use.
  */
-
-/**
- * How long the two compiler runs of the app-usage check may take together.
- *
- * Typechecking an application twice is the slowest thing `check` does, and it
- * gets less of the per-check budget than the whole check has: the manifest
- * comparison, the import scan and the release of downloaded tarballs still have
- * to finish and be reported.
- */
-const APP_USAGE_TYPECHECK_TIMEOUT_MS = 120_000;
 
 /** How long downloading either version of the package may take. */
 const SOURCE_TIMEOUT_MS = 180_000;
@@ -267,8 +237,7 @@ async function presenceResult({ change, cwd, shared }: CheckContext): Promise<Ch
  * The `api-surface` check reads the package's own API. This one reads the app:
  * which of ESM/CJS, `exports` subpaths, entry points, `engines` and peer
  * dependencies moved between the two versions, where the app imports the
- * package and which exports it takes, whether the two Node ranges overlap, and
- * what the app's compiler says when the new version is installed.
+ * package and which exports it takes, and whether the two Node ranges overlap.
  *
  * The verdict rule is the repository's: breakage in something the app uses is a
  * `fail`, breakage in something the app provably does not use is shown as
@@ -332,39 +301,16 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
       );
     }
 
-    // A project that does not import the package has no use of it to check here.
-    // The type-compile check covers what reaches it through other packages.
-    const imported = scan.imports.length > 0 || scan.status !== "determined";
-    const typecheck: UsageTypecheck = !imported
-      ? { status: "not-applicable", newErrors: [], totals: { base: 0, target: 0 }, reasons: [] }
-      : await typecheckApp({
-          appDir: cwd,
-          packages: [
-            { name: change.name, version: fromVersion, packageDir: base.packageDir },
-            { name: change.name, version: toVersion, packageDir: target.packageDir },
-          ],
-          timeoutMs: APP_USAGE_TYPECHECK_TIMEOUT_MS,
-          // Progress goes to `log` like every other progress message here; `verbose`
-          // adds detail, it does not silence the steps that ran.
-          log,
-        });
-
     const assessment = assessCompatibility({
       packageName: change.name,
       from,
       to,
       differences: comparePackageFacts(from, to),
       scan,
-      typecheck,
       // A private copy gets its peers next to it, not the versions the app declares.
       app: isPrivateCopy(change.lockfilePath)
         ? { ...app.context, declaredRanges: {} }
         : app.context,
-      // The compile check over the app's real project, when it has
-      // run for this pull request already. Its "no new error" is what lets an
-      // error this isolated typecheck invented be shown as information instead of
-      // a break. `undefined` when it has not run, which changes nothing.
-      wholeAppSeesNoNewError: wholeAppSeesNoNewError(cwd),
     });
 
     const findings = toCheckFindings(assessment.findings);
@@ -375,21 +321,12 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
     // breaks how the app uses it" only means something next to where the app
     // imports it and what it takes.
     const usage = assessment.usageLines.join("; ");
-    // A typecheck that did not run must not read as "typechecked and clean".
-    // A JS-only app legitimately passes on the manifest half alone, and the
-    // evidence has to say which half ran.
-    const typecheckNote =
-      typecheck.status === "compared" || !imported
-        ? ""
-        : ` The typecheck of the app did not run (${typecheck.status}${
-            typecheck.reasons.length > 0 ? `: ${typecheck.reasons.join("; ")}` : ""
-          }), so only the manifest comparison was checked.`;
     const evidence =
       breaking.length > 0
-        ? `${summary} breaks how the app uses it: ${breaking.map((finding) => finding.message).join("; ")}. ${usage}.${typecheckNote}`
+        ? `${summary} breaks how the app uses it: ${breaking.map((finding) => finding.message).join("; ")}. ${usage}.`
         : unknownFindings.length > 0
-          ? `${summary}: what the app uses could not be fully decided - ${unknownFindings.map((finding) => finding.message).join("; ")}. ${usage}.${typecheckNote}`
-          : `${summary} changes nothing about how the app uses it. ${usage}.${typecheckNote}`;
+          ? `${summary}: what the app uses could not be fully decided - ${unknownFindings.map((finding) => finding.message).join("; ")}. ${usage}.`
+          : `${summary} keeps the entry points, module format, Node version and peer dependencies that the app needs. ${usage}.`;
 
     const reasons = unknownFindings.flatMap((finding) => finding.reasons);
 

@@ -144,14 +144,8 @@ describe("Flama workflow", () => {
     expect(workflow).not.toContain(`cli@${VERSION.split(".")[0]}`);
   });
 
-  it("installs the project's dependencies without running their scripts", () => {
-    const workflow = code();
-    const installs = workflow.split("\n").filter((line) => line.includes("npm ci"));
-    expect(installs[0]).toContain("npm ci --ignore-scripts");
-    // Before the check that needs them, and after Flama itself: the pull request
-    // does not get to run anything ahead of the tool that judges it.
-    expect(workflow.indexOf("npm install --global")).toBeLessThan(workflow.indexOf("npm ci"));
-    expect(workflow.indexOf("npm ci")).toBeLessThan(workflow.indexOf("flama check --base"));
+  it("does not install the project", () => {
+    expect(code()).not.toMatch(/npm (ci|install)(?! --global)/);
   });
 
   it("does not reference any secret", () => {

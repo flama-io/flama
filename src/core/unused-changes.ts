@@ -128,17 +128,19 @@ async function findUnusedChanges(
   };
 
   const specifiers = new Set(own.specifiers);
+  /** Whether the types of a package that depends on this one refer to it. */
+  let typesNamed = false;
   const users = own.specifiers.length > 0 ? ["the project"] : [];
   /** Adds what these packages load, or says why that is not known. */
   const read = async (packages: readonly Dependent[]): Promise<string | undefined> => {
     for (let at = 0; at < packages.length; at += DOWNLOADS_AT_ONCE) {
       const batch = await Promise.all(
-        packages.slice(at, at + DOWNLOADS_AT_ONCE).map(async (one) => ({
-          ...one,
-          found: one.published
-            ? usedByPackage(await download(one.name, one.version), installedAs)
-            : "it does not come from the registry",
-        })),
+        packages.slice(at, at + DOWNLOADS_AT_ONCE).map(async (one) => {
+          if (!one.published) return { ...one, found: "it does not come from the registry" };
+          const folder = await download(one.name, one.version);
+          typesNamed ||= own.typescript && typesName(folder, installedAs);
+          return { ...one, found: usedByPackage(folder, installedAs) };
+        }),
       );
       for (const { name, found } of batch) {
         if (typeof found === "string") return `${name}: ${found}`;
@@ -167,7 +169,8 @@ async function findUnusedChanges(
   }
   const [old, now] = sides;
   if (old === undefined || now === undefined) return open("a version is missing");
-  if (own.compiles && !sameDeclarations(old.packageDir, now.packageDir)) {
+  const typesSeen = own.imported || typesNamed || shipsOnlyTypes(now.packageDir);
+  if (own.typescript && typesSeen && !sameDeclarations(old.packageDir, now.packageDir)) {
     return open("its types changed, and the project compiles against them");
   }
 
@@ -229,24 +232,48 @@ function compareUsed(
   return compared.details[0] ?? "a file it loads changed";
 }
 
+/** Whether a file is written in TypeScript. */
+export const isTypeScript = (file: string): boolean => /\.[cm]?tsx?$/.test(file);
+
+const isDeclaration = (file: string): boolean => /\.d\.[cm]?ts$/.test(file);
+
+/** Whether a package has types and no code, so that a project can use it without an import. */
+export function shipsOnlyTypes(packageDir: string): boolean {
+  const files = [...packageFiles(packageDir, "").keys()];
+  return files.some(isDeclaration) && !files.some((file) => /\.([cm]?js|node|wasm)$/.test(file));
+}
+
+/** Whether the type declarations of a package name another one. */
+export function typesName(packageDir: string, name: string): boolean {
+  const spelled = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const named = new RegExp(`(["'])${spelled}(?:/[^"'\\n]*)?\\1`);
+  return readdirSync(packageDir, { recursive: true, encoding: "utf8" }).some(
+    (file) => isDeclaration(file) && named.test(readFileSync(join(packageDir, file), "utf8")),
+  );
+}
+
 /** Whether the type declarations of both versions are equal. */
 function sameDeclarations(before: string, after: string): boolean {
   const read = (directory: string): Map<string, string> =>
-    new Map([...packageFiles(directory, "")].filter(([file]) => /\.d\.[cm]?ts$/.test(file)));
+    new Map([...packageFiles(directory, "")].filter(([file]) => isDeclaration(file)));
   return isDeepStrictEqual(read(before), read(after));
 }
 
 /** What the project itself does with the package. */
 interface OwnUse {
   readonly specifiers: readonly string[];
-  /** It is written in TypeScript and imports the package or its types. */
-  readonly compiles: boolean;
+  /** Some of it is written in TypeScript. */
+  readonly typescript: boolean;
+  /** It imports the package or its types. */
+  readonly imported: boolean;
 }
 
 /** The specifiers the project's own files load, or why they are not all known. */
 export async function usedByProject(context: CheckContext): Promise<OwnUse | string> {
   const { change, cwd, shared } = context;
-  if (isPrivateCopy(change.lockfilePath)) return { specifiers: [], compiles: false };
+  if (isPrivateCopy(change.lockfilePath)) {
+    return { specifiers: [], typescript: false, imported: false };
+  }
   const scan = await scanAppUsageForChange(cwd, change, shared);
   if (scan.status !== "determined") {
     return scan.reasons[0] ?? "the project's imports could not be read in full";
@@ -267,7 +294,8 @@ export async function usedByProject(context: CheckContext): Promise<OwnUse | str
   const loaded = scan.imports.filter((one) => !one.typeOnly).map((one) => one.specifier);
   return {
     specifiers: [...new Set(loaded)],
-    compiles: scan.imports.length > 0 && listed.value.some((file) => /\.[cm]?tsx?$/.test(file)),
+    typescript: listed.value.some(isTypeScript),
+    imported: scan.imports.length > 0,
   };
 }
 
@@ -367,7 +395,7 @@ export function usedByPackage(directory: string, name: string): readonly string[
   const spelled = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const strings = new RegExp(`(["'\`])${spelled}(?:/[^"'\`\\n]*)?\\1`, "g");
   for (const file of files) {
-    if (/\.d\.[cm]?ts$/.test(file)) continue;
+    if (isDeclaration(file)) continue;
     const text = readFileSync(join(directory, file), "utf8");
     if (!text.includes(name)) continue;
     const written = [...text.matchAll(strings)].length;

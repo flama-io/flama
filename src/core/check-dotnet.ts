@@ -1,7 +1,7 @@
 /**
  * What an upgrade of a NuGet package does to a .NET project, told by the C# compiler.
  *
- * `type-compile` compiles the project's source against the packages before and after
+ * `api-surface` compiles the project's source against the packages before and after
  * the upgrade: an error that only the new version gives is a break. `app-usage` looks
  * at the calls themselves: which exist, and which now reach another method although
  * nothing fails. `api-surface` compares what the package offers, and checks that every
@@ -107,7 +107,7 @@ export class DotnetChecks {
 
   async typeCompile(): Promise<CheckResult> {
     const compiled = await this.compiled();
-    if (!compiled.ok) return unknown("type-compile", compiled.reason, [compiled.reason]);
+    if (!compiled.ok) return unknown("api-surface", compiled.reason, [compiled.reason]);
     return compileResult(this.context.change, this.context.cwd, compiled.value);
   }
 
@@ -361,7 +361,7 @@ const filesOf = (compiled: readonly DotnetCompiled[]): number =>
   new Set(compiled.flatMap((one) => one.settings.sources)).size;
 
 function openQuestions(
-  check: "app-usage" | "type-compile",
+  check: "app-usage" | "api-surface",
   change: PackageChange,
   findings: readonly CheckFinding[],
 ): CheckResult {
@@ -388,7 +388,7 @@ export function compileResult(
 ): CheckResult {
   const breaks = breaksOf(compiled, cwd);
   const findings = [...breaks, ...gaps(compiled, cwd)];
-  const base = { check: "type-compile", category: "compatibility", findings } as const;
+  const base = { check: "api-surface", category: "compatibility", findings } as const;
   if (breaks.length > 0) {
     const shown = breaks.map((one) => `${one.message} (${one.locations.join()})`);
     return {
@@ -397,7 +397,7 @@ export function compileResult(
       evidence: `${step(change)} gives ${plural(breaks.length, "new compiler error")}: ${shortList(shown, "; ")}`,
     };
   }
-  if (findings.length > 0) return openQuestions("type-compile", change, findings);
+  if (findings.length > 0) return openQuestions("api-surface", change, findings);
   return {
     ...base,
     status: "pass",

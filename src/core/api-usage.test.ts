@@ -52,7 +52,6 @@ const LOCK = { packages: { "": {}, "node_modules/dep": { version: "2.0.0" } } };
 async function assess(
   files: Record<string, string>,
   options: {
-    compiles?: boolean;
     lock?: object;
     name?: string;
     gone?: string;
@@ -79,7 +78,6 @@ async function assess(
     readFromTypes: options.readFromTypes ?? true,
     scan: await scanAppUsageForApp(cwd, name, undefined),
     files: Object.keys(all),
-    compilesClean: () => Promise.resolve(options.compiles ?? false),
   });
 }
 
@@ -110,14 +108,6 @@ describe("says unused only when nothing can reach what broke", () => {
   it("the project does not import the package", async () => {
     expect((await assess({ "index.js": "console.log(1);" })).status).toBe("unused");
   });
-
-  it("the project imports something else and compiles against the new version", async () => {
-    const files = {
-      "index.ts": '// dep is fine\nimport {\n  kept,\n} from "dep";\nconst dep = kept;',
-      "tsconfig.json": '{ "include": ["*.ts"] }',
-    };
-    expect((await assess(files, { compiles: true })).status).toBe("unused");
-  });
 });
 
 describe("never says unused when", () => {
@@ -126,19 +116,19 @@ describe("never says unused when", () => {
       "an export in use may return what changed",
       { "index.ts": 'import { kept } from "dep"; kept;' },
     ],
-    ["a JavaScript file imports it", { "index.js": 'import { kept } from "dep"; kept;' }, true],
-    ["the module is passed on", { "index.js": 'const d = require("dep"); send(d);' }, true],
-    ["the module is indexed", { "index.js": 'const d = require("dep"); d[key];' }, true],
-    ["the package is called", { "index.js": 'const d = require("dep"); d();' }, true],
-    ["everything is forwarded", { "index.js": 'export * from "dep";' }, true],
+    ["a JavaScript file imports it", { "index.js": 'import { kept } from "dep"; kept;' }],
+    ["the module is passed on", { "index.js": 'const d = require("dep"); send(d);' }],
+    ["the module is indexed", { "index.js": 'const d = require("dep"); d[key];' }],
+    ["the package is called", { "index.js": 'const d = require("dep"); d();' }],
+    ["everything is forwarded", { "index.js": 'export * from "dep";' }],
     ["a specifier is computed", { "index.js": "require(name);" }],
     ["a script runs it", { "package.json": '{"scripts":{"build":"dep src"}}' }],
     ["a config script names it", { "tool.config.js": 'export default { use: ["dep"] };' }],
     ["a config file names it", { ".toolrc.json": '{"use":["dep"]}' }],
     ["a file the scan does not read imports it", { "App.vue": 'import { gone } from "dep";' }],
     ["a skipped directory imports it", { "vendor/a.js": 'require("dep").gone;' }],
-  ] as [string, Record<string, string>, boolean?][])("%s", async (_what, files, compiles) => {
-    const use = await assess(files, { compiles: compiles ?? false });
+  ] as [string, Record<string, string>][])("%s", async (_what, files) => {
+    const use = await assess(files);
     expect(use.status).toBe("unknown");
   });
 
@@ -185,18 +175,17 @@ describe("tells a change in types from a change at run time", () => {
   const js = { "index.js": 'const { run } = require("dep"); run();' };
 
   it.each([
-    ["types changed and the project compiles", ts, typesOnly, true, "unused"],
-    ["types changed and it does not compile", ts, typesOnly, false, "unknown"],
-    ["types changed under a JavaScript project", js, typesOnly, true, "unknown"],
-    ["a parameter became required, and the project compiles", ts, required, true, "unused"],
-    ["a parameter became required under JavaScript", js, required, true, "used"],
-  ])("%s", async (_what, files, changes, compiles, status) => {
-    expect((await assess(files, { changes, compiles })).status).toBe(status);
+    ["types changed", ts, typesOnly, "unknown"],
+    ["types changed under a JavaScript project", js, typesOnly, "unknown"],
+    ["a parameter became required under TypeScript", ts, required, "unknown"],
+    ["a parameter became required under JavaScript", js, required, "used"],
+  ])("%s", async (_what, files, changes, status) => {
+    expect((await assess(files, { changes })).status).toBe(status);
   });
 
-  it("does not let a clean compile excuse an export that is gone", async () => {
+  it("finds an export that is gone in TypeScript too", async () => {
     const files = { ...ts, "index.ts": 'import { gone } from "dep"; gone;' };
-    expect((await assess(files, { compiles: true })).status).toBe("used");
+    expect((await assess(files)).status).toBe("used");
   });
 
   it("ignores other packages when only types changed", async () => {
@@ -346,27 +335,6 @@ describe("commands the project runs", () => {
     ["README.md", "padder src\n"],
   ])("finds none in %s: %s", (file, text) => {
     expect(runs(file, text)).toBe(false);
-  });
-});
-
-describe("a function that starts to return a promise", () => {
-  const pad = (returnType: string) =>
-    ({ kind: "function", name: "pad", parameters: [], returnType, isAsync: false }) as const;
-  const change: BreakingChange = {
-    category: "modified",
-    symbol: "pad",
-    exportKind: "function",
-    before: pad("string"),
-    after: pad("Promise<string>"),
-    description: "returns a promise",
-  };
-
-  it("is not settled by a clean compile", async () => {
-    const use = await assess(
-      { "a.ts": 'import { pad } from "dep";\nconsole.log(`${pad()}`);\n' },
-      { changes: [change], compiles: true },
-    );
-    expect(use.status).toBe("unknown");
   });
 });
 
