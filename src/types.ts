@@ -878,14 +878,18 @@ export interface CheckRunReport {
   readonly ecosystem: EcosystemId;
   /**
    * - `'no-changes'`: the lockfiles are identical to the base ref;
-   * - `'compared'`: every changed package was checked;
+   * - `'not-checked'`: only development dependencies changed, which Flama does not
+   *   check. The run does not hold back the merge, and claims nothing about them;
+   * - `'compared'`: every changed package the application can run was checked;
    * - `'inconclusive'`: the diff itself could not be read, so nothing was checked.
    */
-  readonly status: "no-changes" | "compared" | "inconclusive";
+  readonly status: "no-changes" | "not-checked" | "compared" | "inconclusive";
   /** The ref the lockfiles were compared against. */
   readonly baseRef: string;
-  /** One entry per changed package; empty when there were none. */
+  /** One entry per checked package; empty when there were none. */
   readonly packages: readonly PackageCheckReport[];
+  /** Changed development dependencies. Nothing looked at them. */
+  readonly notChecked?: readonly PackageCheckReport["change"][];
   /**
    * The mode the run was under and what the switches did to its decision.
    *

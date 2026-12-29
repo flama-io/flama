@@ -17,7 +17,8 @@
 Rules for scripts:
 
 - `0` never means "I gave up". Anything unverified is `2`, whether it came back `inconclusive` or
-  `error`.
+  `error`. Development dependencies are left out by design: `check` names them as `not checked` and
+  exits `0` when nothing else changed.
 - With several packages, breaking changes win: a known problem outranks an unknown one, so if one
   package is unsafe and another is inconclusive or errored, the exit code is `1`. Every report is
   still printed in full.

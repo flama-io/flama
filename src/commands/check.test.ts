@@ -209,6 +209,68 @@ describe("no dependency changes", () => {
   });
 });
 
+describe("development dependencies", () => {
+  const eslint = change("eslint", { role: "development", developmentOnly: true });
+  /** Fails the test when a check runs on anything but `left-pad`. */
+  const onlyLeftPad: CheckDeps["check"] = async (context) => {
+    expect(context.change.name).toBe("left-pad");
+    return allPass();
+  };
+
+  it("are named as not checked and do not hold back the merge", async () => {
+    const io = makeIo();
+    const exitCode = await runCheckCommand(
+      { base: "main" },
+      deps([eslint], () => [], io, { check: onlyLeftPad }),
+    );
+    expect(exitCode).toBe(EXIT_MERGE);
+    expect(io.out()).toContain("not checked, development only: eslint");
+    expect(io.out()).toContain("not checked — merge");
+    expect(io.out()).not.toMatch(/proven|tested|No dependency changes|This PR is flama/);
+  });
+
+  it("have no part in the verdict about the other packages", async () => {
+    const io = makeIo();
+    const exitCode = await runCheckCommand(
+      { base: "main", json: true },
+      deps([eslint, change("left-pad")], () => [], io, { check: onlyLeftPad }),
+    );
+    const json = JSON.parse(io.out()) as CheckRunReport;
+    expect(exitCode).toBe(EXIT_MERGE);
+    expect(json).toMatchObject({ status: "compared", verdict: "proven" });
+    expect(json.packages.map((entry) => entry.change.name)).toEqual(["left-pad"]);
+    expect(json.notChecked?.map((entry) => entry.name)).toEqual(["eslint"]);
+  });
+
+  it("are named in the report of a run that broke off", async () => {
+    const io = makeIo();
+    await runCheckCommand(
+      { base: "main", json: true },
+      deps([eslint, change("left-pad")], () => [], io, {
+        check: async () => Promise.reject(new Error("out of memory")),
+      }),
+    );
+    const json = JSON.parse(io.out()) as CheckRunReport;
+    expect(json.exitCode).toBe(EXIT_INCONCLUSIVE);
+    expect(json.notChecked?.map((entry) => entry.name)).toEqual(["eslint"]);
+  });
+
+  it("do not merge a pull request that also changes other files", async () => {
+    const io = makeIo();
+    const exitCode = await runCheckCommand(
+      { base: "main" },
+      deps([eslint], () => [], io, {
+        checkContents: async () => ({
+          result: result("pr-contents", "pr-contents", "fail", { reasons: ["src/a.ts changed"] }),
+          changedFiles: ["src/a.ts"],
+        }),
+      }),
+    );
+    expect(exitCode).toBe(EXIT_REVIEW);
+    expect(io.out()).toContain("src/a.ts changed");
+  });
+});
+
 describe("packages made for another machine", () => {
   const here = change("left-pad", { lockfilePath: "node_modules/left-pad" });
   const native = change("@native/other", { lockfilePath: "node_modules/@native/other" });

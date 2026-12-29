@@ -9,7 +9,8 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-94BB1E.svg)](LICENSE)
 
 Does this upgrade break something you use, where, and did your tests run it? Flama answers that for
-every dependency a pull request changes, before you merge it.
+every dependency of your application that a pull request changes, before you merge it. Development
+dependencies are named as not checked and do not hold back the merge.
 
 It compares the old and new version of each package a pull request changes, looks at how your code
 uses them, builds and tests your project with both, and gives one answer with its evidence. When

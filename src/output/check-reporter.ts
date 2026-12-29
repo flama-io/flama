@@ -91,6 +91,9 @@ function findingLines(check: CheckResult): string[] {
   return lines;
 }
 
+/** How many development dependencies the report names. */
+const NOT_CHECKED_SHOWN = 10;
+
 /** How many changed units the coverage check lists before it stops. */
 const COVERAGE_LIST_LIMIT = 20;
 
@@ -186,6 +189,10 @@ function packageVerdictLine(report: CheckRunReport["packages"][number]): string 
  * report-only repository is a line a maintainer would misread.
  */
 function reportVerdictLine(report: CheckRunReport): string {
+  if (report.status === "not-checked") {
+    // Not green: nothing was found to be safe.
+    return chalk.bold(`not checked — ${report.decision} (exit ${String(report.exitCode)})`);
+  }
   if (report.verdict === null) {
     return chalk.green.bold(`nothing to check — ${report.decision}`);
   }
@@ -282,6 +289,17 @@ export function renderCheckReport(report: CheckRunReport): string {
     return sections.join("\n") + "\n";
   }
 
+  if (report.status === "not-checked") {
+    sections.push(
+      chalk.bold(`Only development dependencies changed since ${report.baseRef}.`),
+      ...notCheckedLines(report),
+      reasonsBlock(report.reasons),
+      ...modeLines(report),
+      reportVerdictLine(report),
+    );
+    return sections.join("\n") + "\n";
+  }
+
   if (report.status === "inconclusive") {
     // The comparison never happened, so no package count is claimed: saying
     // "0 changed packages" would report a number for a diff that was not read.
@@ -316,6 +334,7 @@ export function renderCheckReport(report: CheckRunReport): string {
   }
 
   sections.push(
+    ...notCheckedLines(report),
     reasonsBlock(report.reasons),
     ...modeLines(report),
     ...(isFlama(report) ? [chalk.green.bold("This PR is flama")] : []),
@@ -324,6 +343,20 @@ export function renderCheckReport(report: CheckRunReport): string {
   );
 
   return sections.join("\n\n") + "\n";
+}
+
+/** The development dependencies nothing looked at, on one line. */
+function notCheckedLines(report: CheckRunReport): string[] {
+  const changes = report.notChecked ?? [];
+  if (changes.length === 0) return [];
+  const names = [...new Set(changes.map((change) => change.name))];
+  const more = names.length - NOT_CHECKED_SHOWN;
+  return [
+    chalk.dim(
+      `not checked, development only: ${names.slice(0, NOT_CHECKED_SHOWN).join(", ")}` +
+        (more > 0 ? ` and ${String(more)} more` : ""),
+    ),
+  ];
 }
 
 /** The reasons behind the pull request's verdict, one line each. */
