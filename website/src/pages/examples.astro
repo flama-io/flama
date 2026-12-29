@@ -1,0 +1,184 @@
+---
+import Base from "../layouts/Base.astro";
+import data from "../data/examples.json";
+import { REPOSITORY } from "../lib/docs";
+
+type Result = (typeof data.results)[number];
+
+const breaking = data.results.filter((one) => one.breaks);
+const harmless = data.results.filter((one) => !one.breaks);
+const count = (list: readonly Result[], ...verdicts: string[]) =>
+  list.filter((one) => verdicts.includes(one.verdict)).length;
+const missed = count(breaking, "proven", "tested", "untested");
+const isWrong = (one: Result) =>
+  one.breaks ? ["proven", "tested", "untested"].includes(one.verdict) : one.verdict === "breaking";
+const groups = [
+  { title: "Upgrades that break the app", list: breaking },
+  { title: "Upgrades that do not break the app", list: harmless },
+];
+const checkedOn = new Date(data.date).toLocaleDateString("en-GB", {
+  day: "numeric",
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+});
+---
+
+<Base
+  title="Flama on real upgrades: right, open and wrong answers"
+  description="What Flama answers for real upgrades of chalk, express, zod, lodash and others, compared with what really happens."
+>
+  <main id="main" class="landing">
+    <h1>Flama on real upgrades</h1>
+    <p class="lead">
+      What Flama says about {data.results.length} upgrades of well-known packages, next to what really
+      happens. Wrong answers included.
+    </p>
+    <p>
+      Each package comes from npm and is used by a small app with one test. We run that test with the
+      new version to see whether the upgrade really breaks the app, and then ask Flama.
+    </p>
+
+    <div class="table">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">The upgrade</th>
+            <th scope="col">Flama says it breaks</th>
+            <th scope="col">Flama cannot tell</th>
+            <th scope="col">Flama finds no break</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <th scope="row">Breaks the app ({breaking.length})</th>
+            <td>{count(breaking, "breaking")}</td>
+            <td>{count(breaking, "inconclusive")}</td>
+            <td>{missed}</td>
+          </tr>
+          <tr>
+            <th scope="row">Does not break it ({harmless.length})</th>
+            <td>{count(harmless, "breaking")}</td>
+            <td>{count(harmless, "inconclusive")}</td>
+            <td>{count(harmless, "proven", "tested", "untested")}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      These are small apps and upgrades that we chose, so do not read the numbers as a success rate.
+      Open one to see the code, what happens and what Flama answers.
+    </p>
+
+    {
+      groups.map(({ title, list }) => (
+        <section>
+          <h2>{title}</h2>
+          {list.map((one) => (
+            <details class="example">
+              <summary>
+                <strong>{one.name}</strong> {one.from} → {one.to}
+                <code>{one.verdict}</code>
+                {isWrong(one) && <span class="wrong">wrong</span>}
+              </summary>
+              <div class="example-body">
+                <p>The app, in {one.file}:</p>
+                <pre><code>{one.code}</code></pre>
+                {one.breaks ? (
+                  <>
+                    <p>With the new version, its test fails:</p>
+                    <pre><code>{one.error}</code></pre>
+                  </>
+                ) : (
+                  <p>With the new version, its test still passes.</p>
+                )}
+                <p>
+                  Flama answers <code>{one.verdict}</code>. The reason, from <code>{one.reason.check}</code>:
+                </p>
+                <pre class="wrap"><code>{[one.reason.evidence, ...(one.reason.check === "type-compile" ? one.reason.errors : [])].join("\n")}</code></pre>
+                {one.name === "express" && (
+                  <p>
+                    Only the app's own test found this one. Express has no type declarations, and Flama's
+                    comparison of the code did not notice that <code>app.del</code> is gone. Without a test,
+                    Flama would not have called this breaking.
+                  </p>
+                )}
+                {one.name === "nanoid" && (
+                  <p>
+                    This is wrong for a current Node.js. nanoid 5 only has an ES module, which older
+                    versions of Node.js cannot load with <code>require</code>. Since 22.12 they can, and
+                    Flama does not take that into account yet.
+                  </p>
+                )}
+              </div>
+            </details>
+          ))}
+        </section>
+      ))
+    }
+
+    <h2>On real pull requests</h2>
+    <p>
+      We also ran a development version on 40 pull requests that Dependabot and Renovate opened in public
+      projects. It only read the code there, and did not run any builds or tests. One could not be
+      compared. The other 39 changed 573 packages:
+    </p>
+    <ul>
+      <li>322 were <code>untested</code>: Flama found nothing that breaks the project.</li>
+      <li>251 were <code>inconclusive</code>: Flama could not tell, and said why.</li>
+      <li>None was <code>breaking</code>.</li>
+    </ul>
+    <p>
+      We do not know whether any of those upgrades broke something later. An earlier version called one of
+      them breaking by mistake, and that is fixed.
+    </p>
+
+    <h2>Python and .NET, in development</h2>
+    <p>
+      You cannot use these yet: Flama does not download packages for them so far. This is how the checks
+      did when we gave them real packages by hand.
+    </p>
+    <div class="table">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Language</th>
+            <th scope="col">Known breaks found</th>
+            <th scope="col">Other upgrades wrongly called breaking</th>
+            <th scope="col">Example</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>Python</td>
+            <td>5 of 7</td>
+            <td>0 of 9</td>
+            <td>Werkzeug 3 removes <code>url_decode</code>, which Flask-Login 0.6.2 needs</td>
+          </tr>
+          <tr>
+            <td>.NET</td>
+            <td>2 of 2</td>
+            <td>0 of 40</td>
+            <td>Microsoft.OpenApi 2 removes types that Swashbuckle 6.5 needs</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>
+      Many of the harmless upgrades still end without a clear answer: 6 of the 9 for Python, and 27 of the
+      40 for .NET.
+    </p>
+
+    <h2>Check it yourself</h2>
+    <p>
+      The <a href={`${REPOSITORY}/tree/main/website/examples`}>apps and the script</a> are in the
+      repository, and the script writes the results for this page. The last run was on {checkedOn} with
+      Node.js {data.node.replace("v", "")}. To see what Flama says about your own project:
+    </p>
+    <pre><code>{"npm install --save-dev @flama-io/cli\nnpx flama check --base origin/main"}</code></pre>
+    <p>
+      If it gets an upgrade wrong, <a href={`${REPOSITORY}/issues/new/choose`}>tell us</a>. It may end up
+      on this page.
+    </p>
+  </main>
+</Base>

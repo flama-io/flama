@@ -375,8 +375,8 @@ const CONDITION_PRIORITY: Record<EntryPointCondition, number> = {
  *
  * Every (subpath, condition) pair that resolves is kept, so a package whose
  * `import` and `require` branches declare different types is read twice rather
- * than once. The same declaration reached through both conditions is kept
- * once, under the higher-priority condition, and a runtime file is dropped for
+ * than once. The same declaration reached through both conditions of a subpath
+ * is kept once, under the higher-priority condition, and a runtime file is dropped for
  * any subpath that also declares types: reading both would compare the same
  * API twice and let an untyped `.js` file mask a typed one.
  *
@@ -395,16 +395,18 @@ export function selectEntryPoints(
     if (resolution === undefined) {
       continue;
     }
-    const existing = seenDeclarations.get(resolution.path);
+    // Two subpaths may share a file, and an import of either has to keep working.
+    const key = entryKey(candidate.subpath, resolution.path);
+    const existing = seenDeclarations.get(key);
     if (existing !== undefined) {
       // Same file reached twice (both branches share one declaration file):
       // keep the record with the higher-priority condition.
       if (CONDITION_PRIORITY[existing.condition] <= CONDITION_PRIORITY[candidate.condition]) {
         continue;
       }
-      seenDeclarations.delete(resolution.path);
+      seenDeclarations.delete(key);
     }
-    seenDeclarations.set(resolution.path, {
+    seenDeclarations.set(key, {
       subpath: candidate.subpath,
       condition: candidate.condition,
       source: candidate.source,
@@ -424,6 +426,11 @@ export function selectEntryPoints(
         CONDITION_PRIORITY[a.condition] - CONDITION_PRIORITY[b.condition] ||
         a.relativePath.localeCompare(b.relativePath),
     );
+}
+
+/** Identifies one file as the entry point of one subpath. */
+function entryKey(subpath: string, path: string): string {
+  return `${subpath}\0${path}`;
 }
 
 /**
@@ -469,9 +476,11 @@ export function selectRuntimeEntryPoints(
   for (const candidate of plan) {
     if (mapped && candidate.source !== "exports") continue;
     const filePath = runtimeFile(resolve(packageDir, candidate.target));
-    if (filePath === undefined || entries.has(filePath)) continue;
+    if (filePath === undefined) continue;
+    const key = entryKey(candidate.subpath, filePath);
+    if (entries.has(key)) continue;
     const path = relative(packageDir, filePath);
-    entries.set(filePath, { ...candidate, path, filePath, relativePath: path });
+    entries.set(key, { ...candidate, path, filePath, relativePath: path });
     if (!mapped) break;
   }
   return [...entries.values()];

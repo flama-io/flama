@@ -51,7 +51,7 @@ public static class Compare
         var fresh = Problems(after).Where(one => !known.Contains(Key(one))).ToArray();
         // Where the old version already gave an error, the compiler did not understand the code. What the
         // upgrade does there is not known, and must not be taken for "nothing".
-        var blind = old.Where(one => one.Severity == DiagnosticSeverity.Error).ToArray();
+        var blind = old.Where(one => one.Severity == DiagnosticSeverity.Error && !Harmless(one, before, changed)).ToArray();
         var (uses, rebound) = Calls(trees, before, after, changed);
         return new
         {
@@ -93,6 +93,26 @@ public static class Compare
     /// </summary>
     private static Diagnostic[] Problems(CSharpCompilation compilation) =>
         [.. compilation.GetDiagnostics().Where(one => one.Severity == DiagnosticSeverity.Error || Obsolete.Contains(one.Id))];
+
+    /// <summary>Attributes of .NET itself for which a source generator writes the body of a method.</summary>
+    private static readonly HashSet<string> Generators =
+        ["System.Text.RegularExpressions.GeneratedRegexAttribute", "System.Runtime.InteropServices.LibraryImportAttribute"];
+
+    /// <summary>
+    /// Whether an error hides nothing. A method without a body is one, when a generator of .NET writes it: what
+    /// it writes uses .NET alone, so the upgrade of a package does not change it.
+    /// </summary>
+    private static bool Harmless(Diagnostic one, CSharpCompilation compilation, HashSet<string> changed)
+    {
+        if (one.Location.SourceTree is not { } tree) return false;
+        var place = tree.GetRoot().FindNode(one.Location.SourceSpan);
+        // Projects that refer to each other are read as one, so each brings its own `AssemblyTitle`.
+        if (one.Id == "CS0579") return place.FirstAncestorOrSelf<AttributeListSyntax>()?.Target?.Identifier.ValueText == "assembly";
+        if (one.Id != "CS8795") return false;
+        var node = place.FirstAncestorOrSelf<MemberDeclarationSyntax>();
+        return node is not null && compilation.GetSemanticModel(tree).GetDeclaredSymbol(node) is { } method
+            && method.GetAttributes().Any(mark => mark.AttributeClass is { } type && !From(type, changed) && Generators.Contains(type.ToDisplayString()));
+    }
 
     private static (string, int, int, string) Key(Diagnostic one) =>
         (one.Location.SourceTree?.FilePath ?? "", one.Location.SourceSpan.Start, one.Location.SourceSpan.Length, one.Id);

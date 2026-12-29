@@ -8,6 +8,8 @@ breaking changes.
 
 - A first step for Python: `flama check` lists the packages that a pull request changes in `uv.lock`,
   without installing anything. No check looks at Python packages yet, so each one is `unknown`.
+- An upgrade whose two versions contain the same code is `proven`, without entry points, an install or
+  tests. Many small releases only change a version number, comments or a readme.
 - `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
   error with exit code 2. `~` is expanded, and a folder that Flama creates is readable only by you.
 - Projects whose `tsconfig.json` links others through `references`, such as new Vite projects and
@@ -18,12 +20,17 @@ breaking changes.
   Interfaces that such a namespace lists are now compared too.
 - Fixed a false `breaking`: a function that became a constant holding the same function, as in
   `@vitejs/plugin-react` 6.4.0, is compared by how it is called.
+- Fixed a false `breaking`: when a package gives the same file a second public path, as `minimatch`
+  11.0.30 does with `./raw`, its exports are no longer reported as gone from the first one. A second
+  path that disappears is now reported.
 - Installing the copies of a pull request no longer starts a program that its `.npmrc` names as `git`.
   `--ignore-scripts` does not cover that.
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for
   facts about code. The one for .NET finds what an upgrade breaks, with the compiler of the .NET SDK.
   The one for Python follows each use of a package through the source of both versions.
-  No check uses them yet. See [Adding an ecosystem](docs/adding-an-ecosystem.md).
+  The checks for .NET are written on top of that: whether the project still compiles, which calls now
+  reach another method, and whether other installed packages still find what they need. No ecosystem
+  runs them yet. See [Adding an ecosystem](docs/adding-an-ecosystem.md).
 - `app-usage` reads the project's source files once per pull request instead of once per package. In a
   project with 3,177 source files that was about 10 seconds for every changed package.
 - When `build-test` fails and the pull request changes several packages, the report now says that they

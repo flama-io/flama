@@ -49,6 +49,7 @@ public static class Program
                 "about" => new { dotnet = Environment.Version.ToString() },
                 "compare" => Compare.Answer(packs, Read<CompareJob>(job)),
                 "surface" => Surface.Answer(packs, Read<SurfaceJob>(job)),
+                "used" => References.Used(packs, Read<UsedJob>(job)),
                 "links" => Links.Answer(Read<LinksJob>(job)),
                 _ => throw new CannotTell($"the .NET helper does not know the question '{question}'"),
             };

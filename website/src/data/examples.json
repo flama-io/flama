@@ -1,0 +1,208 @@
+{
+  "date": "2026-12-29",
+  "node": "v24.24.0",
+  "results": [
+    {
+      "name": "chalk",
+      "from": "4.1.2",
+      "to": "5.3.0",
+      "code": "const chalk = require(\"chalk\");\n\nexports.ok = (text) => chalk.green(text);",
+      "file": "index.js",
+      "breaks": true,
+      "error": "TypeError: chalk.green is not a function",
+      "packages": 6,
+      "verdict": "breaking",
+      "reason": {
+        "check": "app-usage",
+        "evidence": "chalk 4.1.2 -> 5.3.0 breaks how the app uses it: chalk dropped CJS support and the app loads it as CJS in 1 place(s): index.js:1",
+        "errors": [
+          "chalk dropped CJS support and the app loads it as CJS in 1 place(s): index.js:1 (index.js:1)"
+        ]
+      }
+    },
+    {
+      "name": "node-fetch",
+      "from": "2.7.0",
+      "to": "3.3.2",
+      "code": "const fetch = require(\"node-fetch\");\n\nexports.get = (url) => fetch(url).then((answer) => answer.text());",
+      "file": "index.js",
+      "breaks": true,
+      "error": "TypeError: fetch is not a function",
+      "packages": 9,
+      "verdict": "breaking",
+      "reason": {
+        "check": "app-usage",
+        "evidence": "node-fetch 2.7.0 -> 3.3.2 breaks how the app uses it: node-fetch dropped CJS support and the app loads it as CJS in 1 place(s): index.js:1",
+        "errors": [
+          "node-fetch dropped CJS support and the app loads it as CJS in 1 place(s): index.js:1 (index.js:1)"
+        ]
+      }
+    },
+    {
+      "name": "nanoid",
+      "from": "3.3.8",
+      "to": "5.0.9",
+      "code": "const { nanoid } = require(\"nanoid\");\n\nexports.id = () => nanoid(10);",
+      "file": "index.js",
+      "breaks": false,
+      "error": "",
+      "packages": 1,
+      "verdict": "breaking",
+      "reason": {
+        "check": "app-usage",
+        "evidence": "nanoid 3.3.8 -> 5.0.9 breaks how the app uses it: nanoid dropped CJS support and the app loads it as CJS in 1 place(s): index.js:1",
+        "errors": [
+          "nanoid dropped CJS support and the app loads it as CJS in 1 place(s): index.js:1 (index.js:1)"
+        ]
+      }
+    },
+    {
+      "name": "express",
+      "from": "4.21.2",
+      "to": "5.0.1",
+      "code": "const express = require(\"express\");\n\nconst app = express();\napp.get(\"/old\", (request, response) => response.redirect(\"back\"));\napp.del(\"/item\", (request, response) => response.send(\"gone\"));\nmodule.exports = app;",
+      "file": "index.js",
+      "breaks": true,
+      "error": "TypeError: app.del is not a function",
+      "packages": 45,
+      "verdict": "breaking",
+      "reason": {
+        "check": "build-test",
+        "evidence": "the PR side fails (test) and fails again on the single re-run, while the base side passes",
+        "errors": []
+      }
+    },
+    {
+      "name": "uuid",
+      "from": "8.3.2",
+      "to": "9.0.1",
+      "code": "const { v4 } = require(\"uuid\");\n\nexports.id = () => v4();",
+      "file": "index.js",
+      "breaks": false,
+      "error": "",
+      "packages": 1,
+      "verdict": "inconclusive",
+      "reason": {
+        "check": "api-surface",
+        "evidence": "the API of uuid could not be compared: Cannot verify uuid 8.3.2 -> 9.0.1: 8.3.2 -> 9.0.1 is a breaking release by its version number, and only names, parameters and methods could be compared, not types or return values.",
+        "errors": []
+      }
+    },
+    {
+      "name": "semver",
+      "from": "6.3.1",
+      "to": "7.6.3",
+      "code": "const semver = require(\"semver\");\n\nexports.fits = (version) => semver.satisfies(version, \"^1.2.0\");",
+      "file": "index.js",
+      "breaks": false,
+      "error": "",
+      "packages": 1,
+      "verdict": "inconclusive",
+      "reason": {
+        "check": "api-surface",
+        "evidence": "semver 7.6.3 breaks 2 exports (default, safeRe), and whether that affects the project could not be decided: the project does not name what changed, but an export it does use may depend on it",
+        "errors": []
+      }
+    },
+    {
+      "name": "ms",
+      "from": "2.1.2",
+      "to": "2.1.3",
+      "code": "const ms = require(\"ms\");\n\nexports.wait = (text) => ms(text);",
+      "file": "index.js",
+      "breaks": false,
+      "error": "",
+      "packages": 1,
+      "verdict": "proven",
+      "reason": {
+        "check": "reachability",
+        "evidence": "ms 2.1.2 and 2.1.3 contain the same code",
+        "errors": []
+      }
+    },
+    {
+      "name": "lodash",
+      "from": "4.17.20",
+      "to": "4.17.21",
+      "code": "const _ = require(\"lodash\");\n\nexports.settings = (given) => _.defaultsDeep(given, { retries: 3 });",
+      "file": "index.js",
+      "breaks": false,
+      "error": "",
+      "packages": 1,
+      "verdict": "inconclusive",
+      "reason": {
+        "check": "api-surface",
+        "evidence": "the API of lodash could not be compared: Cannot verify lodash 4.17.20 -> 4.17.21: the installed version exposes no exports at all, so nothing could be compared",
+        "errors": []
+      }
+    },
+    {
+      "name": "zod",
+      "from": "3.25.76",
+      "to": "4.1.12",
+      "code": "import { z } from \"zod\";\n\nexport const Settings = z.record(z.string());\nexport const issues = (value: unknown): string[] => {\n  const read = Settings.safeParse(value);\n  return read.success ? [] : read.error.errors.map((one) => one.message);\n};",
+      "file": "src/index.ts",
+      "breaks": true,
+      "error": "src/index.ts(3,27): error TS2554: Expected 2-3 arguments, but got 1.",
+      "packages": 1,
+      "verdict": "breaking",
+      "reason": {
+        "check": "type-compile",
+        "evidence": "the upgrade introduced 3 new TypeScript errors in this app",
+        "errors": [
+          "the upgrade introduced a new TypeScript error: Expected 2-3 arguments, but got 1. (TS2554) at src/index.ts:3:27 (src/index.ts:3)",
+          "the upgrade introduced a new TypeScript error: Property 'errors' does not exist on type 'ZodError<Record<string, unknown>>'. (TS2339) at src/index.ts:6:41 (src/index.ts:6)",
+          "the upgrade introduced a new TypeScript error: Parameter 'one' implicitly has an 'any' type. (TS7006) at src/index.ts:6:53 (src/index.ts:6)"
+        ]
+      }
+    },
+    {
+      "name": "commander",
+      "from": "11.1.0",
+      "to": "12.1.0",
+      "code": "import { Command } from \"commander\";\n\nexport const program = new Command()\n  .name(\"demo\")\n  .option(\"--port <number>\", \"port to use\", \"8080\")\n  .action(() => undefined);",
+      "file": "src/index.ts",
+      "breaks": false,
+      "error": "",
+      "packages": 1,
+      "verdict": "untested",
+      "reason": {
+        "check": "coverage",
+        "evidence": "81 of 108 changed unit(s) of commander 11.1.0 -> 12.1.0 were not run by the tests",
+        "errors": []
+      }
+    },
+    {
+      "name": "date-fns",
+      "from": "2.30.0",
+      "to": "3.6.0",
+      "code": "import { addDays, formatISO } from \"date-fns\";\n\nexport const due = (from: Date): string => formatISO(addDays(from, 14), { representation: \"date\" });",
+      "file": "src/index.ts",
+      "breaks": false,
+      "error": "",
+      "packages": 2,
+      "verdict": "untested",
+      "reason": {
+        "check": "coverage",
+        "evidence": "1588 of 2339 changed unit(s) of date-fns 2.30.0 -> 3.6.0 were not run by the tests (40334 further changed unit(s) are in files the app cannot reach)",
+        "errors": []
+      }
+    },
+    {
+      "name": "axios",
+      "from": "0.27.2",
+      "to": "1.7.9",
+      "code": "const axios = require(\"axios\");\n\nconst api = axios.create({ timeout: 1000 });\n\nexports.load = async (url) => (await api.get(url)).data;",
+      "file": "index.js",
+      "breaks": false,
+      "error": "",
+      "packages": 2,
+      "verdict": "inconclusive",
+      "reason": {
+        "check": "app-usage",
+        "evidence": "axios 0.27.2 -> 1.7.9: what the app uses could not be fully decided - the added exports pattern ./unsafe/* could not be compared against the app's subpath imports",
+        "errors": []
+      }
+    }
+  ]
+}

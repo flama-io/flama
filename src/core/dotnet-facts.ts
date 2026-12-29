@@ -61,7 +61,10 @@ export interface DotnetProject {
   readonly changed: readonly string[];
   readonly usings?: readonly string[];
   readonly defines?: readonly string[];
-  /** Such as `Microsoft.AspNetCore.App`. The default is `Microsoft.NETCore.App` alone. */
+  /**
+   * Names such as `Microsoft.AspNetCore.App`, taken from the SDK in its own version, or
+   * folders with the reference assemblies. The default is `Microsoft.NETCore.App` alone.
+   */
   readonly frameworks?: readonly string[];
   readonly languageVersion?: string;
   readonly nullable?: boolean;
@@ -140,6 +143,24 @@ export function checkDotnetLinks(
   return askHelper(tool, { ...packages, question: "links" }, readLinks, options);
 }
 
+export interface DotnetUsed {
+  /** The given files, with the framework's own copy in place of an older one. */
+  readonly files: readonly string[];
+  /** Names of the assemblies that the framework has too. */
+  readonly shared: readonly string[];
+  /** The version of the framework that was taken from the SDK; empty when a folder was given. */
+  readonly version: string;
+}
+
+/** Tells which assemblies a program uses when both a package and .NET itself bring one. */
+export function usedAssemblies(
+  tool: HelperTool,
+  job: { readonly packages: readonly string[]; readonly frameworks?: readonly string[] },
+  options?: HelperOptions,
+): Promise<HelperAnswer<DotnetUsed>> {
+  return askHelper(tool, { ...job, question: "used" }, readUsed, options);
+}
+
 const place = { file: text, line: count };
 const finding = record({ ...place, code: text, message: text });
 const comparison = record({
@@ -178,6 +199,10 @@ const links = record({
   ),
 });
 
+const used = record({ files: list(text), shared: list(text), version: text });
+
+const readUsed = (facts: unknown): DotnetUsed | undefined =>
+  used(facts) ? (facts as DotnetUsed) : undefined;
 const readComparison = (facts: unknown): DotnetComparison | undefined =>
   comparison(facts) ? (facts as DotnetComparison) : undefined;
 const readApi = (facts: unknown): DotnetApi | undefined =>

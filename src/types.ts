@@ -678,6 +678,11 @@ export interface CheckResult {
    */
   readonly standalone?: boolean;
   /**
+   * For a passing `reachability` check: both versions contain the same code, so
+   * nothing about the project or the other checks can weaken the proof.
+   */
+  readonly sameCode?: boolean;
+  /**
    * For a passing `app-usage` check: `false` when no file of the project imports
    * the package. What it exports is then a matter for the packages that use it.
    */

@@ -1,9 +1,7 @@
 /*!
- * Trimmed copy of the real `lodash.js`. The security fix between 4.17.20 and
- * 4.17.21 (CVE-2020-8203, GHSA-p6mc-m468-83gg: prototype pollution reachable
- * through `_.mergeWith`, `_.defaultsDeep` and `_.zipDeflate`) changed a guard
- * inside `baseMergeDeep` and nothing in the public API, which is what this
- * fixture keeps: the same CommonJS exports on both versions.
+ * Trimmed copy of the real `lodash.js`. 4.17.21 replaced the regular expression
+ * behind `_.trim`, which could take very long (CVE-2020-28500), and changed
+ * nothing in the public API.
  */
 var lodash = function (value) {
   return value;
@@ -18,5 +16,14 @@ lodash.defaultsDeep = function defaultsDeep(object) {
 lodash.zipObject = function zipObject(keys, values) {
   return {};
 };
+lodash.trim = function trim(string) {
+  return baseTrim(String(string));
+};
+
+function baseTrim(string) {
+  let end = string.length;
+  while (end-- && /\s/.test(string.charAt(end)));
+  return string.slice(0, end + 1).replace(/^\s+/, "");
+}
 
 module.exports = lodash;
