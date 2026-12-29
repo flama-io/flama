@@ -15,7 +15,7 @@ import { dirname, join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { loadTsProject, resolveImport } from "./ts-project.js";
+import { loadTsProject, resolveImport, type TsProjectUnit } from "./ts-project.js";
 
 const tempDirs: string[] = [];
 
@@ -630,7 +630,7 @@ describe("typed problems", () => {
     },
   );
 
-  it("reports project references", () => {
+  it("reports a reference that reaches outside the app directory", () => {
     const project = loadTsProject(
       app({
         ...typescriptApp,
@@ -638,14 +638,33 @@ describe("typed problems", () => {
       }),
     );
 
+    // Only this directory is copied and compiled, so a project next door is not
+    // checked: saying so is the difference between "nothing broke" and "nothing
+    // was looked at", and the report has to make the second one clear.
     expect(project.problems).toHaveLength(1);
     expect(project.problems[0]).toMatchObject({
       kind: "project-references",
       file: "tsconfig.json",
     });
     expect(project.problems[0]?.reason).toContain("../lib");
+    expect(project.problems[0]?.reason).toContain("outside the app directory");
   });
 
+  it("never calls a linked project read when its config is not there", () => {
+    const project = loadTsProject(
+      app({
+        ...typescriptApp,
+        "tsconfig.json": JSON.stringify({ references: [{ path: "./packages/lib" }] }),
+        "packages/lib/src/index.ts": "export const lib = 1;\n",
+      }),
+    );
+
+    expect(project.problems.map(({ kind }) => kind)).toEqual(["project-references"]);
+    expect(project.problems[0]?.reason).toContain("./packages/lib");
+    // The link that could not be read is not dropped, and the app is not
+    // reported as a set of projects it is not: only its own config is here.
+    expect(project.projects.map((entry) => entry.projectDir)).toEqual(["."]);
+  });
   it.skipIf(!permissionsAreEnforced())(
     "reports an unreadable source file and keeps it in the list",
     () => {
@@ -735,3 +754,244 @@ describe("a config named by the caller", () => {
 function typescriptAppFixture(): Readonly<Record<string, string>> {
   return { "src/index.ts": "export const index = 1;\n" };
 }
+
+describe("a monorepo linked through project references", () => {
+  /** A root app over `src` that links two packages, the second one to the first. */
+  function monorepo(): Record<string, string> {
+    const projectConfig = JSON.stringify({ compilerOptions: { strict: true }, include: ["src"] });
+    return {
+      ...typescriptAppFixture(),
+      "tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true },
+        include: ["src"],
+        references: [{ path: "./packages/beta" }],
+      }),
+      "packages/alpha/tsconfig.json": projectConfig,
+      "packages/alpha/src/index.ts": "export const alpha = 1;\n",
+      "packages/beta/tsconfig.json": JSON.stringify({
+        compilerOptions: { strict: true },
+        include: ["src"],
+        references: [{ path: "../alpha" }],
+      }),
+      "packages/beta/src/index.ts":
+        'import { alpha } from "../alpha/src/index";\nexport const beta = alpha;\n',
+      "packages/beta/src/legacy.js": "export const legacy = 1;\n",
+    };
+  }
+
+  /**
+   * The linked projects, without the app's own.
+   *
+   * `projects` starts with the app's own config — the config the app itself
+   * builds from is a project like any other, and the Vite root is one with no
+   * files at all — so an assertion about the references reads the rest.
+   */
+  function linked(project: ReturnType<typeof loadTsProject>): readonly TsProjectUnit[] {
+    return project.projects.slice(1);
+  }
+
+  it("reads every linked project, however deep the chain goes", () => {
+    const project = loadTsProject(app(monorepo()));
+
+    // The app's own config is the first project, then `beta` — what the root
+    // names — and then `alpha`, what `beta` names: a chain is followed all the
+    // way, so a break in either project is a break of this app.
+    expect(project.projects.map((entry) => entry.projectDir)).toEqual([
+      ".",
+      "packages/beta",
+      "packages/alpha",
+    ]);
+    const sources = linked(project).flatMap((entry) => entry.files);
+    expect(namesOf(project.root, sources)).toEqual([
+      "packages/beta/src/index.ts",
+      "packages/beta/src/legacy.js",
+      "packages/alpha/src/index.ts",
+    ]);
+    // Each linked project claims its own files under its own `tsconfig.json`:
+    // `allowJs` is off there, so `legacy.js` is found but not compiled.
+    expect(sources.map((file) => [file.file, file.included])).toEqual([
+      ["packages/beta/src/index.ts", true],
+      ["packages/beta/src/legacy.js", false],
+      ["packages/alpha/src/index.ts", true],
+    ]);
+    // They are not the root app's own sources: its `include` is `src`.
+    expect(project.includedFiles).toEqual(["src/index.ts"]);
+    expect(project.problems).toEqual([]);
+  });
+
+  it("keeps each project's own compiler options", () => {
+    const project = loadTsProject(
+      app({
+        ...typescriptAppFixture(),
+        "tsconfig.json": JSON.stringify({
+          compilerOptions: { strict: true, target: "ES2022", lib: ["ES2022", "DOM"] },
+          include: ["src"],
+          references: [{ path: "./packages/lib" }],
+        }),
+        "packages/lib/tsconfig.json": JSON.stringify({
+          compilerOptions: { strict: false, target: "ES5", lib: ["ES5"], types: [] },
+          include: ["src"],
+        }),
+        "packages/lib/src/index.ts": "export const lib = 1;\n",
+      }),
+    );
+
+    // The two build separately, each under the rules it declares, so the app's
+    // `strict` is not a claim about the package and neither's options stand in
+    // for the other's. Both come back as they were written, and nothing between
+    // them is compared: `tsc -b` does not compare either.
+    expect(project.projects.map((entry) => entry.compilerOptions.strict)).toEqual([true, false]);
+    expect(project.projects.map((entry) => entry.compilerOptions.target)).toEqual([
+      "ES2022",
+      "ES5",
+    ]);
+    expect(linked(project)[0]?.compilerOptions.lib).toEqual(["lib.es5.d.ts"]);
+    expect(project.problems).toEqual([]);
+  });
+
+  it("stops at a project it has already read, however the references cycle", () => {
+    const root = app({
+      ...typescriptAppFixture(),
+      "tsconfig.json": JSON.stringify({
+        include: ["src"],
+        references: [{ path: "./packages/beta" }],
+      }),
+      "packages/beta/tsconfig.json": JSON.stringify({
+        include: ["src"],
+        references: [{ path: "../alpha" }],
+      }),
+      "packages/beta/src/index.ts": "export const beta = 1;\n",
+      "packages/alpha/tsconfig.json": JSON.stringify({
+        include: ["src"],
+        references: [{ path: "../beta" }],
+      }),
+      "packages/alpha/src/index.ts": "export const alpha = 1;\n",
+    });
+
+    const cyclic = loadTsProject(root);
+    expect(
+      namesOf(
+        root,
+        linked(cyclic).flatMap((entry) => entry.files),
+      ).sort(),
+    ).toEqual(["packages/alpha/src/index.ts", "packages/beta/src/index.ts"]);
+  });
+
+  it("takes the Vite root's empty config as a project with nothing to compile", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({ files: [], references: [{ path: "./packages/lib" }] }),
+      "packages/lib/tsconfig.json": JSON.stringify({ include: ["src"] }),
+      "packages/lib/src/index.ts": "export const lib = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    // The layout every Vite app starts from: the root names the projects and
+    // holds no source of its own. It is a project the app builds from, with
+    // nothing to compile — not a fault, and not an app with no source.
+    expect(project.isTypeScript).toBe(true);
+    expect(project.includedFiles).toEqual([]);
+    // What each project holds is its `included` files: the app's own walk covers
+    // the whole directory, so the root's unit lists the package's file too, with
+    // `included` false — the root claims nothing.
+    expect(
+      project.projects.map((entry) => [
+        entry.projectDir,
+        namesOf(
+          root,
+          entry.files.filter((file) => file.included),
+        ),
+      ]),
+    ).toEqual([
+      [".", []],
+      ["packages/lib", ["packages/lib/src/index.ts"]],
+    ]);
+    expect(project.problems).toEqual([]);
+  });
+
+  it("reads a linked project the app's own walk never entered", () => {
+    const root = app({
+      ...typescriptAppFixture(),
+      "tsconfig.json": JSON.stringify({
+        include: ["src"],
+        references: [{ path: "./packages/lib" }],
+      }),
+      "packages/lib/tsconfig.json": JSON.stringify({ include: ["src"] }),
+      // `dist` is build output to the app's walk, so the app never sees what is
+      // in the package's own `dist`: the package's walk is a walk of its own.
+      "packages/lib/src/index.ts": "export const lib = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    expect(namesOf(root, linked(project)[0]?.files ?? [])).toEqual(["packages/lib/src/index.ts"]);
+  });
+
+  it("reports a linked project whose sources are too many or too large to read", () => {
+    const root = app({
+      ...typescriptAppFixture(),
+      "tsconfig.json": JSON.stringify({
+        include: ["src"],
+        references: [{ path: "./packages/lib" }],
+      }),
+      "packages/lib/tsconfig.json": JSON.stringify({ include: ["src"] }),
+      "packages/lib/src/index.ts": "export const lib = 1;\n",
+      // Over the size limit, so the package's walk stops early and the list of
+      // its sources is incomplete: that has to be said, under the project the
+      // limit was hit in, not quietly under the app.
+      "packages/lib/src/huge.ts": `export const huge = "${"x".repeat(2 * 1024 * 1024 + 1)}";\n`,
+    });
+
+    const project = loadTsProject(root);
+
+    // Both walks hit it: the app's walk passes through the package on its way to
+    // the rest of the app, and the package's walk is its own. Each says so about
+    // itself — the app under `.`, the package under its own directory — so no
+    // limit is reported under a walk that did not hit it.
+    const limited = project.problems
+      .filter((entry) => entry.kind === "source-tree-limit")
+      .map((entry) => entry.file);
+    expect(limited).toEqual([".", "packages/lib"]);
+    expect(project.problems[1]?.reason).toContain("the project linked at packages/lib");
+  });
+
+  it("compiles a project the app's config also covers, under both", () => {
+    const root = app({
+      "tsconfig.json": JSON.stringify({
+        include: ["src", "packages"],
+        references: [{ path: "./packages/beta" }],
+      }),
+      "src/index.ts": "export const index = 1;\n",
+      "packages/beta/tsconfig.json": JSON.stringify({ include: ["src"] }),
+      "packages/beta/src/index.ts": "export const beta = 1;\n",
+    });
+
+    const project = loadTsProject(root);
+
+    // A root that names a package *and* compiles it is what `tsc -b` also does:
+    // the file is compiled twice, once under each config. Dropping the package
+    // here would leave a file neither project claimed; reporting it twice is
+    // what the compiler does, and the check reports a file once.
+    expect(project.includedFiles).toContain("packages/beta/src/index.ts");
+    expect(linked(project).map((entry) => namesOf(root, entry.files))).toEqual([
+      ["packages/beta/src/index.ts"],
+    ]);
+    expect(project.problems).toEqual([]);
+  });
+
+  it("never calls a linked project read when its config is not there", () => {
+    const project = loadTsProject(
+      app({
+        ...typescriptAppFixture(),
+        "tsconfig.json": JSON.stringify({ references: [{ path: "./packages/lib" }] }),
+        "packages/lib/src/index.ts": "export const lib = 1;\n",
+      }),
+    );
+
+    expect(project.problems.map(({ kind }) => kind)).toEqual(["project-references"]);
+    expect(project.problems[0]?.reason).toContain("./packages/lib");
+    // Only the app's own config was read: the link that could not be read is
+    // not silently dropped, and the app is not reported as fully checked.
+    expect(linked(project)).toEqual([]);
+  });
+});

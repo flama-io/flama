@@ -45,6 +45,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, join, relative, resolve, sep } from "node:path";
 
+import { loadTsProject } from "./ts-project.js";
+
 /** One diagnostic the compiler produced. */
 export interface TypecheckDiagnostic {
   /** TypeScript error code without the `TS` prefix, e.g. `2305`. */
@@ -116,7 +118,8 @@ function parseDiagnostics(text: string, appDir: string): TypecheckDiagnostic[] {
     const line = Number(match.groups["line"]);
     out.push({
       code: match.groups["code"] ?? "",
-      message: match.groups["message"] ?? "",
+      // Each version has a copy of its own, and its path would make every error new.
+      message: (match.groups["message"] ?? "").replaceAll(`${appDir}${sep}`, ""),
       file: toRelative(appDir, match.groups["path"] ?? ""),
       line: Number.isFinite(line) && line > 0 ? line : undefined,
     });
@@ -124,17 +127,70 @@ function parseDiagnostics(text: string, appDir: string): TypecheckDiagnostic[] {
   return out;
 }
 
+/**
+ * The configs `tsc` has to be started with to see all of the app.
+ *
+ * The root config of a Vite project is `{ "files": [], "references": [...] }`:
+ * `tsc --noEmit` there reads no file and finds no error, whatever the upgrade
+ * broke. So each linked project that has files gets a run of its own.
+ *
+ * `undefined` stands for the app's own config, as `tsc` finds it.
+ */
+function configsToRun(appDir: string): {
+  readonly configs: readonly (string | undefined)[];
+  readonly unread: string | undefined;
+} {
+  const project = loadTsProject(appDir);
+  const [own, ...linked] = project.projects;
+  if (linked.length === 0 && !project.problems.some((one) => one.kind === "project-references")) {
+    return { configs: [undefined], unread: undefined };
+  }
+  const unread = project.problems.find(
+    (found) => found.file !== "." && found.kind !== "file-syntax-error",
+  );
+  const hasFiles = (unit: typeof own): boolean => unit?.files.some((f) => f.included) ?? false;
+  const configs = [
+    ...(hasFiles(own) ? [undefined] : []),
+    ...linked.filter(hasFiles).map((unit) => relative(project.root, unit.configPath)),
+  ];
+  if (unread !== undefined) return { configs, unread: `${unread.file}: ${unread.reason}` };
+  return {
+    configs,
+    unread:
+      configs.length === 0
+        ? "no project that tsconfig.json links to holds a source file"
+        : undefined,
+  };
+}
+
+/**
+ * What `tsc` says when a project needs the built output of another one. The
+ * imports from there then have no types, and a break behind them stays unseen.
+ */
+const NEEDS_BUILD: ReadonlySet<string> = new Set(["6305", "6306", "6310"]);
+
 /** Runs `tsc --noEmit` and collects stdout and stderr. */
 function runTsc(
   tsc: string,
   appDir: string,
+  config: string | undefined,
   timeoutMs: number,
 ): Promise<{ text: string; timedOut: boolean; crashed: boolean }> {
   return new Promise((resolveRun) => {
-    const child = spawn(process.execPath, [tsc, "--noEmit", "--pretty", "false"], {
-      cwd: appDir,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    const child = spawn(
+      process.execPath,
+      [
+        tsc,
+        "--noEmit",
+        "--pretty",
+        "false",
+        ...(config === undefined ? [] : ["--project", config]),
+      ],
+      {
+        cwd: appDir,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
     let text = "";
     let timedOut = false;
     let crashed = false;
@@ -336,6 +392,9 @@ export async function typecheckApp(options: UsageTypecheckOptions): Promise<Usag
     );
   }
 
+  const toRun = configsToRun(appDir);
+  let unread = toRun.unread;
+
   const overlayRoot = mkdtempSync(join(tmpdir(), "flama-typecheck-"));
   const appNodeModules = join(appDir, "node_modules");
   const results: TypecheckDiagnostic[][] = [];
@@ -350,19 +409,31 @@ export async function typecheckApp(options: UsageTypecheckOptions): Promise<Usag
           `the overlay of the app's dependencies could not be built (${notSubstituted}), so neither version was typechecked against it`,
         );
       }
-      const run = await runTsc(tsc, appCopy, options.timeoutMs);
-      if (run.timedOut) {
-        return inconclusive(
-          `the typecheck against ${candidate.name} ${candidate.version} timed out`,
-        );
-      }
-      if (run.crashed) {
-        return inconclusive(
-          `the typecheck against ${candidate.name} ${candidate.version} could not be started`,
-        );
+      const found: TypecheckDiagnostic[] = [];
+      for (const config of toRun.configs) {
+        const run = await runTsc(tsc, appCopy, config, options.timeoutMs);
+        if (run.timedOut) {
+          return inconclusive(
+            `the typecheck against ${candidate.name} ${candidate.version} timed out`,
+          );
+        }
+        if (run.crashed) {
+          return inconclusive(
+            `the typecheck against ${candidate.name} ${candidate.version} could not be started`,
+          );
+        }
+        const errors = parseDiagnostics(run.text, appCopy);
+        const others = errors.filter((error) => !NEEDS_BUILD.has(error.code));
+        if (others.length < errors.length) {
+          unread ??= `${config ?? "tsconfig.json"} uses another project that has to be built first`;
+        }
+        found.push(...others);
       }
       options.log?.(`typechecked the app against ${candidate.name} ${candidate.version}`);
-      results.push(parseDiagnostics(run.text, appCopy));
+      // Two projects can hold the same file, and that is still one error.
+      results.push([
+        ...new Map(found.map((one) => [`${diagnosticKey(one)}:${String(one.line)}`, one])).values(),
+      ]);
     }
   } catch (error) {
     // Building the overlay failed: nothing was compared, and that is said.
@@ -383,6 +454,13 @@ export async function typecheckApp(options: UsageTypecheckOptions): Promise<Usag
     const where = `${diagnostic.file}${diagnostic.line === undefined ? "" : `:${String(diagnostic.line)}`}`;
     options.log?.(
       `new type error after ${base.name} ${base.version} -> ${target.name} ${target.version}: ${where}: TS${diagnostic.code} ${diagnostic.message}`,
+    );
+  }
+  // An error that was found counts, whatever else could not be read. Finding none
+  // says nothing about a project that nobody looked at.
+  if (newErrors.length === 0 && unread !== undefined) {
+    return inconclusive(
+      `the projects that tsconfig.json links to could not all be typechecked: ${unread}`,
     );
   }
   return {

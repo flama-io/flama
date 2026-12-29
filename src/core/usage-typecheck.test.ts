@@ -168,6 +168,85 @@ describe("typecheckApp", () => {
     expect(added?.line).toBe(1);
   });
 
+  /** The layout of a new Vite project: a root config without files, and two linked ones. */
+  function linkedApp(app: object = {}): string {
+    const appDir = appWith({
+      name: "typecheck-widget",
+      installedVersion: "1.0.0",
+      installedFrom: WIDGET_V1,
+    });
+    const write = (file: string, value: object): void =>
+      writeFileSync(join(appDir, file), `${JSON.stringify(value, null, 2)}\n`);
+    write("tsconfig.json", {
+      files: [],
+      references: [{ path: "./tsconfig.app.json" }, { path: "./tsconfig.node.json" }],
+    });
+    write("tsconfig.app.json", { ...TSCONFIG, ...app });
+    write("tsconfig.node.json", { ...TSCONFIG, include: ["tool.config.ts"] });
+    writeFileSync(join(appDir, "tool.config.ts"), "export const port: number = 1;\n");
+    return appDir;
+  }
+
+  it("typechecks the projects that a root config without files links to", async () => {
+    const result = await typecheckApp({
+      appDir: linkedApp(),
+      packages: packagesOf("typecheck-widget"),
+      timeoutMs: TIMEOUT_MS,
+    });
+
+    // `tsc --noEmit` in the root reads nothing here and would find no error.
+    expect(result.status).toBe("compared");
+    expect(result.totals).toEqual({ base: 1, target: 2 });
+    expect(result.newErrors.map((one) => `${one.file}:${one.code}`)).toEqual(["src/index.ts:2305"]);
+  });
+
+  it("is inconclusive when a linked project cannot be read or needs a build", async () => {
+    const harmless = "export const nothing = 1;\n";
+    const missing = linkedApp();
+    rmSync(join(missing, "tsconfig.node.json"));
+    // A break in the project that can be read counts all the same.
+    const broken = await typecheckApp({
+      appDir: missing,
+      packages: packagesOf("typecheck-widget"),
+      timeoutMs: TIMEOUT_MS,
+    });
+    expect(broken.newErrors.map((one) => one.code)).toEqual(["2305"]);
+
+    writeFileSync(join(missing, "src", "index.ts"), harmless);
+    const needsBuild = linkedApp({ references: [{ path: "./lib" }] });
+    writeFileSync(join(needsBuild, "src", "index.ts"), harmless);
+    mkdirSync(join(needsBuild, "lib"));
+    writeFileSync(
+      join(needsBuild, "lib", "tsconfig.json"),
+      JSON.stringify({
+        compilerOptions: {
+          ...TSCONFIG.compilerOptions,
+          noEmit: false,
+          composite: true,
+          outDir: "out",
+        },
+      }),
+    );
+    writeFileSync(join(needsBuild, "lib", "part.ts"), "export const part = 1;\n");
+    writeFileSync(
+      join(needsBuild, "src", "more.ts"),
+      'import { part } from "../lib/part.js";\nexport const more: number = part;\n',
+    );
+
+    for (const [appDir, reason] of [
+      [missing, "tsconfig.node.json"],
+      [needsBuild, "has to be built first"],
+    ] as const) {
+      const result = await typecheckApp({
+        appDir,
+        packages: packagesOf("typecheck-widget"),
+        timeoutMs: TIMEOUT_MS,
+      });
+      expect(result, reason).toMatchObject({ status: "inconclusive" });
+      expect(result.reasons.join()).toContain(reason);
+    }
+  });
+
   it("leaves the app's own node_modules untouched", async () => {
     const appDir = appWith({
       name: "typecheck-widget",

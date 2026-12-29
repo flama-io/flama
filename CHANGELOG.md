@@ -9,6 +9,9 @@ breaking changes.
 - `flama check --inspect-only` runs no code of the project or its packages. Checks that need the
   project's build or tests are `unknown`, so the decision is always a review. See
   [the checks](docs/checks.md#inspecting-without-running-anything).
+- Projects whose `tsconfig.json` links others through `references`, such as new Vite projects and
+  monorepos, are type-checked: each linked project with its own options. A linked project that cannot
+  be read is named, and the check is `unknown` unless another one shows a break.
 - A package whose types hold a namespace that exports itself, such as `postcss` 8.5.35 and `iconv-lite`
   0.7.4, can be compared again. The API check ended with "Maximum call stack size exceeded".
   Interfaces that such a namespace lists are now compared too.
