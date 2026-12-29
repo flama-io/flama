@@ -12,11 +12,25 @@
  */
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  symlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { installCandidate, linkEntries } from "./usage-typecheck.js";
+/** One version of a package, unpacked. */
+interface Candidate {
+  readonly name: string;
+  readonly version: string;
+  readonly packageDir: string;
+}
 
 /** A package placed among the project's dependencies. */
 export interface PlacedPackage {
@@ -74,4 +88,73 @@ export function describeSurroundings(nodeModules: string | undefined): string {
     for (const entry of readdirSync(nodeModules).sort()) hash.update(`${entry}\n`);
   }
   return hash.digest("hex").slice(0, 16);
+}
+
+/**
+ * Recreates a `node_modules` tree with every entry symlinked except the one
+ * under test.
+ *
+ * Three things need care.
+ * - A scoped package `@scope/name` lives in a directory that also holds other
+ *   packages, so the scope directory is created for real and its members are
+ *   linked one by one — including the one under test.
+ * - The package under test is never symlinked. A symlink would keep pointing at
+ *   the version the app installed, and one version would be compared with itself.
+ * - Nothing is ever written through a symlink. Under pnpm, `node_modules/name`
+ *   is a link into the store, so copying into the linked directory would land
+ *   in the store and rewrite a package the app really depends on. The installed
+ *   entry is therefore left unlinked and the candidate copied in its place.
+ */
+function linkEntries(sourceDir: string, destinationDir: string, candidate: Candidate): void {
+  mkdirSync(destinationDir, { recursive: true });
+  const separator = candidate.name.indexOf("/");
+  const scope = separator === -1 ? undefined : candidate.name.slice(0, separator);
+  const member = separator === -1 ? undefined : candidate.name.slice(separator + 1);
+  for (const entry of readdirSync(sourceDir, { withFileTypes: true })) {
+    const source = join(sourceDir, entry.name);
+    const destination = join(destinationDir, entry.name);
+    if (member === undefined && entry.name === candidate.name) {
+      installCandidate(destination, candidate);
+      continue;
+    }
+    if (scope !== undefined && entry.name === scope) {
+      // The scope directory is read through if it is itself a link, so its
+      // members are linked from where they really live.
+      mkdirSync(destination, { recursive: true });
+      for (const sub of readdirSync(source, { withFileTypes: true })) {
+        const subSource = join(source, sub.name);
+        const subDestination = join(destination, sub.name);
+        if (sub.name === member) {
+          installCandidate(subDestination, candidate);
+          continue;
+        }
+        symlinkSync(subSource, subDestination, sub.isDirectory() ? "dir" : "file");
+      }
+      continue;
+    }
+    symlinkSync(source, destination, entry.isDirectory() ? "dir" : "file");
+  }
+}
+
+/**
+ * Puts one candidate version where the app's installed copy would have been.
+ *
+ * Throws when the candidate holds no `package.json`: a fetch that came back
+ * empty must not turn into an empty API.
+ *
+ * The copy is dereferenced: the directory a candidate lives in may itself be a
+ * link — an app installed with pnpm, or one whose dependency is linked for
+ * development, has `node_modules/name` pointing somewhere else — and reading
+ * through that link is fine. Only *writing* through it is not, which is why the
+ * candidate is copied out into a directory of the overlay's own.
+ */
+function installCandidate(destination: string, candidate: Candidate): void {
+  const manifest = join(candidate.packageDir, "package.json");
+  if (!existsSync(manifest)) {
+    throw new Error(
+      `${candidate.name} ${candidate.version} was fetched to ${candidate.packageDir}, which holds no package.json`,
+    );
+  }
+  mkdirSync(destination, { recursive: true });
+  cpSync(candidate.packageDir, destination, { recursive: true, dereference: true });
 }

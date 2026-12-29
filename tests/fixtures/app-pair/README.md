@@ -7,10 +7,8 @@ through `flama check` twice and the two answers compared.
 They exist because a check that has only ever seen one language can look correct
 while quietly answering a different question in the other. The pair makes that
 visible: every check has to give the same verdict, decision and exit code for
-both apps, and the status of every check, with two exceptions that come from the
-same cause — `type-compile` asks a compiler, and `app-usage` carries that
-compiler's answer for a TypeScript app, so only those two may answer
-differently, and only where the typecheck explains it.
+both apps, and the status of every check. Only
+`app-usage` differs, because it names the file that has the use.
 
 ## Layout
 

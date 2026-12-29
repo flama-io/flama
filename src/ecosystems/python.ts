@@ -70,16 +70,6 @@ async function runPythonChecks(
       results.push(await checkPythonApi(context, await both()));
       continue;
     }
-    if (overridden === undefined && definition.id === "type-compile") {
-      results.push({
-        check: "type-compile",
-        category: "compatibility",
-        status: "pass",
-        evidence: "Python has nothing to compile; app-usage checks the names and the calls",
-        findings: [],
-      });
-      continue;
-    }
     results.push(
       unknown(
         definition.id,

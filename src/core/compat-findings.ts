@@ -2,16 +2,15 @@
  * The types the compatibility assessment is made of.
  *
  * These live apart from the assessment itself so that the pieces producing
- * findings — the manifest differences in `compat-differences.ts`, the compiler
- * errors in `compat-assessment.ts` — can share one shape without importing each
+ * findings — the manifest differences in `compat-differences.ts`, the usage
+ * scan in `compat-assessment.ts` — can share one shape without importing each
  * other.
  */
 
 import { type UsageImport } from "./app-usage.js";
 
 /** Where a finding came from. */
-export type CompatFindingKind =
-  "module-form" | "exports" | "engines" | "peer-dependency" | "typecheck";
+export type CompatFindingKind = "module-form" | "exports" | "engines" | "peer-dependency";
 
 /** How much the app is affected. */
 export type CompatFindingStatus = "breaking" | "information" | "unknown";

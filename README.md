@@ -19,8 +19,6 @@ does not run your project or the dependency.
 ```text
 left-pad 1.0.0 -> 2.0.0 [node_modules/left-pad]
   ✗ api-surface: left-pad 2.0.0 breaks 1 export (trim), and the project uses trim at src/app.ts:1
-  ✗ type-compile: the upgrade introduced 1 new TypeScript error in this app
-      ! type-compile: the upgrade introduced a new TypeScript error: Module '"left-pad"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15 (src/app.ts:1)
   …
 PR verdict: breaking — review (exit 1)
 ```
@@ -97,8 +95,8 @@ It is off by default, because it sends that code to Anthropic. See
 [The checks](docs/checks.md) explains each one and where it stops.
 
 Flama is not a vulnerability scanner, and it does not look at how old a release is or who signed it:
-Dependabot, Snyk and npm do that. To check types, `flama check` still installs your project's
-dependencies in a temporary copy, without install scripts. See the
+Dependabot, Snyk and npm do that. `flama check`
+installs nothing and runs nothing from your project or its dependencies. See the
 [security model](docs/security-model.md).
 
 ## Documentation

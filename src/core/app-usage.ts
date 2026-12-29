@@ -197,9 +197,8 @@ function matchSpecifier(specifier: string, names: ReadonlySet<string>): Specifie
  * field, and a manifest without one means CommonJS. That makes this a guess
  * about the *bundler's* resolution rather than Node's, so an app with no `type`
  * field whose bundler resolves ESM would be reported as importing the CJS form.
- * The typecheck run in `check-app-usage.ts` is the backstop: it compiles what
- * the app really writes and reports the new errors, which is where a wrong
- * guess here would otherwise survive.
+ * A wrong guess decides between `breaking` and `inconclusive` only. It cannot make an
+ * upgrade `proven`: that needs the files the app loads to be the same.
  */
 export function importerFormOf(
   file: string,

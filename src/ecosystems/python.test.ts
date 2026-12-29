@@ -51,7 +51,6 @@ describe("the Python ecosystem", () => {
       CHECK_DEFINITIONS.map((definition) => definition.id),
     );
     for (const result of results) {
-      if (result.check === "type-compile") continue; // Python has nothing to compile.
       expect(result.status, `${result.check} must not claim to have looked`).toBe("unknown");
       expect(result.evidence).toContain("not checked: Flama");
       expect(result.reasons?.length ?? 0).toBeGreaterThan(0);

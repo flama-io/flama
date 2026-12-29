@@ -1,20 +1,14 @@
 import { verifyUpgrade } from "./analyzer.js";
 import { categoryOf } from "./check-categories.js";
 import { isGateCategory } from "../types.js";
-import { installRequiredResult, needsInstall } from "./install-support.js";
 import type { SharedWork } from "./shared-work.js";
 import { assessApiUse, type ApiUse } from "./api-usage.js";
 import { namesToScan, runAppUsageCheck, scanAppUsageForChange } from "./check-app-usage.js";
 import { sameCodeResult } from "./same-code.js";
 import { unusedChangesResult } from "./unused-changes.js";
-import { runTypeCompileCheck } from "./check-type-compile.js";
-import { TYPE_COMPILE_TIMEOUT_MS } from "./type-compile-compare.js";
 import { gitWorkingFiles } from "./git.js";
 import { runInstallScriptsCheck } from "./check-install-scripts.js";
 import { runPrContentsCheck } from "./check-pr-contents.js";
-import { resolvePackage } from "./package-source.js";
-import { readTypeOnlyFacts } from "./type-only-package.js";
-import { typeCompileComparison } from "./type-compile-cache.js";
 import type { MergePolicy } from "./policy.js";
 import { describeInconclusiveReason } from "./inconclusive.js";
 import type { PackageChange } from "./lockfile-diff.js";
@@ -152,13 +146,6 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
     run: runApiSurfaceCheck,
   },
   {
-    // Ahead of `app-usage`, which reads this comparison once it is settled.
-    id: "type-compile",
-    summary: "the app's TypeScript compiler reports no new error with the new version",
-    run: runTypeCompileCheck,
-    timeoutMs: TYPE_COMPILE_TIMEOUT_MS,
-  },
-  {
     id: "app-usage",
     summary: "the app's own imports of the package still work with the new version",
     run: runAppUsageCheck,
@@ -208,18 +195,9 @@ export async function runChecks(
   only?: (definition: CheckDefinition) => boolean,
 ): Promise<CheckResult[]> {
   const results: CheckResult[] = [];
-  const ecosystem = context.ecosystem ?? "npm";
   for (const definition of CHECK_DEFINITIONS) {
     if (only !== undefined && !only(definition)) continue;
     if (isSettled(definition.id, results)) continue;
-    // A check that resolves the package through `node_modules` cannot run in an
-    // ecosystem Flama cannot install in: it says `unknown` with the reason, and
-    // never runs against a tree that is not there.
-    if (needsInstall(definition.id, ecosystem)) {
-      context.log(`checking ${definition.id}: ${definition.summary}`);
-      results.push(installRequiredResult(definition.id, ecosystem));
-      continue;
-    }
     const runner = overrides[definition.id] ?? definition.run;
     context.log(`checking ${definition.id}: ${definition.summary}`);
     const result =
@@ -335,23 +313,6 @@ async function runApiSurfaceCheck(context: CheckContext): Promise<CheckResult> {
   if (verification.verdict.outcome === "unsafe") {
     const count = verification.verdict.breakingChangeCount;
     const symbols = verification.breakingChanges.map(describeChange).join(", ");
-    if (await typeOnlySurfaceWithoutNewError(context, fromVersion, toVersion)) {
-      // A type-only package ships declarations and no code: nothing was removed
-      // from anything that runs. What changed is what the compiler accepts, and
-      // that only breaks the app when the app stops compiling. A surface change
-      // with no new compile error is information, and the type-compile check
-      // states it as such.
-      return {
-        check: "api-surface",
-        category: "compatibility",
-        status: "pass",
-        evidence:
-          `${change.name} ${change.toVersion} is a type-only package: ` +
-          `${String(count)} ${count === 1 ? "exported declaration" : "exported declarations"} changed ` +
-          `(${symbols}), and the app compiles against the new version with no new error — ` +
-          `information, not a break`,
-      };
-    }
     const what =
       `${change.name} ${change.toVersion} breaks ${String(count)} ` +
       `${count === 1 ? "export" : "exports"}` +
@@ -403,7 +364,7 @@ async function apiUse(context: CheckContext, verification: VerificationResult): 
   const { change, cwd } = context;
   try {
     const files = await gitWorkingFiles(cwd);
-    return await assessApiUse({
+    return assessApiUse({
       cwd,
       packageName: change.name,
       names: namesToScan(change.name, change.alias),
@@ -412,56 +373,10 @@ async function apiUse(context: CheckContext, verification: VerificationResult): 
       readFromTypes: verification.basis !== "javascript",
       scan: await scanAppUsageForChange(cwd, change, context.shared),
       files: files.ok ? files.value : undefined,
-      compilesClean: async () => {
-        // Without declarations the compiler has nothing to object to.
-        if (verification.basis === "javascript") return false;
-        const comparison = await typeCompileComparison(context);
-        return comparison.status === "compared" && comparison.diff?.newErrors.length === 0;
-      },
     });
   } catch (error) {
     return { status: "unknown", detail: error instanceof Error ? error.message : String(error) };
   }
-}
-
-/**
- * Whether both versions of the changed package are type-only **and** the app's
- * compile comparison shows no new error with the new version installed.
- *
- * This is the demotion rule for declaration-only packages: a type that changed
- * or was removed is a break only when it stops the app compiling. Anything the
- * answer could not be established for — a version that could not be resolved,
- * a comparison that did not run to completion — keeps the surface change at
- * face value, because "no compile error" that was never observed is not
- * evidence of anything.
- */
-async function typeOnlySurfaceWithoutNewError(
-  context: CheckContext,
-  fromVersion: string,
-  toVersion: string,
-): Promise<boolean> {
-  const { change, cwd, registryUrl, cacheDir } = context;
-  const sourceOptions = {
-    cwd,
-    timeoutMs: API_SURFACE_TIMEOUT_MS,
-    ...(registryUrl === undefined ? {} : { registryUrl }),
-    ...(cacheDir === undefined ? {} : { cacheDir }),
-  };
-  try {
-    const base = await resolvePackage(change.name, fromVersion, "current", sourceOptions);
-    const target = await resolvePackage(change.name, toVersion, "target", sourceOptions);
-    if (!readTypeOnlyFacts(base.packageDir).typeOnly) {
-      return false;
-    }
-    if (!readTypeOnlyFacts(target.packageDir).typeOnly) {
-      return false;
-    }
-  } catch {
-    // A version that could not be read stays treated as it has runtime code.
-    return false;
-  }
-  const comparison = await typeCompileComparison(context);
-  return comparison.status === "compared" && (comparison.diff?.newErrors ?? []).length === 0;
 }
 
 /** Whether a dependency came or went, so that it has one version and not two. */

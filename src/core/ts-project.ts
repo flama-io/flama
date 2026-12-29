@@ -179,7 +179,7 @@ export interface TsProjectFile {
  * A project is a unit of its own, read and compiled the way `tsc --build`
  * treats it: its own directory says which files it claims, and its own options
  * are the rules its files were written under. A monorepo is a list of these, and
- * the type check compiles each one separately and joins what they said.
+ * each one is read separately.
  */
 export interface TsProjectUnit {
   /** Absolute path of the project's own `tsconfig.json`. */

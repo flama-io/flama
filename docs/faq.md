@@ -21,8 +21,7 @@ side effects and performance can all change without an API difference.
 
 ## Does running it execute my dependency code?
 
-No. Package files are read as data. To check types, `flama check` installs your project's dependencies in
-a temporary copy, without install scripts, and compiles it there with its own compiler. See the
+No. Package files are read as data. Flama does not install, build or run your project either. See the
 [security model](security-model.md#the-check-step).
 
 ## Why is my upgrade "breaking" when the release notes call it a patch?

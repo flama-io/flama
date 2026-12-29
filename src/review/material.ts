@@ -30,8 +30,11 @@ import {
   DOWNLOADS_AT_ONCE,
   DOWNLOAD_TIMEOUT_MS,
   filesBehind,
+  isTypeScript,
   packagesThatReach,
   runsAtInstall,
+  shipsOnlyTypes,
+  typesName,
   usedByPackage,
 } from "../core/unused-changes.js";
 import { diffPackages } from "./diff.js";
@@ -98,6 +101,7 @@ export async function gatherMaterial(context: CheckContext): Promise<Gathered> {
     const specifiers = new Set(own.specifiers);
     let allKnown = own.complete;
     const users: ReviewFile[] = [];
+    let typesNamed = false;
     for (let at = 0; at < readable.length; at += DOWNLOADS_AT_ONCE) {
       const batch = readable.slice(at, at + DOWNLOADS_AT_ONCE);
       const folders = await Promise.all(batch.map((one) => download(one.name, one.version)));
@@ -105,6 +109,7 @@ export async function gatherMaterial(context: CheckContext): Promise<Gathered> {
         const loads = usedByPackage(folder, installedAs);
         if (typeof loads === "string") allKnown = false;
         else loads.forEach((specifier) => specifiers.add(specifier));
+        typesNamed ||= typesName(folder, installedAs);
         users.push(...filesNaming(folder, installedAs, batch[index]?.name ?? ""));
       }
       while (temporary.length > 0) removeTempDir(temporary.pop() ?? "");
@@ -120,7 +125,9 @@ export async function gatherMaterial(context: CheckContext): Promise<Gathered> {
     const after = await download(change.name, toVersion);
     if (runsAtInstall(after)) return refused("it runs a script when it is installed");
     const loaded = allKnown ? loadedFiles([before, after], installedAs, specifiers) : undefined;
-    const diff = await diffPackages(before, after, { loaded, types: own.compiles });
+    const typesSeen = own.imported || typesNamed || shipsOnlyTypes(after);
+    const types = own.typescript && typesSeen;
+    const diff = await diffPackages(before, after, { loaded, types });
     if (!diff.ok) return refused(diff.reason);
     return {
       ok: true,
@@ -145,14 +152,23 @@ interface ProjectUse {
   readonly specifiers: readonly string[];
   /** Whether the specifiers are all there are. */
   readonly complete: boolean;
-  readonly compiles: boolean;
+  readonly typescript: boolean;
+  /** Whether it imports the package or its types. */
+  readonly imported: boolean;
   readonly notes: readonly string[];
 }
 
 async function projectUse(context: CheckContext): Promise<ProjectUse | string> {
   const { change, cwd, shared } = context;
   if (isPrivateCopy(change.lockfilePath)) {
-    return { files: [], specifiers: [], complete: true, compiles: false, notes: [] };
+    return {
+      files: [],
+      specifiers: [],
+      complete: true,
+      typescript: false,
+      imported: false,
+      notes: [],
+    };
   }
   const listed = await gitWorkingFiles(cwd);
   if (!listed.ok) return "the project's files could not be listed";
@@ -182,7 +198,8 @@ async function projectUse(context: CheckContext): Promise<ProjectUse | string> {
     files,
     specifiers: [...new Set(runtime)],
     complete: scan.status === "determined" && !elsewhere && change.commands === undefined,
-    compiles: scan.imports.length > 0 && listed.value.some((file) => /\.[cm]?tsx?$/.test(file)),
+    typescript: listed.value.some(isTypeScript),
+    imported: scan.imports.length > 0,
     notes:
       scan.status === "determined"
         ? []

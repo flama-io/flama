@@ -112,103 +112,23 @@ interface Upgrade {
   readonly verdict: string;
   readonly decision: string;
   readonly exitCode: number;
-  /** What the `type-compile` check has to say about each app. */
-  readonly typeCompile: Readonly<Record<Language, ExpectedAnswer>>;
-  /** What the `app-usage` check has to say about each app. */
-  readonly usage: Readonly<Record<Language, ExpectedAnswer>>;
 }
 
 /** Which of the two fixture apps is being talked about. */
 type Language = "javascript" | "typescript";
 
-/** The JavaScript app's `type-compile` answer: there is nothing to ask of. */
-const JAVASCRIPT_COMPILE: ExpectedAnswer = {
-  status: "pass",
-  evidence: "this app has no TypeScript, so there is nothing to compile",
-  findings: [],
-};
-
 /**
- * The JavaScript app's `app-usage` answer for an upgrade that changed nothing
- * about how the app uses `left-pad`.
- *
- * The whole sentence is written out, words and all, with only the two version
- * numbers varying: pinning the text is the point, because the failure this
- * guards against is a check that answers `pass` while no longer saying why. The
- * file it names is `src/app.js`, and the last two sentences are the app having no
- * TypeScript program to typecheck — the half of the answer a JavaScript app is
- * allowed to give.
+ * The `app-usage` answer: every removed name is still in the manifest's one entry
+ * point, so this check finds nothing, and names the use in the app's own file.
  */
-function javascriptUsage(from: string, to: string): ExpectedAnswer {
+function usageAnswer(language: Language, to: string): ExpectedAnswer {
+  const file = language === "typescript" ? "src/app.ts" : "src/app.js";
   return {
     status: "pass",
-    evidence: `left-pad ${from} -> ${to} changes nothing about how the app uses it. the app imports left-pad in 1 place(s) and takes pad, trim: src/app.js:1; module forms: left-pad the exports map root answers types, default -> left-pad the exports map root answers types, default; the app has no TypeScript program, so no typecheck was run. The typecheck of the app did not run (not-applicable: the app has no tsconfig.json, so there is no TypeScript program to compare), so only the manifest comparison was checked.`,
+    evidence: `left-pad 1.0.0 -> ${to} keeps the entry points, module format, Node version and peer dependencies that the app needs. the app imports left-pad in 1 place(s) and takes pad, trim: ${file}:1; module forms: left-pad the exports map root answers types, default -> left-pad the exports map root answers types, default.`,
     findings: [],
   };
 }
-
-/**
- * The TypeScript app's `app-usage` answer for an upgrade that changed nothing
- * about how the app uses `left-pad`.
- *
- * The same answer as the JavaScript app's down to the file and line the use was
- * found at — in the app's own file, named in the app's own language — plus the
- * one thing only this app has: its compiler's answer, which is that it typechecked.
- */
-function typescriptUsage(from: string, to: string): ExpectedAnswer {
-  return {
-    status: "pass",
-    evidence: `left-pad ${from} -> ${to} changes nothing about how the app uses it. the app imports left-pad in 1 place(s) and takes pad, trim: src/app.ts:1; module forms: left-pad the exports map root answers types, default -> left-pad the exports map root answers types, default.`,
-    findings: [
-      {
-        status: "information",
-        kind: "typecheck",
-        message: `the app typechecks with ${to} installed`,
-        locations: [],
-        reasons: [],
-      },
-    ],
-  };
-}
-
-/**
- * The type-compile finding the TypeScript app reports when `trim` is gone.
- *
- * A source position, down to the column: `src/app.ts:1:15`, not a line in the
- * `lib/` the app also has on disk.
- */
-const TYPESCRIPT_ERROR_FINDING: readonly unknown[] = [
-  {
-    status: "breaking",
-    kind: "type-compile",
-    message:
-      "the upgrade introduced a new TypeScript error: Module '\"left-pad\"' has no exported member 'trim'. (TS2305) at src/app.ts:1:15",
-    locations: ["src/app.ts:1"],
-    reasons: [
-      "left-pad changed pad: (value: string, width: number) => string \u2192 (value: string, width: number) => string, declared in node_modules/left-pad/index.d.ts",
-    ],
-  },
-];
-
-/**
- * The `app-usage` finding the TypeScript app reports for the same upgrade.
- *
- * This is the pair of answers worth reading side by side: one removal of `trim`,
- * two apps, and each names the use in the file that has it — `src/app.js:1` for
- * the app that can only read the import, `src/app.ts:1` for the app whose
- * compiler also says the export is gone. The difference is the compiler, and it
- * is in the finding rather than in a status alone.
- */
-const TYPESCRIPT_USAGE_BREAK_FINDING: readonly unknown[] = [
-  {
-    status: "breaking",
-    kind: "typecheck",
-    message:
-      "typechecking against 2.0.0 reports a new error: src/app.ts:1: TS2305 Module '\"left-pad\"' has no exported member 'trim'.",
-    locations: ["src/app.ts:1"],
-    reasons: [],
-  },
-];
 
 /** The upgrades the pair is run over. */
 const UPGRADES: readonly Upgrade[] = [
@@ -221,18 +141,6 @@ const UPGRADES: readonly Upgrade[] = [
     verdict: "inconclusive",
     decision: "review",
     exitCode: 2,
-    typeCompile: {
-      javascript: JAVASCRIPT_COMPILE,
-      typescript: {
-        status: "pass",
-        evidence: "no new TypeScript error after the upgrade",
-        findings: [],
-      },
-    },
-    usage: {
-      javascript: javascriptUsage("1.0.0", "1.1.0"),
-      typescript: typescriptUsage("1.0.0", "1.1.0"),
-    },
   },
   {
     version: "1.0.1",
@@ -242,18 +150,6 @@ const UPGRADES: readonly Upgrade[] = [
     verdict: "inconclusive",
     decision: "review",
     exitCode: 2,
-    typeCompile: {
-      javascript: JAVASCRIPT_COMPILE,
-      typescript: {
-        status: "pass",
-        evidence: "no new TypeScript error after the upgrade",
-        findings: [],
-      },
-    },
-    usage: {
-      javascript: javascriptUsage("1.0.0", "1.0.1"),
-      typescript: typescriptUsage("1.0.0", "1.0.1"),
-    },
   },
   {
     version: "2.0.0",
@@ -261,23 +157,6 @@ const UPGRADES: readonly Upgrade[] = [
     verdict: "breaking",
     decision: "review",
     exitCode: 1,
-    typeCompile: {
-      javascript: JAVASCRIPT_COMPILE,
-      typescript: {
-        status: "fail",
-        evidence: "the upgrade introduced 1 new TypeScript error in this app",
-        findings: TYPESCRIPT_ERROR_FINDING,
-      },
-    },
-    usage: {
-      javascript: javascriptUsage("1.0.0", "2.0.0"),
-      typescript: {
-        status: "fail",
-        evidence:
-          "left-pad 1.0.0 -> 2.0.0 breaks how the app uses it: typechecking against 2.0.0 reports a new error: src/app.ts:1: TS2305 Module '\"left-pad\"' has no exported member 'trim'.. the app imports left-pad in 1 place(s) and takes pad, trim: src/app.ts:1; module forms: left-pad the exports map root answers types, default -> left-pad the exports map root answers types, default.",
-        findings: TYPESCRIPT_USAGE_BREAK_FINDING,
-      },
-    },
   },
 ] as const;
 
@@ -307,16 +186,13 @@ describe.each(UPGRADES)("the app pair over $version: $about", (upgrade) => {
       without(typescript.report, LANGUAGE_BOUNDARY_CHECKS),
     );
 
-    // The two checks a language may show up in are held to their answer in each
-    // app instead. `type-compile` differs because one app has no compiler, and
-    // `app-usage` differs where that compiler has something to say about the
-    // use of the package; both differences are pinned above, word for word, so a
-    // check that quietly stops reading one of the two apps fails here rather
-    // than answering `unknown` in both.
-    expect(answerOf(javascript.report, "type-compile")).toEqual(upgrade.typeCompile.javascript);
-    expect(answerOf(typescript.report, "type-compile")).toEqual(upgrade.typeCompile.typescript);
-    expect(answerOf(javascript.report, "app-usage")).toEqual(upgrade.usage.javascript);
-    expect(answerOf(typescript.report, "app-usage")).toEqual(upgrade.usage.typescript);
+    // `app-usage` names the file, so each app is held to its own full answer.
+    for (const [language, run] of [
+      ["javascript", javascript],
+      ["typescript", typescript],
+    ] as const) {
+      expect(answerOf(run.report, "app-usage")).toEqual(usageAnswer(language, upgrade.version));
+    }
 
     // Neither report may name the TypeScript app's build output: a position
     // that survived the source-map translation should be a TypeScript source
@@ -388,7 +264,7 @@ describe.each([
  * The report `docs/typescript.md` prints, checked against a run.
  *
  * The guide quotes this run to show what a removed export looks like when the
- * compiler says so. A quotation nobody holds to a run can drift in silence, so
+ * project uses it. A quotation nobody holds to a run can drift in silence, so
  * the block is read out of the document and matched line for line against what
  * the command printed here.
  */
@@ -413,26 +289,8 @@ describe("the report the TypeScript guide prints", () => {
 const GENERATED_OUTPUT_UNTRACED =
   "holds generated build output that Flama reads as build output rather than as source";
 
-/**
- * The checks left out of the bulk comparison, and why each is safe to leave.
- *
- * `type-compile` is nothing but a compiler answer, and one app has no
- * compiler. Its *reasons* name the app's absolute path, which is a scratch
- * directory, so the bulk comparison cannot hold them — the answer below pins
- * its status, evidence and findings instead.
- *
- * `app-usage` is left out of the bulk comparison for the opposite reason: its
- * answers *differ in every upgrade*, legitimately — the pair names the use in
- * `src/app.js` or `src/app.ts`, and a TypeScript app's answer carries the
- * compiler's findings that a JavaScript app has no way to produce (for 2.0.0
- * the JavaScript app answers `pass` on the manifest comparison alone while the
- * TypeScript app answers `fail` from TS2305). Excluding it would hide a broken
- * scan if the answers were merely compared as "the same or explained" — so
- * they are not: both apps' full answers, status, evidence and findings, are
- * pinned word for word above, and a scan that quietly answers `unknown` or
- * `pass` fails on the pin rather than passing the exclusion.
- */
-const LANGUAGE_BOUNDARY_CHECKS: ReadonlySet<string> = new Set(["type-compile", "app-usage"]);
+/** `app-usage` names the use in `src/app.js` or `src/app.ts`, and is pinned in full above. */
+const LANGUAGE_BOUNDARY_CHECKS: ReadonlySet<string> = new Set(["app-usage"]);
 
 /** One check entry out of a report, if it answered at all. */
 function checkOf(report: Report, id: string): ReportedCheck | undefined {

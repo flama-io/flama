@@ -160,7 +160,6 @@ describe("the reachability check of a package with the same code", () => {
 
   const others: readonly CheckResult[] = [
     { check: "api-surface", category: "compatibility", status: "unknown", evidence: "?" },
-    { check: "type-compile", category: "compatibility", status: "unknown", evidence: "?" },
     { check: "app-usage", category: "compatibility", status: "unknown", evidence: "?" },
   ];
 

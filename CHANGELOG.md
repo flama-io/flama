@@ -6,13 +6,19 @@ breaking changes.
 
 ## Unreleased
 
+- Fixed a false "merge": in a TypeScript project, an upgrade that changed only types could be `proven` when
+  no file imports the package by name, as with `@types/node`, or when the types of another package use it.
+  It is now `inconclusive`.
 - **Breaking:** `flama check` answers one question: can this update be merged without human review? It no
   longer builds the project, runs its tests, measures coverage, compares build output or looks at release
-  age, signatures and provenance.
+  age, signatures and provenance. It installs nothing: it reads the published code of both versions.
   - The verdicts `tested` and `untested` are gone. An upgrade that changes code your project uses is now
     `inconclusive` (exit `2`) unless a check finds a break or `--review` settles it.
-  - The checks `build-test`, `coverage`, `build-output` and `trust` are gone. `install-scripts` is new: a
+  - The checks `build-test`, `type-compile`, `coverage`, `build-output` and `trust` are gone. `install-scripts` is new: a
     new or changed install script always asks for a review.
+  - A changed signature or type at a place your TypeScript project uses is `inconclusive`. An import that
+    is gone is still `breaking`.
+  - The workflow that `flama init` writes no longer installs the project's dependencies.
   - `.flama.json` accepts only `reportOnly` and `autoMerge`. Any other setting is an error, so remove
     the old ones.
   - These variables are no longer read: `FLAMA_ALLOW_UNCOVERED_MERGE`, `FLAMA_BUILD_COMMAND`,

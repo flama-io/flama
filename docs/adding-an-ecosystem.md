@@ -5,8 +5,7 @@ report and exit codes are shared by all of them. An ecosystem supplies the parts
 
 Today there are three: `npm` and `pnpm` for JavaScript and TypeScript, and `python` for projects
 installed with `uv`. `pnpm` reads
-`pnpm-lock.yaml` v6 and v9, including workspaces and peer-suffixed variants, but it does not install
-yet: the checks that need an installed tree answer `unknown` with the reason. The interface has only
+`pnpm-lock.yaml` v6 and v9, including workspaces and peer-suffixed variants. The interface has only
 been used by these implementations, so expect a fourth to change it. Open an issue before you start.
 
 ### What `python` has so far
@@ -29,7 +28,7 @@ The first steps:
   `api-surface` compares what they offer, and follows the other installed packages that depend on the
   changed one in the same way (`src/core/check-python.ts`). Both get the unpacked versions
   from a `PythonPackageSource`. Nothing downloads from PyPI yet, so they answer `unknown` for now.
-- `type-compile` passes, because Python has nothing to compile. Every other check answers `unknown`
+- Every other check answers `unknown`
   with the reason, so the verdict is never `proven`.
 - The lockfile is read by the Python helper with `tomllib` (`helpers/python/uv_lock.py`). Reading
   it installs, builds and runs nothing: not the packages, not the project.

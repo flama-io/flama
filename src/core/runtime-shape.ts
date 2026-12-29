@@ -5,7 +5,7 @@
  * `Uint8Array<ArrayBufferLike>` is a different text and the same program, while
  * a missing export or a new required parameter reaches every caller. The
  * comparison reports both, because it reads types as text; this module tells
- * them apart, so that the compiler can settle the first kind.
+ * them apart.
  */
 
 import { ts } from "ts-morph";

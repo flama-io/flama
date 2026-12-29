@@ -57,8 +57,8 @@ rule the code does not enforce. Do not rely on the second kind.
   from the tree it analyzes; the only child processes in the repository are the test setup's own
   `npm run build`. This stays true of `verify` by design — which is exactly why `verify` cannot detect
   behavior changes.)_
-- **`check` does not run code either.** Neither the project's nor a dependency's. It does install the
-  project's dependencies in a temporary copy to check types. See _The `check` step_ below.
+- **`check` does not run code either.** Neither the project's nor a dependency's. It installs nothing
+  and starts no package manager. See _The `check` step_ below.
 - **Never trust the cache.** The cache is keyed by package + resolved version and carries the
   registry metadata it was derived from; it is treated as untrusted input on read — structurally
   validated, and discarded (re-fetched) on any mismatch rather than half-applied. _(Partly
@@ -146,16 +146,10 @@ rule the code does not enforce. Do not rely on the second kind.
 
 ### The `check` step
 
-`check` reads packages as data, like `verify`. One part of it goes further: to check types, it installs
-both sides of the pull request and compiles your project against each.
+`check` reads packages as data, like `verify`, and it reads your project's source files the same way.
 
-- **A disposable copy.** Base and PR are installed with `npm ci --ignore-scripts` into separate temporary
-  directories. Your working tree is never the run directory, and Flama never writes to your repository.
-- **No scripts.** No lifecycle script runs, and neither your build nor your tests.
-- **Flama's own compiler.** The project is compiled with the TypeScript that Flama ships, not with the
-  one in the pull request, and nothing is emitted.
-- **No secrets.** Child processes receive an allowlisted environment. No registry token, no cloud
-  credentials, no CI token and no `ANTHROPIC_API_KEY`.
+- **Nothing is installed, built or run.** No package manager starts, so no install script, configuration
+  file or test of the pull request gets a chance to run. Flama writes nothing to your repository.
 - **No write token.** The Action's job that reads the pull request has read-only access to the
   repository. The job that reports results treats its output as untrusted.
 - **No persisted git credentials** in that job, and actions pinned to commit hashes.
@@ -289,10 +283,6 @@ Bounded, documented behaviour:
 - Requests are made only for the packages named on the command line — Flama never resolves or
   fetches transitive dependencies on its own. _(Currently true by construction: the resolver exposes
   per-package fetches and nothing walks the dependency graph.)_
-- The `check` command's type check runs `npm ci` in disposable copies, which
-  fetches every locked tarball of the project — transitive dependencies included — from the
-  configured registry. That is the application's own dependency install, run under the fences of
-  this document; it is not Flama resolving anything on its own.
 - Cached, fresh results are reused without a request. Implemented for tarballs (`findCachedTarball`);
   _Not implemented yet_ for packuments, which are refetched on every run today. There is no TTL
   configuration yet (see [Configuration](#configuration)).
