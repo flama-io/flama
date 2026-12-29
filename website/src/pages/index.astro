@@ -33,7 +33,7 @@ PR verdict: breaking — review (exit 1)`;
       Point Flama at your base branch. It finds the packages that changed in the lockfile and checks
       each one.
     </p>
-    <pre><code>npx flama check --base origin/main</code></pre>
+    <pre><code>{"npm install --save-dev @flama-io/cli\nnpx flama check --base origin/main"}</code></pre>
     <p>
       <code>npx flama init</code> sets it up in GitHub Actions, next to Dependabot, Renovate or Snyk.
     </p>

@@ -175,7 +175,7 @@ const checkedOn = new Date(data.date).toLocaleDateString("en-GB", {
       repository, and the script writes the results for this page. The last run was on {checkedOn} with
       Node.js {data.node.replace("v", "")}. To see what Flama says about your own project:
     </p>
-    <pre><code>npx flama check --base origin/main</code></pre>
+    <pre><code>{"npm install --save-dev @flama-io/cli\nnpx flama check --base origin/main"}</code></pre>
     <p>
       If it gets an upgrade wrong, <a href={`${REPOSITORY}/issues/new/choose`}>tell us</a>. It may end up
       on this page.
