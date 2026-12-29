@@ -65,7 +65,9 @@ function reason(checks) {
     order
       .map((id) => checks.find((one) => one.check === id && one.status === status))
       .find(Boolean);
-  const check = by("fail") ?? by("unknown") ?? checks.find((one) => one.check === "coverage");
+  const same = checks.find((one) => one.sameCode === true);
+  const check =
+    same ?? by("fail") ?? by("unknown") ?? checks.find((one) => one.check === "coverage");
   const errors = (check.findings ?? [])
     .filter((one) => one.status === "breaking")
     .map((one) => `${one.message} (${one.locations.join(", ")})`);

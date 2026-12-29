@@ -236,7 +236,8 @@ export async function publish(registryServer: FakeRegistry, version: string): Pr
     version,
     files: {
       "package.json": `{"name":"left-pad","version":"${version}","main":"index.js","types":"index.d.ts"}`,
-      "index.js": "export function pad(value) { return value; }\n",
+      // Each version has code of its own: an upgrade that changes none is proven.
+      "index.js": `export function pad(value) { return value; }\nconst built = "${version}";\n`,
       "index.d.ts": declarations,
     },
   });

@@ -7,6 +7,7 @@ import { assessApiUse, type ApiUse } from "./api-usage.js";
 import { namesToScan, runAppUsageCheck, scanAppUsageForChange } from "./check-app-usage.js";
 import { runBuildOutputCheck, BUILD_OUTPUT_TIMEOUT_MS } from "./check-build-output.js";
 import { runReachabilityCheck, REACHABILITY_TIMEOUT_MS } from "./check-reachability.js";
+import { sameCodeResult } from "./same-code.js";
 import { runTypeCompileCheck } from "./check-type-compile.js";
 import { TYPE_COMPILE_TIMEOUT_MS } from "./type-compile-compare.js";
 import { runCoverageCheck, COVERAGE_TIMEOUT_MS } from "./check-coverage.js";
@@ -127,6 +128,11 @@ export interface CheckDefinition {
   /** `undefined` while it is unwritten: the check reports `unknown`. */
   readonly run?: CheckRunner;
   /**
+   * An answer that needs nothing installed, asked for first and in every
+   * ecosystem. `undefined` leaves the question to `run`.
+   */
+  readonly shortcut?: (context: CheckContext) => Promise<CheckResult | undefined>;
+  /**
    * How long this check may take, overriding `CheckContext.checkTimeoutMs`.
    * Only the checks that run real commands need one: they run real commands, in
    * real child processes, under their own time limits.
@@ -173,6 +179,7 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
   {
     id: "reachability",
     summary: "the application can load none of the code that changed",
+    shortcut: sameCodeResult,
     run: runReachabilityCheck,
     timeoutMs: REACHABILITY_TIMEOUT_MS,
   },
@@ -220,15 +227,18 @@ export async function runChecks(
   const ecosystem = context.ecosystem ?? "npm";
   for (const definition of CHECK_DEFINITIONS) {
     if (only !== undefined && !only(definition)) continue;
+    const early =
+      overrides[definition.id] === undefined ? await definition.shortcut?.(context) : undefined;
     // A check that resolves the package through `node_modules` cannot run in an
     // ecosystem Flama cannot install in: it says `unknown` with the reason, and
     // never runs against a tree that is not there.
-    if (needsInstall(definition.id, ecosystem)) {
+    if (early === undefined && needsInstall(definition.id, ecosystem)) {
       context.log(`checking ${definition.id}: ${definition.summary}`);
       results.push(installRequiredResult(definition.id, ecosystem));
       continue;
     }
-    const runner = overrides[definition.id] ?? definition.run;
+    const runner =
+      early === undefined ? (overrides[definition.id] ?? definition.run) : async () => early;
     context.log(`checking ${definition.id}: ${definition.summary}`);
     const result =
       runner === undefined
