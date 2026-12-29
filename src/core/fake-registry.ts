@@ -178,7 +178,8 @@ export async function makeTarball(files: TarballFiles, root = "package"): Promis
       mkdirSync(join(path, ".."), { recursive: true });
       writeFileSync(path, content);
     }
-    await create({ cwd: staging, gzip: true, file: archivePath }, [root]);
+    // With a fixed time, the same files always give the same bytes.
+    await create({ cwd: staging, gzip: true, file: archivePath, mtime: new Date(0) }, [root]);
     return new Uint8Array(readFileSync(archivePath));
   } finally {
     rmSync(work, { recursive: true, force: true });

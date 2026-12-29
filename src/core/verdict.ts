@@ -23,7 +23,7 @@ import { isGateCategory } from "../types.js";
  *    it bears on, and the reason is reported either way.
  * 2. Nothing here reports a pass for something that was not checked.
  *
- * The `install-scripts` and `pr-contents` checks are *gates*: their outcome can force a
+ * The `lockfile-source`, `install-scripts` and `pr-contents` checks are *gates*: their outcome can force a
  * review but can never invent or improve a verdict about the code. A gate that
  * failed or could not answer always forces the review — there is no option that
  * turns a gate off, because a gate is what keeps a dependency pull request from

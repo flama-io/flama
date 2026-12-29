@@ -121,6 +121,7 @@ const IN_POLICY_CONTENTS = {
 function allPass(extra: Partial<Record<CheckId, ReturnType<typeof result>>> = {}) {
   const answers = [
     result("pr-contents", "pr-contents", "pass", { evidence: "only dependency files changed" }),
+    result("lockfile-source", "lockfile-source", "pass", { evidence: "the published package" }),
     result("install-scripts", "install-scripts", "pass", { evidence: "no new install script" }),
     result("reachability", "reachability", "pass", {
       evidence: "both versions contain the same code",
@@ -303,8 +304,12 @@ describe("packages made for another machine", () => {
 
   it("checks only their origin, says so, and decides on the others", async () => {
     const { exitCode, asked, out } = await run([here, native]);
-    expect(asked.get("@native/other")).toEqual(["pr-contents", "install-scripts"]);
-    expect(asked.get("left-pad")).toHaveLength(4);
+    expect(asked.get("@native/other")).toEqual([
+      "pr-contents",
+      "lockfile-source",
+      "install-scripts",
+    ]);
+    expect(asked.get("left-pad")).toHaveLength(5);
     expect(exitCode).toBe(EXIT_MERGE);
     expect(out).toContain("not compared on this machine");
     expect(out).toContain("made for another operating system or processor: @native/other");
@@ -462,7 +467,7 @@ describe("one changed package", () => {
     expect(json.verdict).toBe("inconclusive");
     expect(json.decision).toBe("review");
     expect(json.exitCode).toBe(EXIT_INCONCLUSIVE);
-    expect(json.packages[0]?.checks.map((entry) => entry.check)).toHaveLength(4);
+    expect(json.packages[0]?.checks.map((entry) => entry.check)).toHaveLength(5);
   });
 
   it("writes the report to stdout and the progress to stderr", async () => {

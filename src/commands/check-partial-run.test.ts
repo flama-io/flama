@@ -165,7 +165,7 @@ describe("a check that dies midway", () => {
 
     const [first] = report.packages;
     const finished = first?.checks.filter((result) => result.evidence.endsWith("finished"));
-    expect(finished?.map((result) => result.check)).toEqual(["pr-contents", "install-scripts"]);
+    expect(finished?.map((result) => result.check)).toEqual(["pr-contents", "lockfile-source"]);
   });
 
   it("names every check it has no answer for, rather than leaving it out", async () => {
@@ -208,7 +208,7 @@ describe("the journal a run writes into", () => {
 
     const entries = readResultJournal<JournalEntry>(path);
     expect(entries.map((entry) => entry.name)).toEqual(["left-pad", "left-pad"]);
-    expect(entries.map((entry) => entry.result.check)).toEqual(["pr-contents", "install-scripts"]);
+    expect(entries.map((entry) => entry.result.check)).toEqual(["pr-contents", "lockfile-source"]);
     // The report points at the file, because that is where the answers are.
     expect(report.reasons.join(" ")).toContain(path);
   });

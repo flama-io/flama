@@ -15,6 +15,8 @@ export function categoryOf(id: CheckId): CheckResult["category"] {
       return "compatibility";
     case "reachability":
       return "reachability";
+    case "lockfile-source":
+      return "lockfile-source";
     case "install-scripts":
       return "install-scripts";
     case "pr-contents":

@@ -6,6 +6,9 @@ breaking changes.
 
 ## Unreleased
 
+- Fixed a false "merge": a lockfile whose entry pointed at another address, with the hash of another file,
+  was judged by the copy in the registry. The new check `lockfile-source` compares the two and asks for a
+  person when they differ.
 - Fixed a false "merge": in a TypeScript project, an upgrade that changed only types could be `proven` when
   no file imports the package by name, as with `@types/node`, or when the types of another package use it.
   It is now `inconclusive`.
