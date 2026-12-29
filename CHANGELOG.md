@@ -6,6 +6,8 @@ breaking changes.
 
 ## Unreleased
 
+- An upgrade whose two versions contain the same code is `proven`, without entry points, an install or
+  tests. Many small releases only change a version number, comments or a readme.
 - `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
   error with exit code 2. `~` is expanded, and a folder that Flama creates is readable only by you.
 - Projects whose `tsconfig.json` links others through `references`, such as new Vite projects and

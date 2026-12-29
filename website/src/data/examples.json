@@ -113,10 +113,10 @@
       "breaks": false,
       "error": "",
       "packages": 1,
-      "verdict": "tested",
+      "verdict": "proven",
       "reason": {
-        "check": "coverage",
-        "evidence": "the tests ran all 3 changed unit(s) of ms 2.1.2 -> 2.1.3",
+        "check": "reachability",
+        "evidence": "ms 2.1.2 and 2.1.3 contain the same code",
         "errors": []
       }
     },
