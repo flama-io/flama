@@ -38,21 +38,16 @@ rule the code does not enforce. Do not rely on the second kind.
 5. **The scoundrel operator.** Someone with control of CI configuration or environment variables
    trying to disable checks. There is deliberately **no configuration knob that weakens the
    analysis** — see [Configuration](#configuration).
-6. **A malicious new release.** A package version that is API-compatible and passes every
-   static check but is not trustworthy: a compromised maintainer account, a version published with an
-   install script, a provenance attestation the previous version had and the new one dropped, a
-   dependency added in the new release, or a release pushed minutes ago to be reverted before anyone
-   looks. Compatibility says nothing about any of this, so a compatible release must not be allowed to
-   merge on compatibility alone. _(Answered by the trust check in `src/core/check-trust.ts` and
-   `src/core/trust-rules.ts`; what it catches, and what it does not, is in *Mitigations* below.)_
+6. **A malicious new release.** A version that is API-compatible but not trustworthy, such as one from a
+   compromised maintainer account. Flama asks for a person when a version adds or changes an install
+   script, and never calls changed code that the project uses `proven`. It is not a malware scanner: it
+   does not look at release age, signatures or provenance.
 7. **The pull request itself.** The branch under test is untrusted input: it is written by
    the bot (or by whoever opened the PR) and it carries the files Flama is asked to judge. It can
    rewrite the policy file, add a script to `package.json`, add an ignore rule to `.snyk`, or change
-   the build and test commands so that they pass vacuously.
-8. **Test code that forges the verdict.** The build and test commands that the `check` step runs
-   execute the app's own code and its dependencies' code. Their stdout is attacker-shaped: it can
-   print anything, including text that looks like a Flama report or a verdict, and it can write
-   files. A verdict must never be derived from what test code says about itself.
+   other files.
+8. **Text that tries to talk its way through.** Package code and metadata can contain anything, such as
+   text that looks like a verdict. A verdict must never be derived from what a package says about itself.
 
 ### Mitigations
 
@@ -62,9 +57,8 @@ rule the code does not enforce. Do not rely on the second kind.
   from the tree it analyzes; the only child processes in the repository are the test setup's own
   `npm run build`. This stays true of `verify` by design — which is exactly why `verify` cannot detect
   behavior changes.)_
-- **Execution is confined to one explicit step, `check`.** Only the
-  `check` subcommand — never `verify` — runs anything, and it runs only your project's own
-  commands and the packages your project imports, in a disposable copy of the repository. See _The `check` step_ below.
+- **`check` does not run code either.** Neither the project's nor a dependency's. It does install the
+  project's dependencies in a temporary copy to check types. See _The `check` step_ below.
 - **Never trust the cache.** The cache is keyed by package + resolved version and carries the
   registry metadata it was derived from; it is treated as untrusted input on read — structurally
   validated, and discarded (re-fetched) on any mismatch rather than half-applied. _(Partly
@@ -89,34 +83,9 @@ rule the code does not enforce. Do not rely on the second kind.
   _(Implemented: `main()` in `src/cli.ts` maps any uncaught error to `2`, every resolver failure
   throws, and breaking changes exit `1` rather than `0` (`EXIT_SAFE`/`EXIT_BREAKING`/`EXIT_ERROR` in
   `src/commands/verify.ts`, covered by `exitCodeForResults` in `src/commands/verify.test.ts`).)_
-- **A compatible release still has to be trustworthy.** Compatibility is not provenance, so
-  the trust check reads the registry's own metadata for the new version and refuses the ones that
-  changed in a way a supply-chain attack produces: a lifecycle install script (`preinstall`,
-  `install`, `postinstall`, `preuninstall`, `postuninstall`, `prepare`) the previous version did not
-  run, or one whose command changed underneath it — the trust check consults no allowlist, so every
-  new or changed lifecycle script is a review; a provenance attestation the previous version published
-  and the new one
-  dropped; two versions that are both signed but not by the same set of registry keys — including a
-  _superset_, where the old key still signs and a new one was added: a new signing key is a new trust
-  anchor, and since Flama verifies no signature ([Trust assumptions](#trust-assumptions)) it cannot tell a rotation from a substituted
-  registry, so it reports both directions and the reader decides; a dependency the previous version did not
-  have; a tarball that does not name this release at the configured registry; and a release younger
-  than the minimum age (**seven days by default**, `FLAMA_MIN_RELEASE_AGE_DAYS`, [Configuration](#configuration)).
-  _(Implemented: `src/core/trust-rules.ts` holds the six rules as pure functions, `src/core/
-check-trust.ts` fetches the packument and turns the findings into one result. `trust` is a gate
-  category (`GATE_CATEGORIES` in `src/types.ts`), so a finding or an unanswered question forces
-  review — never merge, and never exit `0`. Trust data that cannot be fetched is `unknown`, not a
-  pass, and a malformed policy is `unknown` too: a bad `FLAMA_MIN_RELEASE_AGE_DAYS` never falls
-  back to the default.)_
-- **An urgent fix may be young, and nothing else.** `FLAMA_URGENT_TRUST_EXCEPTIONS`
-  names `name@version` releases that may merge before they are old enough. It waives **only** the
-  minimum-age rule: a new install script, a dropped attestation, a changed signature set, a new
-  dependency or a foreign tarball sends the pull request to review with or without an exception. The
-  policy is read from the environment Flama itself runs in, never from the pull request being
-  checked, so a pull request cannot grant itself an exception. Every waiver is printed in the report
-  and in the check's own evidence line, naming the release and saying that only the age rule was
-  waived. A zero-day minimum is refused rather than accepted, because `0` would switch the age rule
-  off for the whole repository with nothing in any report saying so.
+- **An install script needs a person.** A new or changed `preinstall`, `install` or `postinstall`, or one
+  in an added package, forces a review, and there is no allowlist. A registry that cannot be read is
+  `unknown`, which forces a review too (`src/core/check-install-scripts.ts`).
 - **No security-relevant switches.** No flag or variable may mean "assume it's fine", "skip the
   diff", "ignore type errors" or "trust the cache even though it is stale", and there is no
   algorithm-selection flag. The secure path is the only path. _(Partly enforced: the CLI exposes
@@ -142,7 +111,7 @@ check-trust.ts` fetches the packument and turns the findings into one result. `t
   claims, and `createDownloadDeadline` gives one download — a packument followed by the archive that
   follows it — one `DEFAULT_DOWNLOAD_DEADLINE_MS` (30 s), created before the first request and shared
   by both, whose abort cuts the body stream underneath a pending read. The time bound is per
-  *download*: a check that reads two versions, or the trust check reading a packument of its own,
+  *download*: a check that reads two versions, or the install-scripts check reading a packument of its own,
   spends one budget per download and can therefore run for several multiples of 30 s. The byte cap is
   per *body* for the same reason, so peak memory is a multiple of the cap rather than the cap itself.
   256 MiB rather than a tighter figure because the largest real registry responses already reach tens
@@ -162,13 +131,11 @@ check-trust.ts` fetches the packument and turns the findings into one result. `t
 - **Silent by default.** No telemetry, no analytics, no update checks, no "phone home" beacon.
   _(Implemented: the only outbound requests are the ones listed in [Network requests](#network-requests).)_
 - **Policy is read from the base ref, never from the PR.** The policy that
-  decides what may merge, what commands to run and which install scripts are allowed is read from the
-  base branch. A pull request cannot change the rules it is judged by, and an invalid policy is an
+  decides what may merge is read from the base branch. A pull request cannot change the rules it is judged by, and an invalid policy is an
   error rather than a permissive default.
 - **The verdict comes from Flama's own inputs.** A verdict is computed by
-  one pure function from check results that carry exit codes and file evidence Flama produced.
-  Nothing a test, build or dependency prints can raise a verdict, and the check result cannot be
-  injected through stdout.
+  one pure function from check results that Flama produced. Nothing a package contains or prints can
+  raise a verdict.
 - **The job that runs PR code has no write access.** The GitHub Action's job
   that checks out and runs a pull request gets a read-only token, no secrets and no persisted git
   credentials; Flama itself runs from a pinned, trusted version rather than from the PR's
@@ -179,59 +146,31 @@ check-trust.ts` fetches the packument and turns the findings into one result. `t
 
 ### The `check` step
 
-The `check` subcommand runs code: the build-and-test, coverage and build-output checks install into disposable copies with `npm ci` and run the app's own build and test
-commands, fenced in as below. The reachability check installs too, but only reads what it
-installed.
+`check` reads packages as data, like `verify`. One part of it goes further: to check types, it installs
+both sides of the pull request and compiles your project against each.
 
-The rule that changed: "parse, never execute" is no longer a blanket statement. It is the rule for
-`verify`, and `check` is a separate, explicit step that runs code. The split is deliberate — a static
-API comparison cannot tell you whether an upgrade still works, but running code costs trust, so it is
-fenced in:
-
-- **One entry point.** Only `flama check` spawns processes. `verify` stays parse-only, and any
-  future command inherits that default.
-- **The app's own commands, and one load per package.** Flama runs the build and test commands
-  configured in your project, its lint and type-check scripts, and loads the packages your source
-  files import, to see whether they still load. It does not invent other commands and does not run arbitrary package scripts. Package lifecycle
-  scripts are off by default, and a package that needs one must be allowed in the base-branch policy.
-- **A disposable copy.** Base and PR are installed with `npm ci` into separate temporary directories.
-  Your working tree is never the run directory, and Flama never writes to your repository.
+- **A disposable copy.** Base and PR are installed with `npm ci --ignore-scripts` into separate temporary
+  directories. Your working tree is never the run directory, and Flama never writes to your repository.
+- **No scripts.** No lifecycle script runs, and neither your build nor your tests.
+- **Flama's own compiler.** The project is compiled with the TypeScript that Flama ships, not with the
+  one in the pull request, and nothing is emitted.
 - **No secrets.** Child processes receive an allowlisted environment. No registry token, no cloud
-  credentials, no CI token. A build or test that needs a secret cannot be satisfied, and that is a
-  review, not a pass.
-- **No network for the loads, and only for them.** A package is loaded in a network namespace without
-  any interface, and the process checks that before it loads anything. Where the system cannot make
-  one, nothing is loaded. The install, build, test, lint and type-check commands **do** have network
-  access. The namespace does not hide files: a loaded package can read what the tests can read.
-- **No write token.** The Action's job that runs PR code has read-only access to the repository, so
-  malicious PR code cannot push, approve, comment or trigger anything. The job that reports results,
-  if there is one, treats data from the test job as untrusted.
+  credentials, no CI token and no `ANTHROPIC_API_KEY`.
+- **No write token.** The Action's job that reads the pull request has read-only access to the
+  repository. The job that reports results treats its output as untrusted.
 - **No persisted git credentials** in that job, and actions pinned to commit hashes.
-- **Test output is not evidence of a verdict.** Only exit codes and files Flama controls decide.
-  A test that prints `verdict: merge` changes nothing.
-- **Coverage is not proof of behaviour.** The coverage check records which changed units executed,
-  and unrun code counts against a merge. A unit that ran had its code executed; that says nothing
-  about whether it was exercised correctly — a line that runs with the wrong input, or with no
-  assertion after it, counts as run.
-- **A static trace can be hidden from.** The reachability check and the runtime half of the
-  build-output check read JavaScript without running it. They answer `unknown` for the constructs
-  that load code no import names (computed `require`, `eval`, `createRequire`, child processes,
-  native addons and others, listed in `src/core/module-scan.ts`), but code written to deceive can
-  disguise one. It would already have to be reachable in the version you run today, because new
-  reachable code is itself reported as a difference.
-- **The proofs trust the base branch's policy to be complete.** An entry point missing from
-  `entryPoints`, or a deployed file missing from `deployedOutput`, is not looked at and not reported.
-- **Fail closed, as always.** A command that times out, crashes, produces no output or was skipped is
-  `inconclusive`, which means review. Never `merge`.
+- **A static trace can be hidden from.** `reachability` reads JavaScript without running it. It answers
+  `unknown` for the constructs that load code no import names (computed `require`, `eval`,
+  `createRequire`, child processes, native addons and others, listed in `src/core/module-scan.ts`), but
+  code written to deceive can disguise one.
+- **Fail closed, as always.** A command that times out, crashes or was skipped is `inconclusive`.
+  Never `merge`.
 
 ### Residual risk (accepted)
 
 - We do **not** verify npm registry signatures, provenance (`npm audit signatures`), or attestations
   cryptographically. We rely on TLS to the registry and on the npm client's normal behaviour. Supply-
-  chain attacks that defeat that are out of scope for Flama. The trust check
-  _compares_ those fields between two versions and refuses a change in them ([Network requests](#network-requests)), which catches a
-  release that looks different from its predecessor; it cannot catch a registry or a maintainer that
-  changes everything, consistently, on purpose.
+  chain attacks that defeat that are out of scope for Flama. Flama does not look at those fields.
 - The tarball is downloaded from the URL the registry publishes, not from the pinned registry origin
   ([Network requests](#network-requests)), and the integrity hash it is checked against is one the same registry publishes.
 - A version whose integrity hash is missing or unsupported fails the run, so this is not a way to
@@ -253,8 +192,7 @@ fenced in:
 
 > The left column describes the _intended_ behavior of the analyzer. The comparison engine
 > (`src/core/comparator.ts`), the `verify` command (`src/commands/verify.ts`) and the `check` command
-> (`src/commands/check.ts`) are implemented; of the checks, compatibility, app-usage, build-and-test,
-> coverage, reachability, build-output, trust and the pull-request contents gate all run today. The
+> (`src/commands/check.ts`) are implemented; all the checks run today. The
 > right column is accurate today and stays accurate except where a row says otherwise.
 
 | Flama **does**                                                                                                      | Flama **does not**                                                                                                               |
@@ -275,12 +213,8 @@ A dependency can keep an identical API and change what it does. Run your test su
 ## Trust assumptions
 
 1. **The registry is trusted for integrity.** Metadata and tarballs come from the registry over
-   HTTPS. The trust check **reads** the registry's signature, provenance and attestation
-   fields and refuses a version whose set of them changed, but it performs **no cryptographic
-   verification of its own**: it does not check a signature against a key, does not fetch or validate
-   a provenance bundle, and does not open the tarball. A registry that lies about all three lies
-   consistently for the old and the new version alike, and the trust check sees no change. Use
-   `npm audit signatures` / your supply-chain tooling for that.
+   HTTPS. Flama checks a tarball against the integrity hash, and performs **no** other cryptographic
+   verification. Use `npm audit signatures` or your supply-chain tooling for that.
 2. **The registry's version resolution is trusted.** Flama asks the registry for the version you
    named and compares what it gets back. It does not independently reproduce a lockfile resolution.
 3. **Installed code is read, never run — by `verify`.** The locally installed version is inspected as
@@ -324,10 +258,10 @@ The key is not passed to the commands Flama runs. They run as the same user thou
 that a new version tampered with could read it from the memory of the running job. Use a key with a low
 spending limit that is good for nothing else.
 
-| Request                                     | When                                                                                                                                                                                                                                      | Data sent              | Notes                                                                                                                                                                                                                                                                                                                                                                                                               |
-| ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Packument (package metadata + version list) | Once per fetch per package per run — the resolver fetches what it analyzes and the trust check fetches what it judges, so a `check` run can read the same packument twice. **Refetched every run today**; there is no packument cache yet | Package name           | Unauthenticated `GET` against `<registry>/<encoded name>` (`fetchPackument`). The trust check additionally reads `time`, `dist.tarball`, `dist.integrity`, `dist.signatures`, `dist.attestations`, `scripts` and `dependencies` from the entries it compares; all of it is read as data from that one response, and nothing in it is followed, fetched or executed ([Trust assumptions](#trust-assumptions) item 1) |
-| Tarball                                     | Once per candidate version that must be analyzed                                                                                                                                                                                          | Package name + version | Unauthenticated `GET`; cached on disk (see [Local data stored on disk](#local-data-stored-on-disk)), parsed as data, never installed. Required: the download is verified against the registry-provided SRI integrity hash, or against the `package-lock.json` hash when it pins that version. A missing or unsupported hash is an error, never an unchecked download (see the caveat below)                         |
+| Request                                     | When                                                                                                                                                                      | Data sent              | Notes                                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Packument (package metadata + version list) | Once per fetch per package per run — the resolver and the install-scripts check each fetch what they need. **Refetched every run today**; there is no packument cache yet | Package name           | Unauthenticated `GET` against `<registry>/<encoded name>` (`fetchPackument`). The install-scripts check reads `scripts` from the versions it compares; it is data from that one response, and nothing in it is executed ([Trust assumptions](#trust-assumptions) item 1)                                                                                                                    |
+| Tarball                                     | Once per candidate version that must be analyzed                                                                                                                          | Package name + version | Unauthenticated `GET`; cached on disk (see [Local data stored on disk](#local-data-stored-on-disk)), parsed as data, never installed. Required: the download is verified against the registry-provided SRI integrity hash, or against the `package-lock.json` hash when it pins that version. A missing or unsupported hash is an error, never an unchecked download (see the caveat below) |
 
 Two honesty caveats about the tarball row, both consequences of trusting the registry ([Trust assumptions](#trust-assumptions)):
 
@@ -339,23 +273,6 @@ Two honesty caveats about the tarball row, both consequences of trusting the reg
   or unparseable hash (no algorithm, or an algorithm outside the supported set) is reported as an
   error rather than treated as "nothing to verify". What is _not_ pinned yet is the registry origin
   itself, as above.
-
-The trust check makes no new kind of request: it reads the packument it was already
-fetching and compares the old and new version's entries. Concretely, what it does **not** do over the
-network, and therefore cannot see:
-
-- **No tarball is opened for trust reasons.** It does not download the new release to look at what it
-  contains, so a payload hidden inside an otherwise-clean version is invisible to it. (The analyzer
-  and the build/test steps download tarballs, but for parsing and for running the app's own commands.)
-- **No key is fetched and no signature is checked.** Signature key ids are compared as a _set_ between
-  the two versions — a changed set is a review, in both directions, a superset included — but the ids
-  are not verified against a keyserver, the transparency log or npm's published keys, and they are not
-  echoed in the report (they are registry-supplied text).
-- **No attestation bundle is fetched or validated.** The presence of `dist.attestations.provenance` is
-  read; the bundle itself is neither downloaded nor verified.
-- **No publish history beyond the packument is consulted.** The release age comes from the packument's
-  `time` field, which the registry signs and timestamps. A registry that back-dates a release defeats
-  the age rule; Flama cannot detect that and says nothing about it.
 
 Explicitly **not** performed, ever:
 
@@ -372,7 +289,7 @@ Bounded, documented behaviour:
 - Requests are made only for the packages named on the command line — Flama never resolves or
   fetches transitive dependencies on its own. _(Currently true by construction: the resolver exposes
   per-package fetches and nothing walks the dependency graph.)_
-- The `check` command's build-and-test and coverage checks run `npm ci` in disposable copies, which
+- The `check` command's type check runs `npm ci` in disposable copies, which
   fetches every locked tarball of the project — transitive dependencies included — from the
   configured registry. That is the application's own dependency install, run under the fences of
   this document; it is not Flama resolving anything on its own.
@@ -394,13 +311,10 @@ Configuration is environment-variable only (see `exit-codes.md`).
 > implemented**: it is not read at all. Do not treat the "Validation" column below as current
 > behavior for variables whose row does not say _(Implemented)_ in it.
 
-| Variable                        | Purpose                                                     | Current behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Validation                                                                                                                                                                                                             |
-| ------------------------------- | ----------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `FLAMA_CACHE_DIR`               | Directory for the SQLite cache                              | _(Implemented.)_ Validated at startup and at every read through the shared `cacheDirFromEnv`/`validateCacheDir` in `src/core/cache-dir.ts`: `~` expansion, absolute, real or creatable directory, symlinks resolved, created `0700`. Empty, whitespace-only, relative or file-valued is an error with exit `2`, never a fallback. The folder is created owner-only; cached files still use the process umask (see [Local data stored on disk](#local-data-stored-on-disk)) | Nothing more for the value itself; an ownership check on the directory (is it yours and not world-writable?) is the remaining follow-up                                                                                |
-| `FLAMA_LOG_LEVEL`               | Verbosity of diagnostics                                    | **Not read by any code path yet.** `src/types.ts` only declares the `LogLevel` type (`silent`, `error`, `warn`, `info`, `debug`); nothing parses the variable, so today setting it does nothing                                                                                                                                                                                                                                                                            | Whitelisted enum matching `LogLevel`; anything else is rejected, not coerced                                                                                                                                           |
-| `FLAMA_ALLOW_UNCOVERED_MERGE`   | Lets `check` merge one review case                          | Read by `src/core/env.ts` as `1`, `true` or `yes` (any case, trimmed); every other value — unset, empty, `0`, `false`, a typo — is off. It changes only the decision for a `tested` verdict whose tests left reachable code unrun — the case the coverage check produces when its tests left changed, reachable code unrun.                                                                                                                                                | Nothing to validate: the value is a closed set and an unknown value fails safe (off). What it must never do is change what a check answers — a check's status stays what the check reported.                           |
-| `FLAMA_MIN_RELEASE_AGE_DAYS`    | How old a release must be before `check` will merge it      | Read by `src/core/trust-policy.ts`. Unset or blank means **7** days. Must be a whole number between 1 and 36 500; `0`, a negative, a fraction, a unit suffix, hex, an exponent or an absurd number are refused, and the trust check answers `unknown` (review) rather than falling back to the default.                                                                                                                                                                    | Nothing more to validate: the value is validated at the point of use and a bad one fails closed. It must never gain a `0`-means-forever or "unset means never" reading ([Configuration](#configuration) design rules). |
-| `FLAMA_URGENT_TRUST_EXCEPTIONS` | Releases an urgent fix may merge before they are old enough | Read by `src/core/trust-policy.ts` as a comma-separated list of `name@version`. An entry waives **only** the minimum-age rule; every other trust rule still applies and the waiver is named in the report. An entry that is not exactly one release (a range, whitespace, a missing version) makes the trust check answer `unknown`.                                                                                                                                       | Nothing more to validate at this layer.                                                                                                                                                                                |
+| Variable          | Purpose                        | Current behavior                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Validation                                                                                                                              |
+| ----------------- | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `FLAMA_CACHE_DIR` | Directory for the SQLite cache | _(Implemented.)_ Validated at startup and at every read through the shared `cacheDirFromEnv`/`validateCacheDir` in `src/core/cache-dir.ts`: `~` expansion, absolute, real or creatable directory, symlinks resolved, created `0700`. Empty, whitespace-only, relative or file-valued is an error with exit `2`, never a fallback. The folder is created owner-only; cached files still use the process umask (see [Local data stored on disk](#local-data-stored-on-disk)) | Nothing more for the value itself; an ownership check on the directory (is it yours and not world-writable?) is the remaining follow-up |
+| `FLAMA_LOG_LEVEL` | Verbosity of diagnostics       | **Not read by any code path yet.** `src/types.ts` only declares the `LogLevel` type (`silent`, `error`, `warn`, `info`, `debug`); nothing parses the variable, so today setting it does nothing                                                                                                                                                                                                                                                                            | Whitelisted enum matching `LogLevel`; anything else is rejected, not coerced                                                            |
 
 Design rules for configuration (all **Pending** — none is enforced in code today):
 
@@ -408,18 +322,10 @@ Design rules for configuration (all **Pending** — none is enforced in code tod
   fine", "skip the diff", "ignore type errors" or "use the cache even if it's stale". Caching can be
   disabled, never bypassed-unsafe. Today there is indeed no such flag; the guarantee is "the code
   does not implement one yet", not "the code rejects one".
-  `FLAMA_ALLOW_UNCOVERED_MERGE` is the closest thing and is deliberately narrow: it does not
-  change any check's answer, it only waives the human review for one verdict — tests passed, but
-  reachable code stayed unrun. No variable turns a failed or unknown check into a pass.
-  `FLAMA_URGENT_TRUST_EXCEPTIONS` is the second one, and it is narrower still: it waives one rule
-  for named releases, it is printed in the report every time it is used, and it cannot touch any other
-  rule or any other check.
+  No variable turns a failed or unknown check into a pass.
 - **No stringly-typed security choices.** No `algorithm`, `mode`, `strictness`, `ignore` or
   comma-separated override lists. Where a choice exists it is a closed enum parsed and rejected on
-  unknown input. _(The one exception today is `FLAMA_URGENT_TRUST_EXCEPTIONS`, a comma-separated
-  list — accepted because a policy needs to name releases, and bounded: each entry is parsed as
-  exactly one `name@version`, anything looser is an error that answers `unknown`, and an entry waives
-  only the minimum-release-age rule.)_
+  unknown input.
 - **Zero, empty and negative values are errors, not special semantics.** _Not implemented yet:_ a
   future `FLAMA_CACHE_TTL` (which does not exist today) must not treat `0` as "cache forever",
   `FLAMA_CACHE_DIR=""` must not mean "use a temp dir", and an unknown log level must not fall back
@@ -428,9 +334,8 @@ Design rules for configuration (all **Pending** — none is enforced in code tod
   levels, and it is off by default.
 - Precedence is env-only; there is no config file, no `.flamarc`, and no package-metadata-driven
   configuration (a dependency cannot configure the tool that analyzes it). _(Currently read: the
-  unrelated `XDG_CACHE_HOME`, plus `FLAMA_CACHE_DIR`, `FLAMA_OFFLINE` and
-  `FLAMA_ALLOW_UNCOVERED_MERGE` from `src/core/env.ts`, plus `FLAMA_MIN_RELEASE_AGE_DAYS` and
-  `FLAMA_URGENT_TRUST_EXCEPTIONS` from `src/core/trust-policy.ts`.)_
+  unrelated `XDG_CACHE_HOME`, plus `FLAMA_CACHE_DIR`, `FLAMA_OFFLINE`,
+  `FLAMA_DISABLE_AUTO_MERGE` and `FLAMA_CHECK_MEMORY_MB`.)_
 
 ---
 
@@ -562,8 +467,7 @@ Properties and operational notes:
 - Penetration testing or red-team services.
 - Formal proofs of correctness for the comparison algorithm.
 - Supply-chain signature/provenance **verification** of downloaded packages. Flama relies on TLS
-  to the registry ([Trust assumptions](#trust-assumptions)) and, in `check`, on the trust check comparing the trust metadata of two versions
-  ([Threat model](#threat-model), [Network requests](#network-requests)). Verifying a signature against a key, validating an attestation bundle against the
+  to the registry ([Trust assumptions](#trust-assumptions)). Verifying a signature against a key, validating an attestation bundle against the
   transparency log, or scanning a tarball's contents for a payload is out of scope: use
   `npm audit signatures`, your registry's policy, or a dedicated supply-chain tool for that.
 - Any claim that a "safe" verdict means the upgrade will not change behavior. See [What Flama does and does not protect against](#what-flama-does-and-does-not-protect-against).

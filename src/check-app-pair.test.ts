@@ -218,9 +218,9 @@ const UPGRADES: readonly Upgrade[] = [
     // Nothing the app calls moved. The honest answer is that nothing was
     // proved either way: the API surface is unchanged, so no check can say the
     // app is safe, and no check can say it is broken.
-    verdict: "untested",
+    verdict: "inconclusive",
     decision: "review",
-    exitCode: 3,
+    exitCode: 2,
     typeCompile: {
       javascript: JAVASCRIPT_COMPILE,
       typescript: {
@@ -237,12 +237,11 @@ const UPGRADES: readonly Upgrade[] = [
   {
     version: "1.0.1",
     about: "an upgrade that keeps the whole API and changes what `pad` returns",
-    // The API is identical, so nothing here can see the change: the break is
-    // real, and the only thing that catches it is the apps' own tests, which is
-    // what the build-test check reports as a failure and the verdict as `breaking`.
-    verdict: "breaking",
+    // The API is identical, so no check can call it a break. The code did change, so
+    // none can call it safe either.
+    verdict: "inconclusive",
     decision: "review",
-    exitCode: 1,
+    exitCode: 2,
     typeCompile: {
       javascript: JAVASCRIPT_COMPILE,
       typescript: {
@@ -692,7 +691,7 @@ function writeTreeInto(dir: string, files: Readonly<Record<string, string>>): vo
  *
  * `npm ci` installs from this and from nothing else, so the resolved URL has to
  * be the loopback registry and the integrity the registry actually serves: a
- * lockfile pointing anywhere else would make the build-and-test and coverage
+ * lockfile pointing anywhere else would make the type-compile
  * checks fail for a reason that has nothing to do with the upgrade.
  */
 function pairLockfile(

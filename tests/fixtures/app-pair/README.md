@@ -59,8 +59,7 @@ it, the way a checkout does. When a run does leave output on disk, the file and
 line a check reports for it go through `src/core/source-position.ts`, which maps
 a generated position back to the source position its map names. `app-usage` is
 the check that uses it — the only one that reports a position read out of the
-app's own files — and the top of that module says why the build-test, coverage
-and build-output checks do not.
+app's own files.
 
 ## The upgrade
 

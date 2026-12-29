@@ -444,7 +444,7 @@ export function usageResult(
     ...compiled.map(({ facts }) => facts.uses.reduce((sum, one) => sum + one.count, 0)),
   );
   const imported = uses > 0 || breaks.length > 0;
-  const base = { check: "app-usage", category: "compatibility", findings, imported } as const;
+  const base = { check: "app-usage", category: "compatibility", findings } as const;
   if (breaks.length > 0) {
     return {
       ...base,
@@ -453,7 +453,7 @@ export function usageResult(
     };
   }
   if (findings.some((one) => one.status === "unknown")) {
-    return { ...openQuestions("app-usage", change, findings), imported };
+    return openQuestions("app-usage", change, findings);
   }
   const other = notes.filter((one) => one.kind !== "deprecated").length;
   return {

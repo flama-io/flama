@@ -31,7 +31,6 @@ function scriptsOf(plan: ReturnType<typeof planInit>): Record<string, string> {
 describe("the starter policy", () => {
   it("asks for review by default", () => {
     expect(STARTER_POLICY).toContain('"reportOnly": true');
-    expect(STARTER_POLICY).toContain('"allowUncoveredMerge": false');
   });
 
   it("is a policy the check command accepts", () => {
@@ -39,8 +38,6 @@ describe("the starter policy", () => {
     expect(parsed.ok).toBe(true);
     if (parsed.ok) {
       expect(parsed.policy.reportOnly).toBe(true);
-      expect(parsed.policy.allowUncoveredMerge).toBe(false);
-      expect(parsed.policy.minimumReleaseAgeDays).toBe(7);
     }
   });
 
@@ -128,7 +125,7 @@ describe("planInit on a repository that already has Flama", () => {
   });
 
   it("never replaces a policy somebody already wrote", () => {
-    const theirs = JSON.stringify({ reportOnly: false, allowUncoveredMerge: true }, null, 2);
+    const theirs = '{ "reportOnly": false }\n';
     const plan = planInit(input({ policy: theirs }));
     const policy = changeFor(plan, POLICY_PATH);
     expect(policy?.action).toBe("keep");

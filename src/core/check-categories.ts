@@ -16,16 +16,10 @@ export function categoryOf(id: CheckId): CheckResult["category"] {
     case "app-usage":
     case "type-compile":
       return "compatibility";
-    case "build-test":
-      return "build-test";
     case "reachability":
       return "reachability";
-    case "build-output":
-      return "build-output";
-    case "coverage":
-      return "coverage";
-    case "trust":
-      return "trust";
+    case "install-scripts":
+      return "install-scripts";
     case "pr-contents":
       return "pr-contents";
   }

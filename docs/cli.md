@@ -101,31 +101,85 @@ Usage: flama check [options]
 Check what a pull request changed and run every available check on it.
 
 Options:
-  --base <ref>            git ref to compare the lockfiles against, e.g.
-                          'origin/main'
-  --json                  print the report as JSON on stdout instead of the
-                          terminal report
-  --verbose               print per-step progress messages on stderr
-  --lockfile <path>       lockfile to compare, relative to the repository root
-                          (default: the first lockfile the
-                          repository has, package-lock.json before pnpm-lock.yaml)
-  --registry <url>        registry to download missing versions from (default:
-                          https://registry.npmjs.org)
-  --review [model]        ask a Claude model about what the checks leave open,
-                          with your own API key (default: claude-sonnet-5-6)
-  --record <path>         append the decision to a decision log for 'flama
-                          audit' to read
-  --pr <number>           pull request number this run decides about (recorded
-                          in the log)
-  --security              this pull request is a security upgrade (recorded in
-                          the log; the auto-merge bar counts these)
-  --repository <name>     repository the run belongs to, recorded so one log can
-                          cover several
-  -h, --help              display help for command
+  --base <ref>         git ref to compare the lockfiles against, e.g.
+                       'origin/main'
+  --json               print the report as JSON on stdout instead of the
+                       terminal report
+  --verbose            print per-step progress messages on stderr
+  --lockfile <path>    lockfile to compare, relative to the repository root
+                       (default: the first lockfile the repository has,
+                       package-lock.json before pnpm-lock.yaml)
+  --registry <url>     registry to download missing versions from (default:
+                       https://registry.npmjs.org)
+  --review [model]     ask a Claude model about what the checks leave open, with
+                       your own API key (default: claude-sonnet-5-6)
+  --record <path>      append the decision to a decision log for 'flama audit'
+                       to read
+  --pr <number>        pull request number this run decides about (recorded in
+                       the log)
+  --security           this pull request is a security upgrade (recorded in the
+                       log; the auto-merge bar counts these)
+  --repository <name>  repository the run belongs to, recorded so one log can
+                       cover several
+  -h, --help           display help for command
+
+Compares the lockfile at --base with the one in the working tree, lists every
+added, removed or changed dependency instance, and runs every available check on
+each of them. Only the lockfiles are read: they are the record the pull request
+carries, while node_modules is whoever ran npm install last.
+
+Checks share one interface and answer pass, fail or unknown. A check that could
+not run, crashed, timed out or had nothing to look at answers unknown, and an
+unknown prevents the verdict it bears on.
+
+Merging takes a proof that nothing the project uses of the package has changed:
+both versions hold the same code, or the files that the project and its other
+packages load are the same. Without one the answer is inconclusive, unless
+something the project uses is found to have broken.
+
+A new or changed install script, and a pull request that changes anything
+besides dependency files, always ask for a person.
+
+Flama never merges: a merge decision means "nothing in the checks asks for a
+review", not "this is safe". Whether that decision may merge by itself is a
+separate switch, set by a human per repository in the policy file on the base
+branch, and only ever turned off by the checks or by a wrong decision
+(docs/auto-merge.md).
+
+Asking a model
+
+  --review [model]  lets a model judge an upgrade that the checks could neither
+                   prove nor refuse. It is off unless you pass this flag, because
+                   it sends the dependency's diff and the parts of your files that
+                   use it to Anthropic, with the key in ANTHROPIC_API_KEY. Two
+                   independent reviews must both say "safe" for a merge. It never
+                   overrides a check that failed.
+
+Recording a decision
+
+  --record <path>  appends one JSON line saying what this run decided, which is
+                   what 'flama audit' compares against what happened
+                   afterwards. A run asked to record and unable to is a failed
+                   run (exit 2), even when it decided to merge: the report is
+                   still printed, and the reason goes to stderr.
+
+  --pr <number>    --security --repository <name>
+                   label the recorded decision so a later audit can tell which
+                   pull request it was about and which counted towards the
+                   security bar. Nothing about the decision changes.
+
+Environment:
+  FLAMA_CACHE_DIR  where cached API surfaces and downloaded tarballs are
+                       kept (default: ~/.flama)
+  FLAMA_DISABLE_AUTO_MERGE
+                       quick off for auto-merge: a decision the policy would
+                       let merge is reported for review instead (default: off,
+                       so nothing is switched off by it). It outvotes a policy
+                       that says auto-merge is on, and needs no commit.
 
 Exit codes:
-  0  merge — no dependency changed, every check passed, or only development
-     dependencies changed, which are not checked
+  0  merge — nothing the project uses has changed, or only development
+     dependencies did, which are not checked
   1  breaking — a check found the change breaks the project
   2  inconclusive — something that matters was not checked, or the run failed
   3  review — the checks passed but a human should still look
@@ -149,12 +203,12 @@ What each check does, and where it stops, is in [The checks](checks.md).
 
 Exit codes, in the order CI usually tests them:
 
-| Code | Verdict        | Meaning                                                                              |
-| ---- | -------------- | ------------------------------------------------------------------------------------ |
-| `0`  | `merge`        | No dependency changed, or every check passed.                                        |
-| `1`  | `breaking`     | A check proved the change breaks the project.                                        |
-| `2`  | `inconclusive` | Whether something you use broke is not known, or the run errored.                    |
-| `3`  | `review`       | Nothing you use broke, but a human should still look (`untested`, or a failed gate). |
+| Code | Verdict        | Meaning                                                                      |
+| ---- | -------------- | ---------------------------------------------------------------------------- |
+| `0`  | `merge`        | No dependency changed, or every change is `proven` or `reviewed`.            |
+| `1`  | `breaking`     | A check proved the change breaks the project.                                |
+| `2`  | `inconclusive` | Whether something you use broke is not known, or the run errored.            |
+| `3`  | `review`       | `proven`, but a human should still look (other files, or an install script). |
 
 Only the lockfiles are read: they are the record the pull request carries, while `node_modules` is
 whoever ran `npm install` last.
@@ -176,27 +230,15 @@ else
 fi
 ```
 
-The verdict says what the checks found. `proven`, `tested` and `reviewed` can `merge`:
+The verdict says what the checks found. `proven` and `reviewed` can `merge`:
 
-- `proven`: nothing your project runs has changed, by one of the two proofs above. It does not need
-  the tests to have run the changed code.
-- `tested`: nothing you use broke, the build and tests pass, and the tests ran all the changed code.
-  It is a review when Flama could not trace what your application loads, because a package can also
-  change files that are not code.
+- `proven`: both versions contain the same code, or nothing your project uses has changed
+  ([Reachability](checks.md#reachability)).
 - `reviewed`: the checks left it open, and two reviews by a model both said it is safe
   ([Asking a model](#asking-a-model)). An opinion, not a proof.
-- `untested`: nothing you use broke, but the tests do not show it. Your base branch may already
-  fail, no test may load the package, some changed code did not run, or no code changed at all (only a
-  binary or a data file did). Always a review, with what
-  was missed, unless you [opt in](configuration.md) to merging unrun code.
-- `breaking`: something you use broke, a script runs a command the new version dropped, or your
-  install, build or tests fail only with the upgrade.
-- `inconclusive`: Flama could not tell whether something you use broke.
-
-A package your project never imports, such as a dependency of a dependency, does not make the answer
-`inconclusive` when its API cannot be read, though it cannot be `tested` either. It does when Flama
-found that the package broke something and another installed package may use it, or when your project
-names the package outside an import: in a config file, or in a script that runs its command.
+- `breaking`: something you use broke, or a script runs a command the new version dropped.
+- `inconclusive`: something you use changed and no check found a break, or Flama could not tell. That is
+  not a pass: the change can still alter what your project does.
 
 Flama never merges anything. A `merge` decision means "nothing in the checks asks for a
 review", which is not the same as "this is safe".

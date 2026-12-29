@@ -100,13 +100,13 @@ describe("renderCheckReport — one package", () => {
     const output = renderCheckReport(
       report(
         entry(
-          [result("coverage", "pass", "the tests ran every changed file")],
-          verdictOf("tested", "merge"),
+          [result("reachability", "pass", "both versions contain the same code")],
+          verdictOf("proven", "merge"),
         ),
       ),
     );
 
-    expect(output).toContain("✓ coverage: the tests ran every changed file");
+    expect(output).toContain("✓ reachability: both versions contain the same code");
   });
 
   it("shows an unknown check as unknown, with the reason it stayed unknown", () => {
@@ -115,9 +115,9 @@ describe("renderCheckReport — one package", () => {
         entry(
           [
             result(
-              "coverage",
+              "reachability",
               "unknown",
-              "not checked: the coverage check is not implemented yet",
+              "not checked: the reachability check is not implemented yet",
               {
                 reasons: ["this check is not implemented yet; nothing was verified"],
               },
@@ -128,7 +128,9 @@ describe("renderCheckReport — one package", () => {
       ),
     );
 
-    expect(output).toContain("? coverage: not checked: the coverage check is not implemented yet");
+    expect(output).toContain(
+      "? reachability: not checked: the reachability check is not implemented yet",
+    );
     expect(output).toContain("this check is not implemented yet; nothing was verified");
     expect(output).not.toContain("✓");
   });
@@ -154,37 +156,18 @@ describe("renderCheckReport — one package", () => {
     expect(output).not.toContain("✓");
   });
 
-  it("lists the code the tests did not exercise", () => {
-    const output = renderCheckReport(
-      report(
-        entry(
-          [
-            result("coverage", "pass", "the tests ran part of the changed code", {
-              uncovered: ["src/legacy.ts"],
-            }),
-          ],
-          verdictOf("tested", "review", ["not exercised by the tests: src/legacy.ts"]),
-        ),
-      ),
-    );
-
-    expect(output).toContain("not exercised by the tests: src/legacy.ts");
-  });
-
   it("prints the package's verdict, decision and reasons", () => {
     const output = renderCheckReport(
       report(
         entry(
           [result("api-surface", "pass", "nothing broke")],
-          verdictOf("proven", "review", [
-            "the trust check did not answer: the provenance is unknown",
-          ]),
+          verdictOf("proven", "review", ["the install scripts could not be read"]),
         ),
       ),
     );
 
     expect(output).toContain("proven — review");
-    expect(output).toContain("the trust check did not answer: the provenance is unknown");
+    expect(output).toContain("the install scripts could not be read");
     expect(output).not.toContain("proven — merge");
   });
 
@@ -226,7 +209,7 @@ describe("renderCheckReport — this PR is flama", () => {
     maxWrongMergeDecisions: undefined,
   };
 
-  it.each(["proven", "tested"] as const)("says so when a merge is %s", (verdict) => {
+  it.each(["proven"] as const)("says so when a merge is %s", (verdict) => {
     const output = renderCheckReport(report(entry(passed, verdictOf(verdict, "merge"))));
     expect(output).toContain(`${flama}\n\nPR verdict: ${verdict} — merge`);
   });
@@ -246,7 +229,7 @@ describe("renderCheckReport — this PR is flama", () => {
 
   it.each([
     ["a check asked for a review", verdictOf("proven", "review"), {}],
-    ["the tests missed code, even if it may merge", verdictOf("untested", "merge"), {}],
+    ["only a model said it is safe", verdictOf("reviewed", "merge"), {}],
     ["something broke", verdictOf("breaking", "review"), {}],
     ["Flama could not tell", verdictOf("inconclusive", "review"), {}],
     [

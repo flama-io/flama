@@ -125,20 +125,10 @@ export interface PackumentVersion {
     readonly tarball?: string;
     readonly shasum?: string;
     readonly integrity?: string;
-    /**
-     * Registry signatures published for this version, as `{ keyid, sig }` entries.
-     * Read by the trust check, which reports the shape and never verifies a
-     * signature (docs/security-model.md).
-     */
-    readonly signatures?: readonly { readonly keyid?: string; readonly sig?: string }[];
-    /** Provenance attestation published for this version, if any. */
-    readonly attestations?: {
-      readonly provenance?: { readonly bundleUrl?: string };
-    };
   };
   readonly dependencies?: Readonly<Record<string, string>>;
   /**
-   * The scripts the package defines. The trust check reads the lifecycle names
+   * The scripts the package defines. The install-scripts check reads the lifecycle names
    * and commands out of it: an install script is code that runs on the
    * installing machine, and a change to its command is new unreviewed code.
    */
@@ -151,8 +141,7 @@ export interface Packument {
   readonly "dist-tags"?: Readonly<Record<string, string>>;
   /**
    * Publish timestamps by version, in ISO 8601. The real full packument carries
-   * it; a registry that publishes none leaves the trust check's age rule
-   * `unknown` rather than letting it assume a release is old enough.
+   * it; a registry that publishes none leaves it out.
    */
   readonly time?: Readonly<Record<string, string>>;
   readonly versions: Readonly<Record<string, PackumentVersion>>;
@@ -177,7 +166,7 @@ export interface ResolverOptions {
    * Overall time budget for one package download, in milliseconds: that
    * package's packument and its archive share it. Defaults to
    * {@link DEFAULT_DOWNLOAD_DEADLINE_MS}. Each further download — another
-   * version, the trust check's packument — gets a budget of its own.
+   * version, the install-scripts check's packument — gets a budget of its own.
    */
   readonly downloadDeadlineMs?: number;
   /** Cache directory override; falls back to `FLAMA_CACHE_DIR`. */

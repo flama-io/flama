@@ -1,9 +1,9 @@
 /**
  * Where an import specifier leads, by Node's own resolution rules.
  *
- * The reachability check and the build-output check ask
+ * The reachability check asks
  * which files a program can load out of a tree that is not the running one, so
- * they cannot ask the running Node: `require.resolve` also looks in global
+ * it cannot ask the running Node: `require.resolve` also looks in global
  * folders and `import.meta.resolve` takes no parent. This is the documented
  * algorithm — `exports` and `imports` maps with conditions and patterns,
  * self-references, `main`, directory indexes, the `node_modules` walk — and its

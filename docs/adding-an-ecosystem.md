@@ -30,7 +30,7 @@ The first steps:
   changed one in the same way (`src/core/check-python.ts`). Both get the unpacked versions
   from a `PythonPackageSource`. Nothing downloads from PyPI yet, so they answer `unknown` for now.
 - `type-compile` passes, because Python has nothing to compile. Every other check answers `unknown`
-  with the reason, which keeps the verdict at `untested` or below.
+  with the reason, so the verdict is never `proven`.
 - The lockfile is read by the Python helper with `tomllib` (`helpers/python/uv_lock.py`). Reading
   it installs, builds and runs nothing: not the packages, not the project.
 - A package that came from git, a URL, a path or the repository's own code is not on PyPI. When the

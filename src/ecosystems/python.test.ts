@@ -62,9 +62,9 @@ describe("the Python ecosystem", () => {
     const results = await python.runChecks(
       context(),
       {},
-      (check) => check.id === "build-test" || check.id === "app-usage",
+      (check) => check.id === "reachability" || check.id === "app-usage",
     );
-    expect(results.map((result) => result.check).sort()).toEqual(["app-usage", "build-test"]);
+    expect(results.map((result) => result.check).sort()).toEqual(["app-usage", "reachability"]);
     expect(results.every((result) => result.status === "unknown")).toBe(true);
   });
 });

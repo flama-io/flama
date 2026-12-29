@@ -58,8 +58,8 @@ describe("filling in the checks that never answered", () => {
   it("keeps the answers that arrived and says so for the rest", () => {
     const results = withUnanswered([answer("api-surface", "pass")], REASON);
 
-    expect(results[0]).toEqual(answer("api-surface", "pass"));
-    const rest = results.find((entry) => entry.check === "trust");
+    expect(results).toContainEqual(answer("api-surface", "pass"));
+    const rest = results.find((entry) => entry.check === "install-scripts");
     expect(rest?.status).toBe("unknown");
     expect(rest?.reasons).toEqual([REASON]);
     expect(rest?.evidence).toContain("not checked");
@@ -67,17 +67,17 @@ describe("filling in the checks that never answered", () => {
 
   it("keeps a partial answer exactly as the check gave it", () => {
     const partial: CheckResult = {
-      check: "coverage",
-      category: "coverage",
+      check: "reachability",
+      category: "reachability",
       status: "unknown",
-      evidence: "not checked: the coverage run timed out",
-      reasons: ["the coverage run timed out"],
+      evidence: "not checked: the comparison timed out",
+      reasons: ["the comparison timed out"],
       overrun: "timeout",
     };
 
-    expect(withUnanswered([partial], REASON).find((entry) => entry.check === "coverage")).toEqual(
-      partial,
-    );
+    expect(
+      withUnanswered([partial], REASON).find((entry) => entry.check === "reachability"),
+    ).toEqual(partial);
   });
 
   it("counts the checks it had to guess at", () => {
@@ -147,7 +147,7 @@ describe("the report a partial run leaves behind", () => {
     finished: [
       partialPackage({
         change: change("left-pad"),
-        recorded: [answer("api-surface", "pass"), answer("trust", "fail")],
+        recorded: [answer("api-surface", "pass"), answer("install-scripts", "fail")],
       }),
     ],
     unfinished: [{ change: change("lodash"), recorded: [], reason: REASON }],
@@ -176,7 +176,7 @@ describe("the report a partial run leaves behind", () => {
 
   it("keeps the answers that did arrive and says what is missing", () => {
     const [leftPad, lodash] = built.packages;
-    expect(leftPad?.checks.find((entry) => entry.check === "trust")?.status).toBe("fail");
+    expect(leftPad?.checks.find((entry) => entry.check === "install-scripts")?.status).toBe("fail");
     expect(leftPad?.checks.filter((entry) => entry.status === "unknown")).toHaveLength(
       CHECK_DEFINITIONS.length - 2,
     );

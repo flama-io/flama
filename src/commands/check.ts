@@ -21,14 +21,12 @@
  * 5. Exit with the code the verdict table prescribes: `0` merge, `1` breaking,
  *    `2` inconclusive or a failed run, `3` review for any other reason.
  *
- * A changed package reaches `merge` in two ways: `proven`, when the reachability
- * or the build-output check shows that nothing the application runs has changed,
- * and `tested`, when every check passed and the coverage check's list of unrun
- * changed code is empty.
+ * A changed package reaches `merge` when it is `proven`: a check showed that nothing
+ * the project uses of it has changed. With `--review`, what the checks leave open can
+ * also be `reviewed`.
  *
  * Two switches decide what a passing run does, and both are read from the
- * base-ref policy when the repository has one, and from the environment when it
- * does not:
+ * base-ref policy:
  * - `reportOnly` in the policy is a **launch mode, not a permission**. A run in
  *   it reports what it would have decided and never exits with a merge: every
  *   `merge` decision becomes `review` (exit `3`) and the report says so. It
@@ -39,8 +37,6 @@
  *   quick off (`docs/auto-merge.md`). A `merge` decision out of a repository that
  *   has switched auto-merge off is reported as a review too, for the same reason:
  *   the switch that turns a merge away is never the one a pull request wrote.
- * - `allowUncoveredMerge` merges the uncovered `tested` case, also available as
- *   `FLAMA_ALLOW_UNCOVERED_MERGE` (`core/env.ts`). The default is no.
  *
  * Whatever the switches do, the run states its mode in the report and in
  * `--json` (`runMode`): the decision before the switches, what capped it, and the
@@ -72,10 +68,9 @@ import type { CheckContext, CheckOverrides } from "../core/checks.js";
 import { packagesForOtherMachines } from "../core/platform.js";
 import { SharedWork } from "../core/shared-work.js";
 import { ecosystemFor } from "../ecosystems/index.js";
-import { allowUncoveredMerge, autoMergeDisabled } from "../core/env.js";
+import { autoMergeDisabled } from "../core/env.js";
 import { readMergePolicy, type PolicyReadOutcome } from "../core/policy-read.js";
 import type { MergePolicy } from "../core/policy.js";
-import { DEFAULT_MERGE_POLICY } from "../core/policy.js";
 import { appendDecisionRecord } from "../core/decision-log.js";
 import {
   checkExitCode,
@@ -194,13 +189,6 @@ export interface CheckDeps {
   /** Where report/JSON output and progress messages go. */
   readonly io?: CheckIo;
   /**
-   * Merges the uncovered `tested` case. Read from
-   * `FLAMA_ALLOW_UNCOVERED_MERGE` when omitted; the default is `false`.
-   *
-   * A base-ref policy overrides this: see {@link CheckDeps.readPolicy}.
-   */
-  readonly allowUncoveredMerge?: boolean;
-  /**
    * Reads the merge policy at the base ref; defaults to
    * {@link readMergePolicy}. Replaced in tests, and never pointed at the
    * working tree: the policy a run honours is the one the base branch holds.
@@ -270,15 +258,12 @@ const REVIEWS_AT_ONCE = 4;
 /** Everything {@link checkPackage} needs beyond the change itself. */
 interface PackageCheckDeps {
   readonly shared: SharedWork;
-  /** How many of the changed packages this machine can compare. */
-  readonly packagesTogether: number;
   /** False for a package made for another operating system or processor. */
   readonly installable: boolean;
   readonly check: NonNullable<CheckDeps["check"]>;
   readonly checkOverrides: CheckOverrides;
   readonly io: CheckIo;
   readonly verbose: boolean;
-  readonly allowUncoveredMerge: boolean;
   readonly policy: MergePolicy;
   readonly registryUrl?: string;
   /**
@@ -367,7 +352,6 @@ async function checkPackage(
     policy: deps.policy,
     verbose: deps.verbose,
     shared: deps.shared,
-    packagesTogether: deps.packagesTogether,
     ...(deps.registryUrl === undefined ? {} : { registryUrl: deps.registryUrl }),
     log: (message) => {
       if (deps.verbose) {
@@ -395,7 +379,7 @@ async function checkPackage(
   return {
     change,
     checks,
-    verdict: deriveCheckVerdict(checks, { allowUncoveredMerge: deps.allowUncoveredMerge }),
+    verdict: deriveCheckVerdict(checks),
   };
 }
 
@@ -542,7 +526,6 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   const detect = deps.detect ?? ecosystem.detectChanges;
   const runChecksFor = deps.check ?? ecosystem.runChecks;
   const checkOverrides = deps.checkOverrides ?? {};
-  const fromEnv = deps.allowUncoveredMerge ?? allowUncoveredMergeFromEnv();
 
   // 1. The policy, read from the base ref before anything is run. A policy that
   //    is there but unusable is an error, not a default to fall back on: the run
@@ -564,8 +547,6 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     return withReasons.exitCode;
   }
   const policy = policyOutcome.policy;
-  const allowUncoveredMerge =
-    policy === DEFAULT_MERGE_POLICY ? fromEnv : policy.allowUncoveredMerge;
   // The quick off, read here rather than in the policy: it is the switch that needs
   // no commit, so it has to be able to outvote a file the repository committed.
   const killSwitch = deps.autoMergeDisabled ?? autoMergeDisabled(process.env);
@@ -655,9 +636,6 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
 
   let packages: PackageCheckReport[] = [];
   const otherMachines = packagesForOtherMachines(cwd, changes);
-  const packagesTogether = changes.filter(
-    (change) => !otherMachines.has(change.lockfilePath),
-  ).length;
   const shared = new SharedWork();
   // Written down as it is earned: a run that dies half way through a check still
   // leaves the answers of the checks before it, which is all a partial report is
@@ -734,10 +712,8 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
             checkOverrides,
             io,
             verbose: flags.verbose ?? false,
-            allowUncoveredMerge,
             policy,
             shared,
-            packagesTogether,
             installable: !otherMachines.has(change.lockfilePath),
             record: (result) => {
               recorded.push(result);
@@ -911,14 +887,4 @@ function openJournal(path: string | undefined): ResultJournal<JournalEntry> | un
   } catch {
     return undefined;
   }
-}
-
-/**
- * Reads the uncovered-merge opt-in from the environment.
- *
- * Wrapped so the tests can point `FLAMA_ALLOW_UNCOVERED_MERGE` at a value
- * and see the command honour it.
- */
-function allowUncoveredMergeFromEnv(): boolean {
-  return allowUncoveredMerge(process.env);
 }

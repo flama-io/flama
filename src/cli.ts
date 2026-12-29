@@ -179,24 +179,13 @@ Checks share one interface and answer pass, fail or unknown. A check that could
 not run, crashed, timed out or had nothing to look at answers unknown, and an
 unknown prevents the verdict it bears on.
 
-Two checks look for proof that nothing the application runs has changed, and
-answer differs when it has. That is not a failure: the tests decide then.
-  reachability  follows every import from the application's entry points
-  build-output  builds base twice and the PR once, and compares every file
-"entryPoints" and "deployedOutput" in .flama.json on the base branch tell
-them where the application starts and what it deploys.
+Merging takes a proof that nothing the project uses of the package has changed:
+both versions hold the same code, or the files that the project and its other
+packages load are the same. Without one the answer is inconclusive, unless
+something the project uses is found to have broken.
 
-The compatibility check compares the public API of the old and the new version
-and may download them from the registry.
-
-The build-and-test check installs the base and the PR sides with npm ci in
-separate throwaway copies of the repository — your working tree is never
-written to — and runs the configured build and test commands on both, under a
-time limit, with lifecycle scripts off by default. A PR-side-only failure is
-re-run once: failing again is breaking, passing the re-run is inconclusive
-(flaky). The verdict comes from exit codes alone, never from test output text,
-and child processes receive an allowlisted environment with no tokens or
-credentials.
+A new or changed install script, and a pull request that changes anything
+besides dependency files, always ask for a person.
 
 Flama never merges: a merge decision means "nothing in the checks asks for a
 review", not "this is safe". Whether that decision may merge by itself is a
@@ -229,31 +218,15 @@ Recording a decision
 Environment:
   FLAMA_CACHE_DIR  where cached API surfaces and downloaded tarballs are
                        kept (default: ~/.flama)
-  FLAMA_ALLOW_UNCOVERED_MERGE
-                       merge a tested verdict whose tests left reachable code
-                       unrun (default: off - that case is reviewed)
-                       Set to 1, true or yes; anything else leaves it off.
   FLAMA_DISABLE_AUTO_MERGE
                        quick off for auto-merge: a decision the policy would
                        let merge is reported for review instead (default: off,
                        so nothing is switched off by it). It outvotes a policy
                        that says auto-merge is on, and needs no commit.
-  FLAMA_BUILD_COMMAND
-                       shell command run as the build step (default: npm run
-                       build when a manifest defines a build script)
-  FLAMA_TEST_COMMAND
-                       shell command run as the test step (default: npm run
-                       test when a manifest defines a test script)
-  FLAMA_ALLOWED_INSTALL_SCRIPTS
-                       comma-separated package names whose install lifecycle
-                       scripts the check may run (default: none run)
-  FLAMA_BUILD_TEST_TIMEOUT_MS
-                       time limit per build/install/test command, in
-                       milliseconds (default: 600000)
 
 Exit codes:
-  0  merge — no dependency changed, every check passed, or only development
-     dependencies changed, which are not checked
+  0  merge — nothing the project uses has changed, or only development
+     dependencies did, which are not checked
   1  breaking — a check found the change breaks the project
   2  inconclusive — something that matters was not checked, or the run failed
   3  review — the checks passed but a human should still look

@@ -18,6 +18,7 @@ import { DEFAULT_MERGE_POLICY, POLICY_FILE_NAME } from "../core/policy.js";
 import { readResultJournal } from "../core/check-journal.js";
 import { EXIT_INCONCLUSIVE, runCheckCommand, type CheckDeps } from "./check.js";
 import type { JournalEntry } from "./check-partial.js";
+import { categoryOf } from "../core/check-categories.js";
 import { CHECK_DEFINITIONS } from "../core/checks.js";
 import type { CheckContext } from "../core/checks.js";
 import type { ChangedPackagesResult, PackageChange } from "../core/lockfile-diff.js";
@@ -114,7 +115,7 @@ function dyingRegistry(options: {
       }
       const result = {
         check: definition.id,
-        category: definition.id === "trust" ? ("trust" as const) : ("compatibility" as const),
+        category: categoryOf(definition.id),
         status: "pass" as const,
         evidence: `${definition.id} finished`,
       };
@@ -164,7 +165,7 @@ describe("a check that dies midway", () => {
 
     const [first] = report.packages;
     const finished = first?.checks.filter((result) => result.evidence.endsWith("finished"));
-    expect(finished?.map((result) => result.check)).toEqual(["api-surface", "type-compile"]);
+    expect(finished?.map((result) => result.check)).toEqual(["pr-contents", "install-scripts"]);
   });
 
   it("names every check it has no answer for, rather than leaving it out", async () => {
@@ -172,7 +173,7 @@ describe("a check that dies midway", () => {
 
     const [first] = report.packages;
     expect(first?.checks).toHaveLength(CHECK_DEFINITIONS.length);
-    const unanswered = first?.checks.find((result) => result.check === "trust");
+    const unanswered = first?.checks.find((result) => result.check === "app-usage");
     expect(unanswered?.status).toBe("unknown");
     expect(unanswered?.reasons?.join(" ")).toContain("the run stopped before every check");
   });
@@ -207,7 +208,7 @@ describe("the journal a run writes into", () => {
 
     const entries = readResultJournal<JournalEntry>(path);
     expect(entries.map((entry) => entry.name)).toEqual(["left-pad", "left-pad"]);
-    expect(entries.map((entry) => entry.result.check)).toEqual(["api-surface", "type-compile"]);
+    expect(entries.map((entry) => entry.result.check)).toEqual(["pr-contents", "install-scripts"]);
     // The report points at the file, because that is where the answers are.
     expect(report.reasons.join(" ")).toContain(path);
   });
@@ -243,9 +244,10 @@ describe("the journal a run writes into", () => {
           for (const definition of CHECK_DEFINITIONS) {
             const result = {
               check: definition.id,
-              category: "compatibility" as const,
+              category: categoryOf(definition.id),
               status: "pass" as const,
               evidence: `${definition.id} finished`,
+              ...(definition.id === "reachability" ? { sameCode: true } : {}),
             };
             context.onResult?.(result);
             results.push(result);
@@ -284,10 +286,11 @@ describe("the journal a run writes into", () => {
           }) satisfies ChangedPackagesResult,
         check: async (context: CheckContext) => {
           const result = {
-            check: "api-surface" as const,
-            category: "compatibility" as const,
+            check: "reachability" as const,
+            category: "reachability" as const,
             status: "pass" as const,
-            evidence: "api-surface finished",
+            evidence: "reachability finished",
+            sameCode: true,
           };
           context.onResult?.(result);
           return [result];

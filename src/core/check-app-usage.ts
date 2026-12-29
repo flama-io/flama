@@ -8,12 +8,7 @@ import { gitWorkingFiles } from "./git.js";
 import type { PackageChange } from "./lockfile-diff.js";
 import { isPrivateCopy } from "./lockfile-snapshot.js";
 import { assessRemoval } from "./presence.js";
-import {
-  commandRun,
-  mentionInFiles,
-  mentionOutsideImports,
-  settleBlindSpots,
-} from "./api-usage.js";
+import { commandRun, settleBlindSpots } from "./api-usage.js";
 import { assessCompatibility, type AppContext, type CompatFinding } from "./compat-assessment.js";
 import {
   comparePackageFacts,
@@ -241,36 +236,15 @@ async function lostCommandResult({ change, cwd }: CheckContext): Promise<CheckRe
     : unknown("app-usage", evidence, [evidence]);
 }
 
-/** Where the project names a package that none of its files import. */
-async function namedElsewhere(
-  { change, cwd }: CheckContext,
-  scan: UsageScan,
-): Promise<string | undefined> {
-  if (isPrivateCopy(change.lockfilePath)) return undefined;
-  const files = await gitWorkingFiles(cwd);
-  // A plugin another package brought in is that package's to load.
-  const find = change.scope === "direct" ? mentionOutsideImports : mentionInFiles;
-  return find({
-    cwd,
-    packageName: change.name,
-    names: namesToScan(change.name, change.alias),
-    files: files.ok ? files.value : undefined,
-    scan,
-    commands: change.commands,
-  });
-}
-
 /** The answer for a package that was added or removed. */
 async function presenceResult({ change, cwd, shared }: CheckContext): Promise<CheckResult> {
   const scan = await scanAppUsageForChange(cwd, change, shared);
-  const imported = scan.imports.length > 0 || scan.status !== "determined";
   const answer = (status: "pass" | "fail", evidence: string): CheckResult => ({
     check: "app-usage",
     category: "compatibility",
     status,
     evidence,
     findings: [],
-    imported,
   });
   if (change.kind === "added") {
     return answer("pass", `${change.name} is new here, so no use of it can have broken`);
@@ -418,7 +392,6 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
           : `${summary} changes nothing about how the app uses it. ${usage}.${typecheckNote}`;
 
     const reasons = unknownFindings.flatMap((finding) => finding.reasons);
-    const named = imported ? undefined : await namedElsewhere(context, scan);
 
     return {
       check: "app-usage",
@@ -426,8 +399,6 @@ export async function runAppUsageCheck(context: CheckContext): Promise<CheckResu
       status: assessment.status,
       evidence,
       findings,
-      imported,
-      ...(named === undefined ? {} : { named }),
       ...(reasons.length > 0 ? { reasons } : {}),
     };
   } catch (error) {

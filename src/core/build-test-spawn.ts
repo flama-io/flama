@@ -1,21 +1,26 @@
 /**
- * The real child process runner for the build-and-test check.
+ * Runs one child process.
  *
- * Kept apart from the decision logic in `build-test-classify.ts` and the
- * orchestration in `build-test.ts` so that everything the verdict is built
- * from stays injectable: tests replace the whole {@link CommandRunner}.
- *
- * Two properties matter here. The child gets exactly the environment it was
- * handed — never the parent's, so no token or credential can ride along into a
- * build script. And the output is counted in bytes and dropped: the text of a
- * build or a test is never parsed, never kept, and never able to influence a
- * verdict. The one thing read from any output is npm's own error code, and only
- * for an install, which runs no code from the project or its packages.
+ * The child gets exactly the environment it was handed, never the parent's, so no
+ * token can ride along. The output is counted and dropped. The one thing read from it
+ * is npm's own error code, and only for an install.
  */
 
 import { spawn } from "node:child_process";
 
-import type { RunResult } from "./build-test-classify.js";
+/** What one command run produced. */
+export interface RunResult {
+  /** Exit code, or `null` when the process died from a signal or never started. */
+  readonly exitCode: number | null;
+  /** True when the time limit killed the process. */
+  readonly timedOut: boolean;
+  /** True when the process could not start or died from a signal. */
+  readonly crashed: boolean;
+  /** Bytes written to stdout and stderr; the text itself is never kept. */
+  readonly outputBytes: number;
+  /** npm's own code for a failed install, such as `ERESOLVE`, when it gave one. */
+  readonly npmCode?: string;
+}
 
 /** One command the check runs, and where it runs. */
 export interface RunRequest {

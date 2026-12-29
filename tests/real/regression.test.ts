@@ -9,19 +9,10 @@
  * reproduction for each row; the packages are served from `tests/fixtures/real/`
  * by the loopback registry, so the suite is hermetic and offline.
  *
- * Two layers, and the difference between them is the point:
- *
- * 1. **What the checks reach today.** Each case runs `flama check` over a
- *    real repository with nothing stubbed, and the verdict has to be the one the
- *    table says. A known-bad upgrade this layer cannot prove bad still must not
- *    come back `merge`: `inconclusive` is the honest answer, and `cases.json`
- *    records which cases are waiting for a declaration source.
- * 2. **What the gate holds.** With the checks about the repository stood in for
- *    (see `checksStoodInFor`), every case runs against a repository that would
- *    otherwise merge. A known-bad upgrade that then comes back `merge` is a
- *    failed run (`merge-gate.ts`). Harmless upgrades routed to `review` are
- *    counted and reported, and never fail the build: Flama refuses to merge
- *    what it did not prove, so that routing is correct behaviour.
+ * Each case runs `flama check` over a real repository with nothing stubbed, and the
+ * verdict has to be the one the table says. A known-bad upgrade that comes back `merge`
+ * is a failed run (`merge-gate.ts`). A harmless one that asks for a review is counted
+ * and reported: Flama refuses to merge what it did not prove.
  *
  * Run it with `npm run test:real`. The fast unit suite (`npm test`) excludes
  * `tests/real/` on purpose: this suite builds tarballs, starts a registry and
@@ -39,7 +30,6 @@ import { startFakeRegistry, type FakeRegistry } from "../../src/core/fake-regist
 import { HARMLESS_CASES, KNOWN_BAD_CASES, REAL_CASES, type RealCase } from "./cases.js";
 import { digestOf } from "./fixture-digest.mjs";
 import {
-  checksStoodInFor,
   FIXTURES_ROOT,
   publishFixture,
   readFixtureFiles,
@@ -101,15 +91,15 @@ function outcomeOf(testCase: RealCase, run: CaseRun): CaseOutcome {
  * Runs one case and returns its report, having checked that the run really
  * compared the two lockfiles and really looked at one package.
  */
-async function comparedRunFor(
-  testCase: RealCase,
-  overrides?: Parameters<typeof runCase>[0]["overrides"],
-) {
-  const run = await runCase({ registry, testCase, scratch, ...(overrides ? { overrides } : {}) });
+async function comparedRunFor(testCase: RealCase): Promise<CaseRun> {
+  const run = await runCase({ registry, testCase, scratch });
   expect(run.report.status, `case ${testCase.id} did not compare the lockfiles`).toBe("compared");
   expect(run.report.packages, `case ${testCase.id} reported no package`).toHaveLength(1);
   return run;
 }
+
+/** What every case decided, for the gate below. */
+const outcomes: CaseOutcome[] = [];
 
 describe("real-world regression suite: what the checks reach today", () => {
   it("pins every fixture the table names, and nothing drifted", () => {
@@ -181,9 +171,7 @@ describe("real-world regression suite: what the checks reach today", () => {
       expect(run.report.verdict, describeGate(evaluateGate([outcomeOf(testCase, run)]))).toBe(
         testCase.expectedVerdict,
       );
-      // Flama never merges on its own: every real case reaches a human, and
-      // the exit code says what kind.
-      expect(run.report.decision).toBe("review");
+      outcomes.push(outcomeOf(testCase, run));
       expect(run.exitCode).toBe(testCase.expectedExitCode);
       expect(run.report.reasons.length, `case ${testCase.id} gave no reason`).toBeGreaterThan(0);
 
@@ -213,28 +201,18 @@ describe("real-world regression suite: what the checks reach today", () => {
 describe("real-world regression suite: the merge gate", () => {
   let gate: GateReport;
 
-  beforeAll(async () => {
-    const outcomes: CaseOutcome[] = [];
-    for (const testCase of REAL_CASES) {
-      const run = await comparedRunFor(testCase, checksStoodInFor());
-      outcomes.push(outcomeOf(testCase, run));
-    }
+  beforeAll(() => {
     gate = evaluateGate(outcomes);
-  }, 600_000);
+  });
 
   it("fails when a known-bad upgrade comes back merge", () => {
     // The one failure this suite exists to produce.
     expect(gate.violations, describeGate(gate)).toEqual([]);
   });
 
-  it("is not vacuous: the stand-in layer really does let some cases merge", () => {
-    // If the stood-in checks changed nothing, every case would stay
-    // inconclusive, the gate above would pass having asked nothing, and a
-    // known-bad upgrade merged with no evidence at all. The layer has to move
-    // harmless cases to merge for the gate to have proved anything.
-    expect(gate.outcomes.filter((outcome) => outcome.decision === "merge").length).toBeGreaterThan(
-      0,
-    );
+  it("is not vacuous: every case ran, and a harmless one does merge", () => {
+    expect(gate.outcomes).toHaveLength(REAL_CASES.length);
+    expect(gate.harmlessMerged.length).toBeGreaterThan(0);
   });
 
   it("counts harmless upgrades routed to review without failing the run", () => {

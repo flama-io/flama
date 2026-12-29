@@ -10,7 +10,7 @@ import casesJson from "./cases.json" with { type: "json" };
 import type { MergeDecision, UpgradeVerdict } from "../../src/types.js";
 
 /** A verdict the CLI is expected to reach for one case. */
-export type ExpectedVerdict = "breaking" | "inconclusive" | "untested" | "proven";
+export type ExpectedVerdict = "breaking" | "inconclusive" | "proven";
 
 /** One real upgrade this suite reproduces. */
 export interface RealCase {
@@ -42,24 +42,15 @@ export interface RealCase {
 const EXIT_CODE_FOR_VERDICT: Record<ExpectedVerdict, number> = {
   breaking: 1,
   inconclusive: 2,
-  untested: 3,
-  // The loopback registry has no trust data, so even a proof needs a review.
-  proven: 3,
+  proven: 0,
 };
 
 function asCase(value: unknown, index: number): RealCase {
   const row = value as Record<string, unknown>;
   const id = typeof row["id"] === "string" ? row["id"] : `<row ${String(index)}>`;
   const verdict = row["expectedVerdict"];
-  if (
-    verdict !== "breaking" &&
-    verdict !== "inconclusive" &&
-    verdict !== "untested" &&
-    verdict !== "proven"
-  ) {
-    throw new Error(
-      `case ${id}: expectedVerdict must be "breaking", "inconclusive", "untested" or "proven"`,
-    );
+  if (verdict !== "breaking" && verdict !== "inconclusive" && verdict !== "proven") {
+    throw new Error(`case ${id}: expectedVerdict must be "breaking", "inconclusive" or "proven"`);
   }
   const declaredExit = row["expectedExitCode"];
   if (declaredExit !== EXIT_CODE_FOR_VERDICT[verdict]) {

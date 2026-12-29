@@ -589,13 +589,10 @@ export type LogLevel = "silent" | "error" | "warn" | "info" | "debug";
  * on never reporting a pass for something that was not checked:
  * - `'pass'`: the check ran and found nothing wrong;
  * - `'fail'`: the check ran and found something wrong;
- * - `'differs'`: the check ran and the upgrade does change what the application
- *   runs. Only the two checks behind `proven` answer it. It is neither a defect
- *   nor a gap: it rules `proven` out and leaves `tested` to the other checks;
  * - `'unknown'`: the check did not run, crashed, timed out, or could not reach
  *   what it had to look at. `unknown` is never a pass.
  */
-export type CheckStatus = "pass" | "fail" | "differs" | "unknown";
+export type CheckStatus = "pass" | "fail" | "unknown";
 
 /**
  * The limit one check ran out of.
@@ -614,34 +611,19 @@ import type { DownloadPart } from "./core/resolver-errors.js";
  * The checks Flama knows about, by what they answer.
  */
 export type CheckId =
-  | "api-surface"
-  | "app-usage"
-  | "type-compile"
-  | "build-test"
-  | "reachability"
-  | "build-output"
-  | "coverage"
-  | "trust"
-  | "pr-contents";
+  "api-surface" | "app-usage" | "type-compile" | "reachability" | "install-scripts" | "pr-contents";
 
 /**
  * What kind of question a check answers.
  *
- * The category drives the verdict: `trust` and `pr-contents` are *gates*
+ * The category drives the verdict: `install-scripts` and `pr-contents` are *gates*
  * (`GATE_CATEGORIES`) that can only force a review, while the other categories
  * are claims about the code itself.
  */
-export type CheckCategory =
-  | "compatibility"
-  | "build-test"
-  | "reachability"
-  | "build-output"
-  | "coverage"
-  | "trust"
-  | "pr-contents";
+export type CheckCategory = "compatibility" | "reachability" | "install-scripts" | "pr-contents";
 
 /** The categories that judge the pull request rather than the code. */
-export const GATE_CATEGORIES: readonly CheckCategory[] = ["trust", "pr-contents"];
+export const GATE_CATEGORIES: readonly CheckCategory[] = ["install-scripts", "pr-contents"];
 
 /** Whether `category` is a gate rather than a claim about the code. */
 export function isGateCategory(category: CheckCategory): boolean {
@@ -663,7 +645,7 @@ export interface CheckResult {
   readonly status: CheckStatus;
   /** One-sentence summary of what the check found (never empty). */
   readonly evidence: string;
-  /** For `unknown`: what could not be checked. For `differs`: what changed. */
+  /** For `unknown`: what could not be checked. */
   readonly reasons?: readonly string[];
   /**
    * Which limit an `unknown` check ran out of, when it was one of them:
@@ -672,11 +654,6 @@ export interface CheckResult {
    * `unknown`, which stopped for some reason the run can name in words.
    */
   readonly overrun?: CheckOverrun;
-  /**
-   * For a passing `build-output` check: the output was built and compared, and
-   * the proof needs no other check. Absent when there was nothing to build.
-   */
-  readonly standalone?: boolean;
   /**
    * For a passing `reachability` check: both versions contain the same code, so
    * nothing about the project or the other checks can weaken the proof.
@@ -688,22 +665,6 @@ export interface CheckResult {
    */
   readonly unused?: boolean;
   /**
-   * For a passing `app-usage` check: `false` when no file of the project imports
-   * the package. What it exports is then a matter for the packages that use it.
-   */
-  readonly imported?: boolean;
-  /**
-   * For an `app-usage` check of a package no file imports: where the project
-   * names it all the same, such as an npm script that runs its command.
-   */
-  readonly named?: string;
-  /**
-   * For an unknown `api-surface` check: the package did break something, and
-   * what may use it could not be ruled out. Without it, nothing is known to
-   * have broken.
-   */
-  readonly knownBreak?: boolean;
-  /**
    * What the change does to the application, one entry per effect found.
    *
    * Present even on a passing check: a change in an export the app provably
@@ -711,95 +672,6 @@ export interface CheckResult {
    * about the app's own usage has something to say about it.
    */
   readonly findings?: readonly CheckFinding[];
-  /**
-   * For a `coverage` check: changed, reachable code that the tests did not
-   * run. Non-empty means the `tested` verdict may not merge by default.
-   */
-  readonly uncovered?: readonly string[];
-  /**
-   * For a `coverage` check: every changed unit, run or not, with where to look.
-   *
-   * The `uncovered` list is the subset that did not run; this carries the whole
-   * picture, so a reader can see what *did* run and judge the check against it.
-   */
-  readonly coverage?: CoverageReport;
-}
-
-/**
- * One unit of code in a dependency: a function, or a run of top-level code.
- *
- * Units are what coverage is asked about. Offsets are UTF-16 code-unit offsets
- * into the file's source, which is what V8 coverage records too, so the two can
- * be lined up without a second source map. Not bytes: a file with anything
- * non-ASCII in it is longer in bytes than in code units, and mixing the two
- * would stop it ever matching its own length.
- */
-export interface CodeUnit {
-  readonly kind: "function" | "top-level";
-  readonly name: string | undefined;
-  /** Code-unit offset of the unit's first character in the file. */
-  readonly startOffset: number;
-  /** Code-unit offset just past the unit's last character. */
-  readonly endOffset: number;
-  readonly startLine: number;
-  readonly endLine: number;
-  /** The unit's source text, used to compare versions of it. */
-  readonly text: string;
-}
-
-/**
- * One changed unit of code, and whether the application's tests ran it.
- *
- * `run` means a recorded range over this code executed at least once during the
- * test run. It does **not** mean the code is correct: a line that executes with
- * the wrong input, or with no assertion at all, is `run` as far as V8 is
- * concerned. Coverage answers "was this looked at", never "is it right".
- *
- * For a `top-level` unit the only range V8 records is the module's whole top
- * level, so `run` there means the coarser "the file loaded and its top level
- * executed" — V8 does not report which statement of it ran. A `function` unit is
- * answered at its own offsets.
- *
- * `unknown` is what a unit reads when coverage could not be mapped onto it —
- * the file ran from a bundle, a transpiled build, or somewhere this package does
- * not describe. Like `not-run`, it counts as uncovered.
- */
-export interface CoverageEntry {
-  /** Package-relative path, e.g. `dist/index.js`. */
-  readonly file: string;
-  /** Line in the version that holds the code; `1` for an unparsed file. */
-  readonly line: number;
-  /**
-   * What the unit is.
-   *
-   * `unparsed-file` is not a unit the scanner found: it is a whole changed file
-   * the scanner could not parse. It is reported because a file this package
-   * cannot read is a hole in the measurement, never a clean bill.
-   */
-  readonly kind: "function" | "top-level" | "unparsed-file";
-  /** The function's name, when it has one. */
-  readonly name: string | undefined;
-  /** What this version did to it. */
-  readonly change: "added" | "removed" | "modified";
-  readonly state: "run" | "not-run" | "unknown";
-  /** Only for `unknown`: what stopped the check from deciding. */
-  readonly why?: string;
-}
-
-/** What a coverage check found about one changed package. */
-export interface CoverageReport {
-  /** Every changed unit, run or not, in file order. */
-  readonly entries: readonly CoverageEntry[];
-  readonly run: number;
-  readonly notRun: number;
-  readonly unknown: number;
-  /**
-   * Whether the check narrowed the changed files down to the ones the app can
-   * reach. `false` means every file counted, which is the safe direction.
-   */
-  readonly reachabilityNarrowed: boolean;
-  /** How many coverage dumps the test run produced. */
-  readonly dumps: number;
 }
 
 /**
@@ -830,15 +702,12 @@ export interface CheckFinding {
  * What the checks together proved about a changed package.
  *
  * - `proven`: nothing the project runs has changed;
- * - `tested`: nothing the project uses broke, and its tests ran the changed code;
- * - `untested`: nothing the project uses broke, but its tests do not show it;
  * - `reviewed`: the checks left it open, and a model that read the change and how it
  *   is used here said twice that it is safe. An opinion, not a proof;
  * - `breaking`: something the project uses broke;
  * - `inconclusive`: whether something it uses broke could not be decided.
  */
-export type UpgradeVerdict =
-  "proven" | "tested" | "reviewed" | "untested" | "breaking" | "inconclusive";
+export type UpgradeVerdict = "proven" | "reviewed" | "breaking" | "inconclusive";
 
 /** What a model said about an upgrade that the checks left open (`--review`). */
 export interface ModelReview {

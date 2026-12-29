@@ -12,9 +12,8 @@
  *   uses is supposed to change what runs.
  * - `unknown`: part of the graph could not be followed, so neither is claimed.
  *
- * `unknown` outranks `differs` on purpose. The verdict lets a tested upgrade
- * merge once the changed, reachable code is known, and with a hole in the graph
- * it is not known.
+ * `unknown` outranks `differs` on purpose. With a hole in the graph, what else
+ * changed is not known.
  *
  * A difference is attributed to the installed package that owns the file, so a
  * grouped pull request can prove one package while another one changes. When the

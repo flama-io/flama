@@ -23,7 +23,6 @@ import { join as joinPath } from "node:path";
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ALLOW_UNCOVERED_MERGE_ENV } from "../core/env.js";
 import { DEFAULT_MERGE_POLICY, POLICY_FILE_NAME } from "../core/policy.js";
 import { main } from "../cli.js";
 import { parseDecisionLog } from "../core/log-parse.js";
@@ -81,7 +80,7 @@ function result(
   check: CheckId,
   category: CheckCategory,
   status: CheckStatus,
-  extra: { evidence?: string; reasons?: string[]; uncovered?: string[] } = {},
+  extra: { evidence?: string; reasons?: string[]; sameCode?: boolean } = {},
 ): ReturnType<typeof contentsResult> {
   return contentsResult(check, category, status, extra);
 }
@@ -91,7 +90,7 @@ function contentsResult(
   check: CheckId,
   category: CheckCategory,
   status: CheckStatus,
-  extra: { evidence?: string; reasons?: string[]; uncovered?: string[] } = {},
+  extra: { evidence?: string; reasons?: string[]; sameCode?: boolean } = {},
 ) {
   return {
     check,
@@ -99,7 +98,7 @@ function contentsResult(
     status,
     evidence: extra.evidence ?? `${check} ${status}`,
     ...(extra.reasons === undefined ? {} : { reasons: extra.reasons }),
-    ...(extra.uncovered === undefined ? {} : { uncovered: extra.uncovered }),
+    ...(extra.sameCode === undefined ? {} : { sameCode: extra.sameCode }),
   };
 }
 
@@ -118,31 +117,28 @@ const IN_POLICY_CONTENTS = {
   changedFiles: ["package-lock.json"],
 };
 
-/** The seven answers a fully checked package would give. */
+/** What a package answers whose code did not change. */
 function allPass(extra: Partial<Record<CheckId, ReturnType<typeof result>>> = {}) {
-  const answers: Parameters<typeof result>[] = [
-    ["api-surface", "compatibility", "pass", { evidence: "no API breakage found in left-pad" }],
-    ["build-test", "build-test", "pass", { evidence: "the build and the tests pass" }],
-    [
-      "reachability",
-      "reachability",
-      "pass",
-      { evidence: "the app loads none of the changed code" },
-    ],
-    ["build-output", "build-output", "pass", { evidence: "the build is unchanged" }],
-    ["coverage", "coverage", "pass", { evidence: "the tests ran every changed file" }],
-    ["trust", "trust", "pass", { evidence: "provenance verified" }],
-    ["pr-contents", "pr-contents", "pass", { evidence: "only dependency files changed" }],
+  const answers = [
+    result("pr-contents", "pr-contents", "pass", { evidence: "only dependency files changed" }),
+    result("install-scripts", "install-scripts", "pass", { evidence: "no new install script" }),
+    result("reachability", "reachability", "pass", {
+      evidence: "both versions contain the same code",
+      sameCode: true,
+    }),
+    result("api-surface", "compatibility", "pass", {
+      evidence: "no API breakage found in left-pad",
+    }),
   ];
-  const built = answers.map((args) => result(...(args as [CheckId, CheckCategory, CheckStatus])));
-  return built.map((entry) => extra[entry.check] ?? entry);
+  return answers.map((entry) => extra[entry.check] ?? entry);
 }
 
-/** The answers of a package the app does load: its tests have to decide. */
-function reachable(extra: Parameters<typeof allPass>[0] = {}) {
+/** What a package answers when no check found a break or a proof. */
+function openQuestion(extra: Parameters<typeof allPass>[0] = {}) {
   return allPass({
-    reachability: result("reachability", "reachability", "differs", {
-      evidence: "the app can load the changed code",
+    reachability: result("reachability", "reachability", "unknown", {
+      evidence: "something changed that the project may use",
+      reasons: ["lib/pad.js changed"],
     }),
     ...extra,
   });
@@ -171,10 +167,6 @@ function deps(
   // The streams are the tracking ones unless `extra` replaced them.
   return injected as CheckDeps & { io: CheckIo & { out(): string; err(): string } };
 }
-
-afterEach(() => {
-  delete process.env[ALLOW_UNCOVERED_MERGE_ENV];
-});
 
 describe("no dependency changes", () => {
   it("exits 0 and says so, with nothing claimed as checked", async () => {
@@ -311,18 +303,22 @@ describe("packages made for another machine", () => {
 
   it("checks only their origin, says so, and decides on the others", async () => {
     const { exitCode, asked, out } = await run([here, native]);
-    expect(asked.get("@native/other")).toEqual(["trust", "pr-contents"]);
-    expect(asked.get("left-pad")).toHaveLength(7);
+    expect(asked.get("@native/other")).toEqual(["pr-contents", "install-scripts"]);
+    expect(asked.get("left-pad")).toHaveLength(4);
     expect(exitCode).toBe(EXIT_MERGE);
     expect(out).toContain("not compared on this machine");
     expect(out).toContain("made for another operating system or processor: @native/other");
   });
 
   it("asks for a review when their origin is in doubt", async () => {
-    const doubt = allPass({ trust: result("trust", "trust", "fail", { evidence: "too new" }) });
+    const doubt = allPass({
+      "install-scripts": result("install-scripts", "install-scripts", "fail", {
+        evidence: "a new script",
+      }),
+    });
     const { exitCode, out } = await run([native, here], doubt);
     expect(exitCode).not.toBe(EXIT_MERGE);
-    expect(out).toContain("too new");
+    expect(out).toContain("a new script");
   });
 
   it("never passes a pull request in which nothing was compared", async () => {
@@ -369,7 +365,7 @@ describe("one changed package", () => {
     expect(exitCode).toBe(EXIT_MERGE);
     expect(io.out()).toContain("left-pad 1.0.0 -> 1.1.0");
     expect(io.out()).toContain("api-surface");
-    expect(io.out()).toContain("coverage");
+    expect(io.out()).toContain("install-scripts");
     expect(io.out()).toContain("proven — merge");
     expect(io.out()).toContain("PR verdict: proven — merge (exit 0)");
     expect(io.err()).toContain("1 changed package since main");
@@ -397,49 +393,25 @@ describe("one changed package", () => {
     expect(io.out()).toContain("PR verdict: breaking — review (exit 1)");
   });
 
-  it("exits 2 when a check could not answer", async () => {
+  it("exits 2 when no check found a break or a proof, and gives the reasons", async () => {
     const io = makeIo();
-    const answers = reachable().map((entry) =>
-      entry.check === "api-surface"
-        ? result("api-surface", "compatibility", "unknown", {
-            evidence: "not checked: the api-surface check is not implemented yet",
-            reasons: ["this check is not implemented yet; nothing was verified"],
-          })
-        : entry,
-    );
     const exitCode = await runCheckCommand(
       { base: "main" },
-      deps([change("left-pad")], () => answers, io),
+      deps([change("left-pad")], () => openQuestion(), io),
     );
 
     expect(exitCode).toBe(EXIT_INCONCLUSIVE);
-    expect(io.out()).toContain("inconclusive — review");
-    expect(io.out()).toContain("this check is not implemented yet");
-  });
-
-  it("exits 3 when the tests did not run all changed reachable code", async () => {
-    const io = makeIo();
-    const answers = reachable({
-      coverage: result("coverage", "coverage", "pass", {
-        evidence: "the tests ran part of the changed code",
-        uncovered: ["src/legacy.ts"],
-      }),
-    });
-    const exitCode = await runCheckCommand(
-      { base: "main" },
-      deps([change("left-pad")], () => answers, io),
-    );
-
-    expect(exitCode).toBe(EXIT_REVIEW);
-    expect(io.out()).toContain("untested — review");
-    expect(io.out()).toContain("not exercised by the tests: src/legacy.ts");
-    expect(io.out()).toContain("PR verdict: untested — review (exit 3)");
+    expect(io.out()).toContain("PR verdict: inconclusive — review (exit 2)");
+    // The reasons may not hide behind --verbose.
+    expect(io.out()).toContain("Reasons:");
+    expect(io.out()).toContain("something changed that the project may use");
+    expect(io.out()).toContain("lib/pad.js changed");
   });
 
   it("exits 3 when a gate check fails, without changing the code verdict", async () => {
     const io = makeIo();
     const answers = allPass({
-      trust: result("trust", "trust", "fail", {
+      "install-scripts": result("install-scripts", "install-scripts", "fail", {
         evidence: "the new version publishes an install script the allowlist does not permit",
       }),
     });
@@ -453,13 +425,12 @@ describe("one changed package", () => {
     expect(io.out()).not.toContain("proven — merge");
   });
 
-  it("exits 3 when the trust data could not be fetched, and says it was not checked", async () => {
+  it("exits 3 when the install scripts could not be read, and says it was not checked", async () => {
     const io = makeIo();
     const answers = allPass({
-      trust: result("trust", "trust", "unknown", {
-        evidence:
-          "the trust data for left-pad could not be fetched: registry did not answer (the age is unknown)",
-        reasons: ["the age is unknown"],
+      "install-scripts": result("install-scripts", "install-scripts", "unknown", {
+        evidence: "the install scripts of left-pad could not be read: registry did not answer",
+        reasons: ["registry did not answer"],
       }),
     });
     const exitCode = await runCheckCommand(
@@ -468,60 +439,30 @@ describe("one changed package", () => {
     );
 
     expect(exitCode).toBe(EXIT_REVIEW);
-    // An unanswerable trust check is not a pass, and not a merge.
+    // An unanswerable gate is not a pass, and not a merge.
     expect(io.out()).toContain("registry did not answer");
     expect(io.out()).not.toContain("proven — merge");
-  });
-
-  it("prints the urgent-release waiver a trust pass came with", async () => {
-    const io = makeIo();
-    const answers = allPass({
-      trust: result("trust", "trust", "pass", {
-        evidence:
-          "nothing in the trust metadata of left-pad changed — urgent-release exception used for " +
-          "left-pad@1.1.0: only the minimum-age rule was waived, and every other trust rule still applied",
-      }),
-    });
-    const exitCode = await runCheckCommand(
-      { base: "main" },
-      deps([change("left-pad")], () => answers, io),
-    );
-
-    expect(exitCode).toBe(EXIT_MERGE);
-    // The merge is allowed, and the report says a waiver was spent to get it.
-    expect(io.out()).toContain("urgent-release exception used for left-pad@1.1.0");
-    expect(io.out()).toContain("only the minimum-age rule was waived");
   });
 
   it("shows the verdict, the decision and the reasons in JSON", async () => {
     const io = makeIo();
     const exitCode = await runCheckCommand(
       { base: "main", json: true },
-      deps(
-        [change("left-pad")],
-        () =>
-          reachable({
-            coverage: result("coverage", "coverage", "pass", {
-              evidence: "the tests ran part of the changed code",
-              uncovered: ["src/legacy.ts"],
-            }),
-          }),
-        io,
-      ),
+      deps([change("left-pad")], () => openQuestion(), io),
     );
 
-    expect(exitCode).toBe(EXIT_REVIEW);
+    expect(exitCode).toBe(EXIT_INCONCLUSIVE);
     const json = JSON.parse(io.out()) as CheckRunReport;
     expect(json.status).toBe("compared");
     expect(json.baseRef).toBe("main");
     expect(json.packages).toHaveLength(1);
-    expect(json.packages[0]?.verdict.verdict).toBe("untested");
+    expect(json.packages[0]?.verdict.verdict).toBe("inconclusive");
     expect(json.packages[0]?.verdict.decision).toBe("review");
     expect(json.packages[0]?.verdict.reasons.length).toBeGreaterThan(0);
-    expect(json.verdict).toBe("untested");
+    expect(json.verdict).toBe("inconclusive");
     expect(json.decision).toBe("review");
-    expect(json.exitCode).toBe(EXIT_REVIEW);
-    expect(json.packages[0]?.checks.map((entry) => entry.check)).toHaveLength(7);
+    expect(json.exitCode).toBe(EXIT_INCONCLUSIVE);
+    expect(json.packages[0]?.checks.map((entry) => entry.check)).toHaveLength(4);
   });
 
   it("writes the report to stdout and the progress to stderr", async () => {
@@ -585,10 +526,7 @@ describe("one changed package", () => {
 });
 
 describe("--review", () => {
-  const open = () =>
-    reachable({
-      coverage: result("coverage", "coverage", "unknown", { evidence: "no tests to measure" }),
-    });
+  const open = () => openQuestion();
   const never = {
     model: "m",
     ask: () => Promise.reject(new Error("asked although it must not be")),
@@ -597,7 +535,7 @@ describe("--review", () => {
   it("is off by default", async () => {
     const io = makeIo();
     const run = deps([change("left-pad")], open, io, { reviewer: never });
-    expect(await runCheckCommand({ base: "main" }, run)).toBe(EXIT_REVIEW);
+    expect(await runCheckCommand({ base: "main" }, run)).toBe(EXIT_INCONCLUSIVE);
     expect(io.out()).not.toContain("model review");
   });
 
@@ -627,7 +565,7 @@ describe("--review", () => {
     const io = makeIo();
     const added = change("left-pad", { fromVersion: undefined, kind: "added" });
     const run = deps([added], open, io, { reviewer: never });
-    expect(await runCheckCommand({ base: "main", review: true }, run)).toBe(EXIT_REVIEW);
+    expect(await runCheckCommand({ base: "main", review: true }, run)).toBe(EXIT_INCONCLUSIVE);
     expect(io.out()).toContain("? model review by m: no answer");
     expect(io.out()).toContain("there are no two versions to compare");
   });
@@ -666,114 +604,23 @@ describe("a pull request with several changed packages", () => {
     expect(io.out()).toContain("PR verdict: breaking — review (exit 1)");
   });
 
-  it("names the unrun code in the pull request's reasons", async () => {
+  it("holds the merge for one open question, and names it", async () => {
     const io = makeIo();
     await runCheckCommand(
       { base: "main", json: true },
       {
         ...deps([change("left-pad"), change("chalk")], () => [], io),
-        check: async (context) =>
-          context.change.name === "chalk"
-            ? reachable({
-                coverage: result("coverage", "coverage", "pass", {
-                  evidence: "part of the code ran",
-                  uncovered: ["src/legacy.ts"],
-                }),
-              })
-            : allPass(),
+        check: async (context) => (context.change.name === "chalk" ? openQuestion() : allPass()),
       },
     );
 
     const json = JSON.parse(io.out()) as CheckRunReport;
-    expect(json.verdict).toBe("untested");
+    expect(json.verdict).toBe("inconclusive");
     expect(json.decision).toBe("review");
-    expect(json.reasons.join(" ")).toContain("src/legacy.ts");
-  });
-
-  it("prints the reasons behind a package on the terminal without --verbose", async () => {
-    const io = makeIo();
-    const answers = reachable({
-      coverage: result("coverage", "coverage", "pass", {
-        evidence: "the tests ran part of the changed code",
-        uncovered: ["src/legacy.ts"],
-      }),
-    });
-    await runCheckCommand(
-      { base: "main" },
-      deps([change("left-pad")], () => answers, io),
-    );
-
-    // The acceptance criteria ask the terminal output to show the reasons per
-    // package, so they may not hide behind --verbose.
-    expect(io.out()).toContain("Reasons:");
-    expect(io.out()).toContain("src/legacy.ts");
-    expect(io.out()).toContain(ALLOW_UNCOVERED_MERGE_ENV);
+    expect(json.reasons.join(" ")).toContain("something changed that the project may use");
   });
 });
 
-describe("the uncovered-merge opt-in", () => {
-  /** The answers of a package whose tests left one reachable file unrun. */
-  const uncovered: () => ReturnType<typeof result>[] = () =>
-    reachable({
-      coverage: result("coverage", "coverage", "pass", {
-        evidence: "the tests ran part of the changed code",
-        uncovered: ["src/legacy.ts"],
-      }),
-    });
-
-  it("stays on by default, so the uncovered case is reviewed", async () => {
-    const io = makeIo();
-    const exitCode = await runCheckCommand(
-      { base: "main" },
-      deps([change("left-pad")], uncovered, io),
-    );
-
-    expect(exitCode).toBe(EXIT_REVIEW);
-    expect(io.out()).toContain(`${ALLOW_UNCOVERED_MERGE_ENV}=1`);
-  });
-
-  it("merges when the environment opts in, and says so in the reasons", async () => {
-    process.env[ALLOW_UNCOVERED_MERGE_ENV] = "1";
-    const io = makeIo();
-    const exitCode = await runCheckCommand(
-      { base: "main" },
-      deps([change("left-pad")], uncovered, io),
-    );
-
-    expect(exitCode).toBe(EXIT_MERGE);
-    expect(io.out()).toContain("tested — merge");
-    expect(io.out()).not.toContain(`set ${ALLOW_UNCOVERED_MERGE_ENV}`);
-  });
-
-  it("reads the opt-in case-insensitively", async () => {
-    process.env[ALLOW_UNCOVERED_MERGE_ENV] = " TRUE ";
-    const io = makeIo();
-
-    expect(await runCheckCommand({ base: "main" }, deps([change("left-pad")], uncovered, io))).toBe(
-      EXIT_MERGE,
-    );
-  });
-
-  it("does not opt in on a value that is not a switch", async () => {
-    process.env[ALLOW_UNCOVERED_MERGE_ENV] = "maybe";
-    const io = makeIo();
-
-    expect(await runCheckCommand({ base: "main" }, deps([change("left-pad")], uncovered, io))).toBe(
-      EXIT_REVIEW,
-    );
-  });
-
-  it("lets an explicit dependency win over the environment", async () => {
-    process.env[ALLOW_UNCOVERED_MERGE_ENV] = "1";
-    const io = makeIo();
-    const exitCode = await runCheckCommand(
-      { base: "main" },
-      { ...deps([change("left-pad")], uncovered, io), allowUncoveredMerge: false },
-    );
-
-    expect(exitCode).toBe(EXIT_REVIEW);
-  });
-});
 describe("recording a decision with --record", () => {
   /** A policy read whose report-only switch is on. */
   const REPORT_ONLY: PolicyReadOutcome = {

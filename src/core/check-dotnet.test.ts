@@ -110,7 +110,7 @@ describe.skipIf(!found.ok && process.env["CI"] === undefined)(
       expect(compile).toMatchObject({ status: "fail" });
       expect(compile.evidence).toContain("Lib 1.0.0 -> 2.0.0 gives 1 new compiler error");
       expect(compile.evidence).toContain("app.cs:2");
-      expect(usage).toMatchObject({ status: "fail", imported: true });
+      expect(usage).toMatchObject({ status: "fail" });
     });
 
     it("passes when everything fits, and tells which calls may do something else", async () => {

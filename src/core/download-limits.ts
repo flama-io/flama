@@ -18,7 +18,7 @@
  *   that follows it — has an overall budget of
  *   {@link DEFAULT_DOWNLOAD_DEADLINE_MS}, and every request made inside it is
  *   aborted when that budget runs out. The budget is per download: a check that
- *   reads several packages, or the trust check reading a packument of its own,
+ *   reads several packages, or the install-scripts check reading a packument of its own,
  *   spends one budget per download rather than one for the whole check.
  *
  * Hitting either limit raises a {@link DownloadLimitError}. Neither one is a
@@ -46,7 +46,7 @@ export const DEFAULT_MAX_DOWNLOAD_BYTES = 256 * 1024 * 1024;
  * The per-request timeout bounds a single attempt; this bounds the whole
  * download, which is a packument followed by an archive and so outlives any one
  * request. A download that is still going when the budget runs out is abandoned.
- * The budget is per download: a second package, or a packument the trust check
+ * The budget is per download: a second package, or a packument the install-scripts check
  * reads for itself, is a new download with a new budget.
  */
 export const DEFAULT_DOWNLOAD_DEADLINE_MS = 30_000;

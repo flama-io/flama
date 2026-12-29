@@ -149,7 +149,7 @@ const elsewhere = { "node_modules/other": { version: "1.0.0", bin: { padder: "cl
 it.each<[string, string, object, string]>([
   ["breaks a script that runs it", "padder src", {}, "breaking"],
   ["is no matter to a script that does not", "eslint src", {}, "proven"],
-  ["is no loss when another package has it", "padder src", elsewhere, "untested"],
+  ["is no loss when another package has it", "padder src", elsewhere, "inconclusive"],
 ])("a command the new version dropped %s", async (_what, lint, installed, expected) => {
   const bin = { padder: "index.js" };
   const options = { bin, after: BOTH, scripts: { lint }, installed };

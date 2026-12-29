@@ -10,8 +10,7 @@
  *
  * Never installing into, or running anything from, the working tree: lifecycle
  * scripts are never run at all — this comparison needs the package files, not a
- * compiled native module — so `FLAMA_ALLOWED_INSTALL_SCRIPTS` does not apply
- * here.
+ * compiled native module.
  *
  * Every failure comes back as a {@link TypeCompileStatus} of `unknown` with a
  * reason: there is no exception path out of here, because a check that throws
