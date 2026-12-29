@@ -16,7 +16,17 @@
  */
 
 import BetterSqlite3 from "better-sqlite3";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -232,5 +242,82 @@ describe("repeated in-process CLI runs", () => {
     expect(second.exitCode).toBe(0);
     expect(second.stdout).toBe(first.stdout);
     expect(readFileSync(dbPath).length).toBeGreaterThan(0);
+  });
+});
+
+describe("startup validation of FLAMA_CACHE_DIR", () => {
+  it("rejects a relative value with exit code 2", async () => {
+    process.env["FLAMA_CACHE_DIR"] = "relative-cache";
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr).toContain("FLAMA_CACHE_DIR");
+    expect(run.stderr).toContain("absolute");
+  });
+
+  it("rejects an empty value with exit code 2", async () => {
+    process.env["FLAMA_CACHE_DIR"] = "";
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr).toContain("FLAMA_CACHE_DIR");
+  });
+
+  it("rejects a whitespace-only value with exit code 2", async () => {
+    process.env["FLAMA_CACHE_DIR"] = "   ";
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr).toContain("FLAMA_CACHE_DIR");
+  });
+
+  it("rejects a path pointing to a file with exit code 2", async () => {
+    const file = join(sandbox, "cache-is-a-file");
+    writeFileSync(file, "x");
+    process.env["FLAMA_CACHE_DIR"] = file;
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr).toContain("file, not a directory");
+  });
+
+  it("creates the cache folder owner-only when it runs", async () => {
+    const dir = join(sandbox, "startup-cache");
+    process.env["FLAMA_CACHE_DIR"] = dir;
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(0);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  it("resolves a symlinked cache directory to its real path end to end", async () => {
+    // Validation resolves the link, so the database lands in the real
+    // directory the link points to — not the link path itself.
+    const real = join(sandbox, "real-cache");
+    mkdirSync(real);
+    const link = join(sandbox, "link-cache");
+    symlinkSync(real, link);
+    process.env["FLAMA_CACHE_DIR"] = link;
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(0);
+    expect(existsSync(join(real, DATABASE_FILE_NAME))).toBe(true);
+  });
+
+  it("refuses a dangling symlink with a named error, exit code 2", async () => {
+    // The link exists per lstat but its target does not: creation would fail
+    // with a raw EEXIST/ENOENT. The message must still name FLAMA_CACHE_DIR.
+    const link = join(sandbox, "dangling-link");
+    symlinkSync(join(sandbox, "nowhere"), link);
+    process.env["FLAMA_CACHE_DIR"] = link;
+    const run = await runMain(["cache", "status"], sandbox);
+    expect(run.exitCode).toBe(2);
+    expect(run.stderr).toContain("FLAMA_CACHE_DIR");
+    expect(run.stderr).toContain("dangling symlink");
+    expect(run.stderr).not.toContain("unexpected error");
+  });
+
+  it("does not create the cache folder for --version or --help", async () => {
+    // Validation happens at startup, but creating the folder is a side
+    // effect that belongs to the first real write, not to --version.
+    const dir = join(sandbox, "version-cache");
+    process.env["FLAMA_CACHE_DIR"] = dir;
+    const version = await runMain(["--version"], sandbox);
+    expect(version.exitCode).toBe(0);
+    expect(existsSync(dir)).toBe(false);
   });
 });

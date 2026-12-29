@@ -6,6 +6,8 @@ breaking changes.
 
 ## Unreleased
 
+- `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
+  error with exit code 2. `~` is expanded, and a folder that Flama creates is readable only by you.
 - Projects whose `tsconfig.json` links others through `references`, such as new Vite projects and
   monorepos, are type-checked: each linked project with its own options. A linked project that cannot
   be read is named, and the check is `unknown` unless another one shows a break.
