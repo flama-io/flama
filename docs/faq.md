@@ -45,7 +45,7 @@ driving the build. See [Exit codes](exit-codes.md).
 
 Only to obtain a version that is not already installed: a `GET` for the package's packument and a
 `GET` for its tarball, and nothing else. There is no telemetry, no update check and no other
-outbound traffic, and no network at all with `FLAMA_OFFLINE=1` — missing versions are then
+outbound traffic unless you ask for a [model review](cli.md#asking-a-model), and no network at all with `FLAMA_OFFLINE=1` — missing versions are then
 reported instead of downloaded. See [Security model](security-model.md#network-requests).
 
 ## What does Flama not extract?

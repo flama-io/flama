@@ -153,6 +153,10 @@ Examples:
       "--registry <url>",
       "registry to download missing versions from (default: https://registry.npmjs.org)",
     )
+    .option(
+      "--review [model]",
+      "ask a Claude model about what the checks leave open, with your own API key (default: claude-sonnet-5-6)",
+    )
     .option("--record <path>", "append the decision to a decision log for 'flama audit' to read")
     .option("--pr <number>", "pull request number this run decides about (recorded in the log)")
     .option(
@@ -199,6 +203,15 @@ review", not "this is safe". Whether that decision may merge by itself is a
 separate switch, set by a human per repository in the policy file on the base
 branch, and only ever turned off by the checks or by a wrong decision
 (docs/auto-merge.md).
+
+Asking a model
+
+  --review [model]  lets a model judge an upgrade that the checks could neither
+                   prove nor refuse. It is off unless you pass this flag, because
+                   it sends the dependency's diff and the parts of your files that
+                   use it to Anthropic, with the key in ANTHROPIC_API_KEY. Two
+                   independent reviews must both say "safe" for a merge. It never
+                   overrides a check that failed.
 
 Recording a decision
 

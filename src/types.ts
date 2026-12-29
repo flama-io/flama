@@ -832,10 +832,21 @@ export interface CheckFinding {
  * - `proven`: nothing the project runs has changed;
  * - `tested`: nothing the project uses broke, and its tests ran the changed code;
  * - `untested`: nothing the project uses broke, but its tests do not show it;
+ * - `reviewed`: the checks left it open, and a model that read the change and how it
+ *   is used here said twice that it is safe. An opinion, not a proof;
  * - `breaking`: something the project uses broke;
  * - `inconclusive`: whether something it uses broke could not be decided.
  */
-export type UpgradeVerdict = "proven" | "tested" | "untested" | "breaking" | "inconclusive";
+export type UpgradeVerdict =
+  "proven" | "tested" | "reviewed" | "untested" | "breaking" | "inconclusive";
+
+/** What a model said about an upgrade that the checks left open (`--review`). */
+export interface ModelReview {
+  readonly model: string;
+  /** `none` when no review was made, or no answer could be used. */
+  readonly verdict: "safe" | "breaks" | "unsure" | "none";
+  readonly reasons: readonly string[];
+}
 
 /** Whether a human has to look, or the pull request may merge. */
 export type MergeDecision = "merge" | "review";
@@ -867,6 +878,8 @@ export interface PackageCheckReport {
    * the packages that can.
    */
   readonly notInstallable?: string;
+  /** Set when the run was allowed to ask a model and the checks left this open. */
+  readonly review?: ModelReview;
 }
 
 /** The package ecosystems Flama can check, or is learning to. */

@@ -42,10 +42,10 @@ import { fetchPackageTarball, type ResolverOptions } from "./resolver.js";
 import { removeTempDir } from "./tarball-extract.js";
 import type { CheckResult } from "../types.js";
 
-const DOWNLOAD_TIMEOUT_MS = 60_000;
+export const DOWNLOAD_TIMEOUT_MS = 60_000;
 /** More packages than this are not downloaded to be read. */
 const MAX_PACKAGES = 800;
-const DOWNLOADS_AT_ONCE = 16;
+export const DOWNLOADS_AT_ONCE = 16;
 const REGISTRY = /^https:\/\/registry\.(npmjs\.org|yarnpkg\.com)\//;
 /** A command file has no extension. */
 const CODE = new Set([...SOURCE_EXTENSIONS, "", ".vue", ".svelte"]);
@@ -63,7 +63,7 @@ export type UnusedAnswer =
 const open = (reason: string): UnusedAnswer => ({ unused: false, reason });
 
 /** One installed package that would get this copy if it asked for it. */
-interface Dependent {
+export interface Dependent {
   readonly name: string;
   readonly version: string;
   /** Whether its manifest names the changed package. */
@@ -244,7 +244,7 @@ interface OwnUse {
 }
 
 /** The specifiers the project's own files load, or why they are not all known. */
-async function usedByProject(context: CheckContext): Promise<OwnUse | string> {
+export async function usedByProject(context: CheckContext): Promise<OwnUse | string> {
   const { change, cwd, shared } = context;
   if (isPrivateCopy(change.lockfilePath)) return { specifiers: [], compiles: false };
   const scan = await scanAppUsageForChange(cwd, change, shared);
@@ -305,11 +305,12 @@ function mentionInStyles(
 }
 
 /** Every package of the application that finds this copy, or why they are not known. */
-function packagesThatReach(
+export function packagesThatReach(
   cwd: string,
   lockfile: string | undefined,
   lockfilePath: string,
   name: string,
+  limit = MAX_PACKAGES,
 ): readonly Dependent[] | string {
   const parsed = parseLockfile(readFileSync(join(cwd, lockfile ?? "package-lock.json"), "utf8"));
   if (!parsed.ok) return "the lockfile could not be read";
@@ -329,7 +330,7 @@ function packagesThatReach(
       published: entry.resolved === undefined || REGISTRY.test(entry.resolved),
     });
   }
-  return found.size > MAX_PACKAGES
+  return found.size > limit
     ? `${String(found.size)} installed packages could load it`
     : [...found.values()];
 }
@@ -356,7 +357,7 @@ function resolvedFrom(
 }
 
 /** The specifiers a published package loads `name` by, or why they are not all known. */
-function usedByPackage(directory: string, name: string): readonly string[] | string {
+export function usedByPackage(directory: string, name: string): readonly string[] | string {
   // Published code lies in folders such as `dist`, so none is left out.
   const files = readdirSync(directory, { recursive: true, encoding: "utf8" }).filter(
     (file) => CODE.has(extname(file)) && statSync(join(directory, file)).isFile(),
@@ -380,7 +381,7 @@ function usedByPackage(directory: string, name: string): readonly string[] | str
   return [...specifiers];
 }
 
-function runsAtInstall(packageDir: string): boolean {
+export function runsAtInstall(packageDir: string): boolean {
   const scripts = readManifest(packageDir)?.["scripts"];
   const declared =
     typeof scripts === "object" &&
@@ -395,7 +396,7 @@ function runsAtInstall(packageDir: string): boolean {
  * Node's answer, and every file the manifest names for that subpath under any
  * condition: a bundler for browsers follows `browser` and `module`.
  */
-function filesBehind(
+export function filesBehind(
   specifier: string,
   name: string,
   packageDir: string,

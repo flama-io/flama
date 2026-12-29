@@ -192,6 +192,37 @@ export async function gitWorkingFiles(cwd: string): Promise<GitOutcome<readonly 
 }
 
 /**
+ * The difference between two folders below `cwd`, without the user's settings:
+ * a pager, an external diff or an attribute must not change what is shown.
+ */
+export async function gitDiffFolders(
+  cwd: string,
+  before: string,
+  after: string,
+): Promise<GitOutcome<string>> {
+  const args = ["diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color"];
+  try {
+    const { stdout } = await execFile(
+      "git",
+      [...args, "--no-renames", "--text", "--unified=6", "--", before, after],
+      {
+        cwd,
+        encoding: "utf8",
+        maxBuffer: MAX_BUFFER_BYTES,
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+      },
+    );
+    return { ok: true, value: stdout };
+  } catch (cause) {
+    // Exit code 1 says that there is a difference.
+    const { code, stdout } = cause as { code?: unknown; stdout?: unknown };
+    if (code === 1 && typeof stdout === "string" && stdout !== "")
+      return { ok: true, value: stdout };
+    return { ok: false, detail: describeFailure(cause) };
+  }
+}
+
+/**
  * Why a base ref cannot be compared against — or nothing, when it can.
  *
  * Every ecosystem asks the same question of the same repository, so the answer

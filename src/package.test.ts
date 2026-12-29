@@ -38,6 +38,7 @@ describe("package metadata", () => {
     const deps = (pkg["dependencies"] ?? {}) as Record<string, string>;
     expect(deps[pkg["name"] as string]).toBeUndefined();
     expect(Object.keys(deps).sort()).toEqual([
+      "@anthropic-ai/sdk",
       "better-sqlite3",
       "chalk",
       "cli-table3",

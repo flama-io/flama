@@ -584,6 +584,55 @@ describe("one changed package", () => {
   });
 });
 
+describe("--review", () => {
+  const open = () =>
+    reachable({
+      coverage: result("coverage", "coverage", "unknown", { evidence: "no tests to measure" }),
+    });
+  const never = {
+    model: "m",
+    ask: () => Promise.reject(new Error("asked although it must not be")),
+  };
+
+  it("is off by default", async () => {
+    const io = makeIo();
+    const run = deps([change("left-pad")], open, io, { reviewer: never });
+    expect(await runCheckCommand({ base: "main" }, run)).toBe(EXIT_REVIEW);
+    expect(io.out()).not.toContain("model review");
+  });
+
+  it("does not ask when the checks have an answer, or when something else holds the merge", async () => {
+    const failing = () => [result("app-usage", "compatibility", "fail")];
+    for (const [answers, extra] of [
+      [allPass, {}],
+      [failing, {}],
+      [
+        open,
+        {
+          checkContents: async () => ({
+            ...IN_POLICY_CONTENTS,
+            result: result("pr-contents", "pr-contents", "fail"),
+          }),
+        },
+      ],
+    ] as const) {
+      const io = makeIo();
+      const run = deps([change("left-pad")], () => answers(), io, { reviewer: never, ...extra });
+      await runCheckCommand({ base: "main", review: true }, run);
+      expect(io.out()).not.toContain("model review");
+    }
+  });
+
+  it("leaves the question open when no review can be made, and says why", async () => {
+    const io = makeIo();
+    const added = change("left-pad", { fromVersion: undefined, kind: "added" });
+    const run = deps([added], open, io, { reviewer: never });
+    expect(await runCheckCommand({ base: "main", review: true }, run)).toBe(EXIT_REVIEW);
+    expect(io.out()).toContain("? model review by m: no answer");
+    expect(io.out()).toContain("there are no two versions to compare");
+  });
+});
+
 describe("a pull request with several changed packages", () => {
   it("checks each package and takes the worst verdict for the pull request", async () => {
     const io = makeIo();

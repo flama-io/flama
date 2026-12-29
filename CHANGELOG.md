@@ -6,6 +6,10 @@ breaking changes.
 
 ## Unreleased
 
+- `flama check --review` asks a Claude model about an upgrade that the checks can neither prove nor
+  refuse, with your own API key. Two reviews must both say it is safe; the verdict is then `reviewed` and
+  the run exits `0`. It is off by default, because it sends the dependency's diff and your code that uses
+  it to Anthropic. See [Asking a model](docs/cli.md#asking-a-model).
 - An npm upgrade that changes no file your project uses is `proven`, without entry points, an install or
   tests. Flama reads your imports and the packages that depend on the upgraded one, and follows them into
   both versions.
