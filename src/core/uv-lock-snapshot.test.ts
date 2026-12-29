@@ -16,7 +16,7 @@ import { normalizeName, toSnapshot } from "./uv-lock-snapshot.js";
 function read(overrides: Partial<UvPackageFacts> & { readonly name: string }): UvPackageFacts {
   return {
     version: "1.0.0",
-    source: { kind: "registry", url: "https://pypi.org/simple", ref: undefined },
+    source: { kind: "registry", url: "https://pypi.org/simple", ref: undefined, commit: undefined },
     artifact: undefined,
     resolutionMarkers: [],
     dependencies: [],
@@ -44,7 +44,7 @@ function facts(
       read({
         name: "probe",
         version: "0.1.0",
-        source: { kind: "virtual", url: ".", ref: undefined },
+        source: { kind: "virtual", url: ".", ref: undefined, commit: undefined },
         dependencies: direct,
       }),
       ...packages,
@@ -109,7 +109,7 @@ describe("toSnapshot", () => {
       packages: [
         read({
           name: "probe",
-          source: { kind: "virtual", url: ".", ref: undefined },
+          source: { kind: "virtual", url: ".", ref: undefined, commit: undefined },
           devDependencies: { dev: [{ name: "pytest" }] },
         }),
         read({ name: "pytest", version: "9.2.0" }),
@@ -141,19 +141,28 @@ describe("toSnapshot", () => {
     expect(new Set(snapshot.entries.keys()).size).toBe(3);
   });
 
-  it("names a package that came from git as having no version to publish", () => {
+  it("names a package that came from git by the commit it resolved to", () => {
+    // uv writes the repository, the revision asked for and the commit it resolved
+    // to inside one address; the snapshot holds all three apart, so a moved commit
+    // is visible even when the version and the branch look steady.
     const snapshot = toSnapshot(
       facts([
         read({
           name: "internal-tool",
-          source: { kind: "git", url: "https://github.com/example/tool.git", ref: "8f1c0de" },
+          source: {
+            kind: "git",
+            url: "https://github.com/example/tool.git",
+            ref: "main",
+            commit: "8f1c0de4a2f47d5b1d5e0f0a2b3c4d5e6f708192",
+          },
         }),
       ]),
     );
 
     const held = [...(snapshot.byName.get("internal-tool") ?? [])][0];
     expect(held?.published).toBe(false);
-    expect(held?.ref).toBe("8f1c0de");
+    expect(held?.ref).toBe("main");
+    expect(held?.commit).toBe("8f1c0de4a2f47d5b1d5e0f0a2b3c4d5e6f708192");
   });
 
   it("holds a workspace that has no package of its own, starting at its members", () => {
@@ -166,12 +175,12 @@ describe("toSnapshot", () => {
       packages: [
         read({
           name: "probe-app",
-          source: { kind: "virtual", url: "packages/app", ref: undefined },
+          source: { kind: "virtual", url: "packages/app", ref: undefined, commit: undefined },
           dependencies: [{ name: "probe-lib" }, { name: "requests" }],
         }),
         read({
           name: "probe-lib",
-          source: { kind: "editable", url: "packages/lib", ref: undefined },
+          source: { kind: "editable", url: "packages/lib", ref: undefined, commit: undefined },
         }),
         read({ name: "requests", version: "2.34.2", dependencies: [{ name: "urllib3" }] }),
         read({ name: "urllib3", version: "2.8.1" }),
@@ -195,7 +204,7 @@ describe("toSnapshot", () => {
         read({
           name: "probe",
           version: "0.1.0",
-          source: { kind: "virtual", url: ".", ref: undefined },
+          source: { kind: "virtual", url: ".", ref: undefined, commit: undefined },
           dependencies: [{ name: "pytest" }],
         }),
         read({ name: "pytest", version: "9.2.0" }),
@@ -241,7 +250,7 @@ describe("diffUvLocks", () => {
       read({
         name: "probe-lib",
         version,
-        source: { kind: "editable", url: "packages/lib", ref: undefined },
+        source: { kind: "editable", url: "packages/lib", ref: undefined, commit: undefined },
       });
     const held = [read({ name: "requests", version: "2.34.2" }), changed("0.1.0")];
 
@@ -339,5 +348,31 @@ describe("diffUvLocks", () => {
 
     const [change] = diff([before], [after]);
     expect(change).toMatchObject({ kind: "changed", integrityChanged: true });
+  });
+
+  it("says the commit moved when a git package stayed at the same version", () => {
+    // The branch is the same and so is the version, and nothing in a requirement
+    // file says what changed — but the code that gets built did.
+    const at = (commit: string, ref: string | undefined = undefined) =>
+      read({
+        name: "internal-tool",
+        source: {
+          kind: "git",
+          url: "https://github.com/example/tool",
+          ref,
+          commit,
+        },
+      });
+
+    const [change] = diff([at("8f1c0de")], [at("6c64410")]);
+    expect(change).toMatchObject({ kind: "changed", revisionMoved: true });
+
+    // A tag the requirement asked for moving is the same change: what the tag now
+    // points at is the package the build gets.
+    const [tagMoved] = diff([at("8f1c0de", "main")], [at("8f1c0de", "next")]);
+    expect(tagMoved).toMatchObject({ kind: "changed", revisionMoved: true });
+
+    // One side or the other held still is no change at all.
+    expect(diff([at("8f1c0de", "main")], [at("8f1c0de", "main")])).toEqual([]);
   });
 });

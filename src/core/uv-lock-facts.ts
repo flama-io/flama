@@ -33,8 +33,10 @@ export interface UvPackageFacts {
   readonly source: {
     readonly kind: UvSourceKind;
     readonly url: string | undefined;
-    /** A git `rev`, `tag`, `branch` or `commit`, when there is one. */
+    /** The revision the requirement asked for: a git `rev`, `tag` or `branch`. */
     readonly ref: string | undefined;
+    /** The commit uv resolved it to, which is what a build will actually get. */
+    readonly commit: string | undefined;
   };
   /** The source distribution it resolved to: a fingerprint for the same version. */
   readonly artifact: { readonly url: string; readonly hash: string | undefined } | undefined;
@@ -140,6 +142,7 @@ function readSource(value: unknown):
       readonly kind: UvSourceKind;
       readonly url: string | undefined;
       readonly ref: string | undefined;
+      readonly commit: string | undefined;
     }
   | undefined {
   if (value === null || typeof value !== "object") return undefined;
@@ -148,12 +151,15 @@ function readSource(value: unknown):
   if (typeof kind !== "string" || !SOURCE_KINDS.includes(kind)) return undefined;
   const url = source["url"];
   const ref = source["ref"];
+  const commit = source["commit"];
   if (url !== null && url !== undefined && typeof url !== "string") return undefined;
   if (ref !== null && ref !== undefined && typeof ref !== "string") return undefined;
+  if (commit !== null && commit !== undefined && typeof commit !== "string") return undefined;
   return {
     kind: kind as UvSourceKind,
     url: typeof url === "string" ? url : undefined,
     ref: typeof ref === "string" ? ref : undefined,
+    commit: typeof commit === "string" ? commit : undefined,
   };
 }
 

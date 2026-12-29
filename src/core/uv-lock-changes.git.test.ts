@@ -28,6 +28,17 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { PackageChange } from "./lockfile-diff.js";
 import { detectUvLockChanges } from "./uv-lock-changes.js";
+import {
+  FIRST_COMMIT,
+  NEXT_COMMIT,
+  withDirectoryPackage,
+  withGitPackage,
+  withPackage,
+  withResolutions,
+  withTaggedGitPackage,
+  withVersion,
+  withoutPackage,
+} from "./uv-lock-test-helper.js";
 
 /** The lockfile `uv lock` wrote, and the manifest it resolved. */
 const FIXTURE = resolve(import.meta.dirname, "../../tests/fixtures/python/uv-lock");
@@ -257,7 +268,43 @@ describe("detectUvLockChanges, on a lockfile uv really wrote", () => {
     // The reason says which package and where it came from, so a reader knows what
     // to fix instead of being told the whole file cannot be read.
     expect(result.message).toContain(
-      "internal-tool comes from git at https://github.com/example/internal-tool.git@8f1c0de",
+      `internal-tool comes from git at https://github.com/example/internal-tool@${FIRST_COMMIT}`,
+    );
+  });
+
+  it("is not clean when a git package moved to another commit at the same version", async () => {
+    // `main` moved under the project: the version in the file is the same, and so
+    // is everything else about the entry, but the code the build gets is not the
+    // code it got yesterday. A reader has to be told the file was not settled.
+    const dir = freshDir("git-commit-moved");
+    const baseRef = repository(dir, withGitPackage(BASE_LOCK, FIRST_COMMIT));
+    writeFileSync(join(dir, "uv.lock"), withGitPackage(BASE_LOCK, NEXT_COMMIT), "utf8");
+
+    const result = await detectUvLockChanges({ baseRef, cwd: dir });
+
+    // The package was already there and stayed there: the only thing that moved is
+    // the commit, so a file reported clean would be reporting the wrong thing. And
+    // the reason names the commit the file holds now, not the one it held before.
+    expect(result.outcome).toBe("inconclusive");
+    if (result.outcome !== "inconclusive") return;
+    expect(result.message).toContain(
+      `internal-tool comes from git at https://github.com/example/internal-tool@${NEXT_COMMIT}`,
+    );
+  });
+
+  it("is not clean when a git package asked for by tag resolved to another commit", async () => {
+    // The second shape uv writes: `?rev=` names what was asked for and `#` what it
+    // resolved to. Both sides ask for the same tag, so only the commits differ.
+    const dir = freshDir("git-tag-moved");
+    const baseRef = repository(dir, withTaggedGitPackage(BASE_LOCK, FIRST_COMMIT));
+    writeFileSync(join(dir, "uv.lock"), withTaggedGitPackage(BASE_LOCK, NEXT_COMMIT), "utf8");
+
+    const result = await detectUvLockChanges({ baseRef, cwd: dir });
+
+    expect(result.outcome).toBe("inconclusive");
+    if (result.outcome !== "inconclusive") return;
+    expect(result.message).toContain(
+      `internal-tool comes from git at https://github.com/example/internal-tool.git@${NEXT_COMMIT}`,
     );
   });
 
@@ -402,126 +449,4 @@ print(json.dumps([versions(sys.argv[1]), versions(sys.argv[2])]))
     else if (from !== to) expected.push(`${name} changed ${from} ${to}`);
   }
   return expected;
-}
-
-// --- small edits of the real lockfile -----------------------------------------
-//
-// A resolution against a second set of packages is not reproducible offline, so
-// the head sides are made by editing the file uv wrote rather than by resolving
-// again. uv writes one `[[package]]` table per entry and nothing between them, so
-// a table can be bumped, added or dropped as text and the file stays what uv
-// would write for that set of packages.
-
-/** The `[[package]]` tables of a lockfile, split the way uv wrote them. */
-function tables(lock: string): { readonly prefix: string; readonly entries: string[] } {
-  const at = lock.indexOf("[[package]]");
-  const entries = lock
-    .slice(at)
-    .split(/(?=\[\[package\]\])/u)
-    .filter((part) => part !== "");
-  return { prefix: lock.slice(0, at), entries: entries as string[] };
-}
-
-function isNamed(entry: string, name: string): boolean {
-  return entry.startsWith(`[[package]]\nname = "${name}"\n`);
-}
-
-/** The lockfile again, with `entries` in place of its tables. */
-function rebuild(prefix: string, entries: readonly string[]): string {
-  return prefix + entries.join("");
-}
-
-/** A version bumped in the table of `name`, and nothing else touched. */
-function withVersion(lock: string, name: string, version: string): string {
-  const { prefix, entries } = tables(lock);
-  const at = entries.findIndex((entry) => isNamed(entry, name));
-  if (at === -1) throw new Error(`the fixture holds no package called ${name}`);
-  entries[at] = entries[at]!.replace(/^version = "[^"]*"/mu, `version = "${version}"`);
-  return rebuild(prefix, entries);
-}
-
-/** A registry package the project depends on, written the way uv would write it. */
-function withPackage(lock: string, name: string, version: string): string {
-  const { prefix, entries } = tables(lock);
-  const table =
-    `[[package]]\n` +
-    `name = "${name}"\n` +
-    `version = "${version}"\n` +
-    `source = { registry = "https://pypi.org/simple" }\n` +
-    `sdist = { url = "https://files.pythonhosted.org/packages/${name}/${name}-${version}.tar.gz", hash = "sha256:0000" }\n` +
-    `wheels = [\n` +
-    `    { url = "https://files.pythonhosted.org/packages/${name}/${name}-${version}-py3-none-any.whl", hash = "sha256:1111" },\n` +
-    `]\n\n`;
-  return rebuild(prefix, [...projectDependsOn(entries, name), table]);
-}
-
-/** A package the lockfile holds, taken away again — the other half of `withPackage`. */
-function withoutPackage(lock: string, name: string): string {
-  const { prefix, entries } = tables(lock);
-  return rebuild(
-    prefix,
-    entries.filter((entry) => !isNamed(entry, name)),
-  );
-}
-
-/** A package held in a folder next to the project, which uv resolves from that folder. */
-function withDirectoryPackage(lock: string): string {
-  const { prefix, entries } = tables(lock);
-  const table =
-    `[[package]]\n` +
-    `name = "vendor-tool"\n` +
-    `version = "0.1.0"\n` +
-    `source = { directory = "vendor/vendor-tool" }\n\n`;
-  return rebuild(prefix, [...projectDependsOn(entries, "vendor-tool"), table]);
-}
-
-/**
- * A package held twice, once per Python, and the markers holding each entry for.
- *
- * This is the shape uv writes when a dependency is a backport on some Pythons and
- * not needed on others: two `[[package]]` tables for one name, each with
- * `resolution-markers`, and the depending package naming the marker for each.
- */
-function withResolutions(lock: string, newer: string = "1.2.2", older: string = "1.2.0"): string {
-  const { prefix, entries } = tables(lock);
-  const at = entries.findIndex((entry) => isNamed(entry, "pytest"));
-  entries[at] = entries[at]!.replace(
-    "dependencies = [\n",
-    "dependencies = [\n" +
-      `    { name = "exceptiongroup", marker = "python_full_version < '3.11'" },\n` +
-      `    { name = "exceptiongroup", marker = "python_full_version >= '3.11'" },\n`,
-  );
-  const backport = (version: string, marker: string): string =>
-    `[[package]]\n` +
-    `name = "exceptiongroup"\n` +
-    `version = "${version}"\n` +
-    `source = { registry = "https://pypi.org/simple" }\n` +
-    `resolution-markers = [\n    "${marker}",\n]\n` +
-    `sdist = { url = "https://files.pythonhosted.org/packages/e/exceptiongroup-${version}.tar.gz", hash = "sha256:2222" }\n\n`;
-  return rebuild(prefix, [
-    ...entries,
-    backport(newer, "python_full_version >= '3.11'"),
-    backport(older, "python_full_version < '3.11'"),
-  ]);
-}
-
-/** A package that came from git, which has no version on PyPI to check. */
-function withGitPackage(lock: string): string {
-  const { prefix, entries } = tables(lock);
-  const table =
-    `[[package]]\n` +
-    `name = "internal-tool"\n` +
-    `version = "0.1.0"\n` +
-    `source = { git = "https://github.com/example/internal-tool.git", rev = "8f1c0de" }\n` +
-    `dependencies = [\n    { name = "urllib3" },\n]\n\n`;
-  return rebuild(prefix, [...projectDependsOn(entries, "internal-tool"), table]);
-}
-
-/** Adds a dependency edge to the project's own table, so a new package is reached from it. */
-function projectDependsOn(entries: readonly string[], name: string): string[] {
-  return entries.map((entry) =>
-    entry.includes("[package.metadata]")
-      ? entry.replace(/^dependencies = \[$/mu, `dependencies = [\n    { name = "${name}" },`)
-      : entry,
-  );
 }

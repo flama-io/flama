@@ -42,8 +42,8 @@ describe("the Python ecosystem", () => {
     expect(ecosystemFor("uv.lock").id).toBe("python");
   });
 
-  it("stays second, so that nothing about npm changes", () => {
-    expect(ECOSYSTEMS.map((ecosystem) => ecosystem.id)).toEqual(["npm", "python"]);
+  it("stays last, so that nothing about npm or pnpm changes", () => {
+    expect(ECOSYSTEMS.map((ecosystem) => ecosystem.id)).toEqual(["npm", "pnpm", "python"]);
   });
 
   it("reports every check as unknown rather than leaving it out", async () => {

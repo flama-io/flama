@@ -19,6 +19,11 @@
  *   (`resolution-markers = [...]`), so the same name can appear twice at two
  *   versions, each for a different slice of Python versions or platforms.
  *
+ * Neither pair says what a package was *pinned* to, though: a branch dependency
+ * keeps the same name, the same repository and the same version when its commit
+ * moves under it. So the pinned revision is compared as well — a moved commit is a
+ * change, reported the way a moved hash is.
+ *
  * Before either pairing runs, the entries whose bytes did not move are paired up:
  * a version and a hash are the package, and the marker text around them is uv
  * rewriting the file rather than the pull request changing a dependency.
@@ -36,8 +41,10 @@ export interface UvLockSource {
   readonly kind: string;
   /** Where it lives, when the lockfile says. */
   readonly url: string | undefined;
-  /** The git `rev`, `tag`, `branch` or `commit` uv recorded. */
+  /** The revision the requirement asked for, when the source is a git one. */
   readonly ref: string | undefined;
+  /** The commit uv resolved it to: what the build will actually get. */
+  readonly commit: string | undefined;
 }
 
 /** One package instance that the pull request changed. */
@@ -59,6 +66,8 @@ export interface UvLockChange {
   readonly toVersion: string | undefined;
   /** True when the version held still but the pinned bytes moved. */
   readonly integrityChanged: boolean;
+  /** True when the instance is pinned to a commit that is not the one it was. */
+  readonly revisionMoved: boolean;
 }
 
 /**
@@ -88,6 +97,7 @@ function contentOf(entry: UvLockEntry): string {
     entry.sourceKind,
     entry.sourceUrl ?? "",
     entry.ref ?? "",
+    entry.commit ?? "",
     entry.version,
     entry.artifactHash ?? "",
   ].join("\u0000");
@@ -101,11 +111,17 @@ function describe(entry: UvLockEntry, kind: UvLockChangeKind): UvLockChange {
     role: entry.role,
     scope: entry.scope,
     published: entry.published,
-    source: { kind: entry.sourceKind, url: entry.sourceUrl, ref: entry.ref },
+    source: {
+      kind: entry.sourceKind,
+      url: entry.sourceUrl,
+      ref: entry.ref,
+      commit: entry.commit,
+    },
     markers: entry.markers,
     fromVersion: kind === "added" ? undefined : entry.version,
     toVersion: kind === "removed" ? undefined : entry.version,
     integrityChanged: false,
+    revisionMoved: false,
   };
 }
 
@@ -119,7 +135,7 @@ function keyOf(side: "before" | "after", entry: UvLockEntry): string {
  * Pairing runs in three steps, most careful first:
  *
  * 1. **identity and resolution** — the same name, source and markers on both sides
- *    is the same instance, and its version and bytes are compared.
+ *    is the same instance, and its version, bytes and pinned revision are compared.
  * 2. **content** — what is left, paired by name, source, version and bytes. Only
  *    the marker text moved, which is a lockfile rewrite rather than a change.
  * 3. **what is left is a change** — an instance with nothing left to pair with was
@@ -194,8 +210,7 @@ function groupBy(
  * them in order says "changed". A source such as a git repository can hold
  * several at once, though — two branches resolved in the same file — and there the
  * version says which is which, so the versions that match are paired first and
- * whatever is left over is paired in order. Pairing a git package that stayed put
- * with a commit that moved would report a change the pull request never made.
+ * whatever is left over is paired in order.
  */
 function pairBySlot(
   beforeEntries: readonly UvLockEntry[],
@@ -213,6 +228,10 @@ function pairBySlot(
     } else if (beforeEntry.artifactHash !== afterEntry.artifactHash) {
       // Same version, different bytes: a re-release, a yank, another registry.
       changes.push({ ...describe(afterEntry, "changed"), integrityChanged: true });
+    } else if (beforeEntry.ref !== afterEntry.ref || beforeEntry.commit !== afterEntry.commit) {
+      // Same version, another commit of the repository: `main` moved, or a tag was
+      // re-pointed. The version says nothing here, so the revision does.
+      changes.push({ ...describe(afterEntry, "changed"), revisionMoved: true });
     }
   };
   for (const beforeEntry of beforeEntries) {

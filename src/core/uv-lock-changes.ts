@@ -143,10 +143,13 @@ async function blockersFor(
   if (offIndex.length > 0) {
     const sources: Record<string, OffIndexSource> = {};
     for (const change of offIndex) {
+      // The commit is named ahead of the branch or tag it was asked for: it is the
+      // one thing that says what this instance is.
+      const pin = change.source.commit ?? change.source.ref;
       sources[change.name] = {
         kind: change.source.kind,
         ...(change.source.url === undefined ? {} : { url: change.source.url }),
-        ...(change.source.ref === undefined ? {} : { ref: change.source.ref }),
+        ...(pin === undefined ? {} : { ref: pin }),
       };
     }
     blockers.push({

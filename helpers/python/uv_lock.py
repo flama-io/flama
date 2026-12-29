@@ -90,7 +90,11 @@ def package(entry):
 
 
 def source(value, name):
-    """Where a package came from: which table of `source`, and its value."""
+    """Where a package came from: which table of `source`, and its value.
+
+    A git address is split, so that the commit a package was resolved to comes
+    over beside the repository it came from: see `git_address`.
+    """
     if not isinstance(value, dict):
         raise ValueError("its package %s has no source, so its origin is unknown" % name)
     kinds = [kind for kind in SOURCES if kind in value]
@@ -100,12 +104,41 @@ def source(value, name):
             % (name, describe(len(kinds)))
         )
     kind = kinds[0]
-    revision = None
-    for key in ("rev", "tag", "branch", "commit"):
-        if value.get(key) is not None:
-            revision = text(value.get(key))
-            break
-    return {"kind": kind, "url": text(value.get(kind)), "ref": revision}
+    address = text(value.get(kind))
+    if kind == "git" and address is not None:
+        repository, ref, commit = git_address(address, value)
+        return {"kind": kind, "url": repository, "ref": ref, "commit": commit}
+    return {"kind": kind, "url": address, "ref": None, "commit": None}
+
+
+def git_address(address, value):
+    """A git address split into the three things in it, which move apart.
+
+        https://github.com/example/tool.git
+        https://github.com/example/tool.git?rev=main
+        https://github.com/example/tool.git#8f1c0de
+        https://github.com/example/tool.git?rev=6c64410#6c64410
+
+    The repository is what the requirement named, `ref` the branch or tag it asked
+    for, and `commit` the one uv resolved it to — the only part that says what a
+    build will get. None of the three is a key of the table: uv writes all of them
+    inside the one address, so a reader that takes the address whole sees a package
+    whose repository never changed when its commit did, and reports no change.
+    A `rev`, `tag` or `branch` key beside the address is read too, being the same
+    thing written where uv used to write it.
+
+    :param address: The `git` value of a `source` table.
+    :param value: That table, for the keys written beside the address.
+    :returns: The repository, and the ref and commit found in the address.
+    """
+    head, _, fragment = address.partition("#")
+    repository, _, query = head.partition("?")
+    asked = dict(part.split("=", 1) for part in query.split("&") if "=" in part)
+    for key in ("rev", "tag", "branch"):
+        ref = asked.get(key) or text(value.get(key))
+        if ref:
+            return repository, ref, fragment or None
+    return repository, None, fragment or None
 
 
 def artifact(value):

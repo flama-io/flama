@@ -29,8 +29,10 @@ export interface UvLockEntry {
   readonly version: string | undefined;
   readonly sourceKind: string;
   readonly sourceUrl: string | undefined;
-  /** A git `rev`, `tag`, `branch` or `commit`, when the source is a git one. */
+  /** The revision the requirement asked for, when the source is a git one. */
   readonly ref: string | undefined;
+  /** The commit uv resolved a git source to: what the build actually gets. */
+  readonly commit: string | undefined;
   readonly artifactHash: string | undefined;
   readonly markers: readonly string[];
   /** True when it comes from PyPI, so a published version exists to compare. */
@@ -167,6 +169,7 @@ function toEntry(read: UvPackageFacts): UvLockEntry {
     sourceKind: kind,
     sourceUrl: read.source.url,
     ref: read.source.ref,
+    commit: read.source.commit,
     artifactHash: read.artifact?.hash,
     markers,
     published: kind === "registry",
@@ -215,7 +218,9 @@ function identityOf(
   held: UvPackageFacts,
 ): string {
   const where = markers.length > 0 ? ` [${markers.join(", ")}]` : "";
-  const points = held.source.ref ?? held.artifact?.hash ?? "";
+  // The commit a git package was resolved to, ahead of the revision asked for:
+  // two entries differing only in that commit are two different packages.
+  const points = held.source.commit ?? held.source.ref ?? held.artifact?.hash ?? "";
   return `${normalizeName(name)}@${version ?? "no version"} (${kind})${where} ${points}`;
 }
 
