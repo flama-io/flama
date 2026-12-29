@@ -6,6 +6,9 @@ breaking changes.
 
 ## Unreleased
 
+- Fixed a false "merge": when a pull request also changes a lockfile in another folder, such as
+  `docs/package-lock.json`, the run asks for a review and names it. Only the compared lockfile was read,
+  and the other one passed because it has the same name.
 - An upgrade whose two versions contain the same code is `proven`, without entry points, an install or
   tests. Many small releases only change a version number, comments or a readme.
 - `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
