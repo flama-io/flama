@@ -9,6 +9,8 @@ breaking changes.
 - A first step for Python: `flama check` lists the packages that a pull request changes in `uv.lock`,
   without installing anything. `app-usage` and `api-surface` can compare two versions from their source,
   but Flama cannot download Python packages yet, so every package is still `inconclusive`.
+- An upgrade whose two versions contain the same code is `proven`, without entry points, an install or
+  tests. Many small releases only change a version number, comments or a readme.
 - `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
   error with exit code 2. `~` is expanded, and a folder that Flama creates is readable only by you.
 - Projects whose `tsconfig.json` links others through `references`, such as new Vite projects and
@@ -19,6 +21,9 @@ breaking changes.
   Interfaces that such a namespace lists are now compared too.
 - Fixed a false `breaking`: a function that became a constant holding the same function, as in
   `@vitejs/plugin-react` 6.4.0, is compared by how it is called.
+- Fixed a false `breaking`: when a package gives the same file a second public path, as `minimatch`
+  11.0.30 does with `./raw`, its exports are no longer reported as gone from the first one. A second
+  path that disappears is now reported.
 - Installing the copies of a pull request no longer starts a program that its `.npmrc` names as `git`.
   `--ignore-scripts` does not cover that.
 - Groundwork for Python and .NET: Flama can ask a small helper, written in the language it reads, for

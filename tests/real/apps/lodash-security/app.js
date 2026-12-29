@@ -1,8 +1,7 @@
-// The sample app: merges user settings. 4.17.21 is the security fix for
-// CVE-2020-8203 / GHSA-p6mc-m468-83gg (prototype pollution through
-// `_.mergeWith`), and it changes no export.
+// The sample app: cleans up what a user typed. 4.17.21 replaced the regular
+// expression behind `_.trim` (CVE-2020-28500), and it changes no export.
 const lodash = require("lodash");
 
-module.exports = function settings(defaults, incoming) {
-  return lodash.mergeWith({}, defaults, incoming, undefined);
+module.exports = function name(typed) {
+  return lodash.trim(typed);
 };

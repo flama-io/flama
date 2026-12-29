@@ -688,6 +688,23 @@ describe("extractApiSurface: entry points, @types fallback and dependency types"
     ]);
   });
 
+  it.each([
+    ["types", { types: "./index.d.ts" }, "index.d.ts", "export declare function match(): void;"],
+    ["JavaScript", "./index.js", "index.js", "exports.match = function match() {};"],
+  ])("reads two subpaths that share a file with %s", async (_, target, file, contents) => {
+    const surface = await extractFiles({
+      "pkg/package.json": JSON.stringify({
+        name: "alias-pkg",
+        version: "1.0.0",
+        exports: { "./raw": target, ".": target },
+      }),
+      [`pkg/${file}`]: contents,
+    });
+
+    expect(surface.entryPoints.map((entry) => entry.subpath).sort()).toEqual([".", "./raw"]);
+    expect(surface.exports.map((api) => api.name).sort()).toEqual(["./raw:match", "match"]);
+  });
+
   it("resolves a directory entry point through its own manifest", async () => {
     const surface = await extractFiles({
       "pkg/package.json": JSON.stringify({ name: "dir-pkg", version: "1.0.0", main: "source" }),

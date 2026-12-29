@@ -327,6 +327,18 @@ answers `unknown` and names the line: a computed `require`, `eval`, a child proc
 a native addon, a changed package with an install script or one that looks up its
 own directory at runtime. Real applications often contain one of these.
 
+Before any of that, Flama compares the two published versions of the package. When they contain the
+same code, nothing your project runs can behave differently, so the check passes without knowing your
+project: no entry points, no install, no tests, and with pnpm too. The package is then `proven`,
+whatever the other checks could not find out. Only these may differ:
+
+- comments and formatting in scripts and type declarations, except comments that tools act on;
+- the readme, changelog and license, source maps, and fields of `package.json` that only describe it;
+- the versions it asks its dependencies for. The lockfile decides those, and each has its own answer.
+
+A package that runs a script when it is installed, or whose code may read its own `package.json`, does
+not count: its behaviour can depend on the version number alone.
+
 ## Build output
 
 This check looks for the other proof: that what you deploy is
