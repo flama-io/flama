@@ -351,6 +351,13 @@ whatever the other checks could not find out. Only these may differ:
 A package that runs a script when it is installed, or whose code may read its own `package.json`, does
 not count: its behaviour can depend on the version number alone.
 
+When the code did change, Flama looks at who uses it. It reads your project's imports of the package and
+the published code of the installed packages that depend on it, and follows them into both versions. When
+none of the files they reach changed, or nothing loads the package at all, the upgrade is `proven` too,
+again without an install. The question stays open when something names the package outside an import, such
+as a config file or a style sheet, when a package that uses it is not in the npm registry, or when a file
+on the way loads others by a computed name. This works for npm projects.
+
 ## Build output
 
 This check looks for the other proof: that what you deploy is

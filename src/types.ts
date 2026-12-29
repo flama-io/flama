@@ -683,6 +683,11 @@ export interface CheckResult {
    */
   readonly sameCode?: boolean;
   /**
+   * For a passing `reachability` check: neither the project nor a package it
+   * installs loads a file that changed. As complete a proof as `sameCode`.
+   */
+  readonly unused?: boolean;
+  /**
    * For a passing `app-usage` check: `false` when no file of the project imports
    * the package. What it exports is then a matter for the packages that use it.
    */

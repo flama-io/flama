@@ -45,6 +45,8 @@ export interface LockfileEntry {
    * by name or one something else pulled in.
    */
   readonly dependencies: ReadonlySet<string>;
+  /** Packages it expects its user to install. */
+  readonly peers?: ReadonlySet<string>;
   /** The commands the package installs in `node_modules/.bin`. */
   readonly commands: ReadonlySet<string>;
   /** npm's `os` and `cpu` fields, as written. */
@@ -135,10 +137,16 @@ function readEntry(value: unknown): LockfileEntry | undefined {
     dev: raw["dev"] === true,
     optional: raw["optional"] === true,
     dependencies: readDependencyKeys(raw),
+    peers: new Set(keysOf(raw["peerDependencies"])),
     commands: readCommands(raw["bin"]),
     os: raw["os"],
     cpu: raw["cpu"],
   };
+}
+
+/** The keys of a map, or none when it is something else. */
+function keysOf(value: unknown): readonly string[] {
+  return typeof value === "object" && value !== null ? Object.keys(value) : [];
 }
 
 /** npm always writes `bin` to a lockfile as a map from command to file. */

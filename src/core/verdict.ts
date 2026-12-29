@@ -278,10 +278,11 @@ export function checkExitCode(verdict: CheckVerdict): number {
 /**
  * Whether the checks prove that nothing the application runs has changed.
  *
- * Three proofs exist, and each one is complete:
+ * Three kinds of proof exist, and each one is complete:
  *
- * - both versions contain the **same code** (`sameCode`). There is nothing left
- *   for another check to find, so no unknown weakens it;
+ * - both versions contain the **same code** (`sameCode`), or nothing here loads a
+ *   file that changed (`unused`). There is nothing left for another check to
+ *   find, so no unknown weakens it;
  * - the **build output** was rebuilt, is identical, and loads nothing changed at
  *   runtime (`standalone`). What the sources can reach no longer matters then,
  *   so neither an `unknown` nor a `differs` from reachability weakens it;
@@ -293,7 +294,12 @@ function isProven(results: readonly CheckResult[], codeUnknown: readonly CheckRe
   const answers = (category: CheckCategory, status: CheckStatus): boolean =>
     results.some((result) => result.category === category && result.status === status);
 
-  if (results.some(({ status, sameCode }) => status === "pass" && sameCode === true)) return true;
+  if (
+    results.some(
+      ({ status, sameCode, unused }) => status === "pass" && (sameCode === true || unused === true),
+    )
+  )
+    return true;
 
   const sameOutput = results.some(
     (result) =>

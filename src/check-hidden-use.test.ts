@@ -96,7 +96,7 @@ async function verdictOn(options: {
 }
 
 it("still passes a project that has nothing to do with the package", async () => {
-  expect(await verdictOn({})).toBe("untested");
+  expect(await verdictOn({})).toBe("proven");
 });
 
 it("is breaking when the project imports what is gone", async () => {
@@ -117,7 +117,7 @@ it.each<[string, Files]>([
   ["a list of licences", { THIRD_PARTY_NOTICES: "left-pad, MIT\n" }],
   ["a version pin", { "tools/package.json": '{ "overrides": { "left-pad": "1.1.0" } }' }],
 ])("does not take %s for a use", async (_what, project) => {
-  expect(await verdictOn({ project })).toBe("untested");
+  expect(await verdictOn({ project })).toBe("proven");
 });
 
 it("does not pass a removed export that an installed package may use", async () => {
@@ -148,7 +148,7 @@ const elsewhere = { "node_modules/other": { version: "1.0.0", bin: { padder: "cl
 
 it.each<[string, string, object, string]>([
   ["breaks a script that runs it", "padder src", {}, "breaking"],
-  ["is no matter to a script that does not", "eslint src", {}, "untested"],
+  ["is no matter to a script that does not", "eslint src", {}, "proven"],
   ["is no loss when another package has it", "padder src", elsewhere, "untested"],
 ])("a command the new version dropped %s", async (_what, lint, installed, expected) => {
   const bin = { padder: "index.js" };
