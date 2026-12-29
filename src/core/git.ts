@@ -21,6 +21,8 @@
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
 
+import type { LockfileBlocker } from "./lockfile-blockers.js";
+
 const execFile = promisify(execFileCallback);
 
 /** Lockfile diffing lists every changed file; a large lockfile churn is big. */
@@ -187,6 +189,39 @@ export async function gitWorkingFiles(cwd: string): Promise<GitOutcome<readonly 
   return result.ok
     ? { ok: true, value: [...new Set(splitNul(result.value))] }
     : { ok: false, detail: result.detail };
+}
+
+/**
+ * Why a base ref cannot be compared against — or nothing, when it can.
+ *
+ * Every ecosystem asks the same question of the same repository, so the answer
+ * is written once: a ref git will not accept as a revision, a ref a shallow clone
+ * does not contain, or a ref that resolves to no commit at all.
+ */
+export async function baseRefBlocker(
+  ref: string,
+  root: string,
+): Promise<LockfileBlocker | undefined> {
+  if (!isSafeRef(ref)) {
+    return {
+      kind: "base-ref-unavailable",
+      ref,
+      detail: "not a usable git revision",
+      shallow: false,
+    };
+  }
+  if (await gitRefExists(ref, root)) {
+    return undefined;
+  }
+  const shallow = await gitIsShallow(root);
+  return {
+    kind: "base-ref-unavailable",
+    ref,
+    detail: shallow
+      ? "this is a shallow clone, which does not contain the base commit"
+      : "git cannot resolve it to a commit",
+    shallow,
+  };
 }
 
 /** A short, credential-free explanation of a failed git command. */

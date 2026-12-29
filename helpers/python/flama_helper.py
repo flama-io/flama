@@ -8,6 +8,10 @@ JOB is a JSON file with a "question" and what it needs. ANSWER gets either
 The helper reads code and never imports it. It uses the standard library only.
 This file has to parse on old versions of Python, so that they get a reason
 instead of a syntax error.
+
+Each question is a function from the job to facts. A question that needs its own
+reader keeps that reader in a module beside this one: `uv_lock.py` reads uv
+lockfiles.
 """
 
 import json
@@ -22,13 +26,18 @@ def about(job):
     return {"python": "%d.%d.%d" % tuple(sys.version_info[:3])}
 
 
-def later(question):
-    """A question from compare.py, which old versions of Python cannot parse."""
+def later(question, module="compare"):
+    """A question from a module of its own, which old versions of Python cannot parse.
+
+    The import is inside the function for the same reason this file defers the
+    question: a module that this version of Python cannot parse is a reason, not
+    a syntax error at start-up.
+    """
 
     def ask(job):
-        import compare
+        import importlib
 
-        return getattr(compare, question)(job)
+        return getattr(importlib.import_module(module), question)(job)
 
     return ask
 
@@ -39,7 +48,12 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 # One entry for each question. A question raises ValueError with a reason that a
 # reader of the report understands when it cannot be answered.
-QUESTIONS = {"about": about, "compare": later("compare"), "surface": later("surface")}
+QUESTIONS = {
+    "about": about,
+    "compare": later("compare"),
+    "surface": later("surface"),
+    "read-uv-lock": later("read", "uv_lock"),
+}
 
 
 def answer(job):

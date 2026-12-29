@@ -6,5 +6,7 @@ pnpm-lock.yaml
 yarn.lock
 # Pinned byte for byte in tests/real/pins.json: reformatting them breaks the pins.
 tests/fixtures/real/
+# Written by `uv lock`, not by us: rewriting it would make it not uv's output.
+tests/fixtures/python/
 .astro/
 .wrangler/
