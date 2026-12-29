@@ -86,7 +86,6 @@ describe("satisfies", () => {
   }
 
   it("reports an unsupported range as unknown rather than false", () => {
-    expect(satisfies("18.0.0", "1.2.3 - 2.3.4")).toBeUndefined();
     expect(satisfies("18.0.0", "workspace:*")).toBeUndefined();
     expect(satisfies("18.0.0", "npm:other@^1")).toBeUndefined();
   });
@@ -111,7 +110,7 @@ describe("rangesOverlap", () => {
   });
 
   it("is unknown when either side cannot be read", () => {
-    expect(rangesOverlap("^18.0.0", "1.2.3 - 2.3.4")).toBeUndefined();
+    expect(rangesOverlap("^18.0.0", "latest")).toBeUndefined();
     expect(rangesOverlap("not a range", "^18.0.0")).toBeUndefined();
   });
 
@@ -119,7 +118,7 @@ describe("rangesOverlap", () => {
     for (const [a, b] of [
       ["^18.0.0", ">=18.10.0"],
       ["^16.0.0", ">=18"],
-      ["1.2.3 - 2.3.4", "^18.0.0"],
+      ["latest", "^18.0.0"],
     ] as const) {
       expect(rangesOverlap(a, b)).toBe(rangesOverlap(b, a));
     }
@@ -140,7 +139,7 @@ describe("parseRange", () => {
   });
 
   it("returns undefined for a range it cannot read", () => {
-    expect(parseRange("1.2.3 - 2.3.4")).toBeUndefined();
+    expect(parseRange("latest")).toBeUndefined();
   });
 });
 
@@ -165,5 +164,19 @@ describe("prereleases", () => {
   it("still says nothing about a range it cannot read", () => {
     expect(satisfies("1.0.0", "latest")).toBeUndefined();
     expect(satisfies("2.0.0", "latest || ^2.0.0")).toBe(true);
+  });
+});
+
+describe("a range from one version to another", () => {
+  it.each([
+    ["3.0.0", "2 - 3", true],
+    ["3.9.9", "2 - 3", true],
+    ["4.0.0", "2 - 3", false],
+    ["0.88.2", "0.86 - 0.88", true],
+    ["2.3.5", "1.2.3 - 2.3.4", false],
+    ["1.2.2", "1.2.3 - 2.3.4", false],
+    ["5.0.0", "1 - 2 || 5", true],
+  ])("%s in %s is %s", (version, range, expected) => {
+    expect(satisfies(version, range)).toBe(expected);
   });
 });

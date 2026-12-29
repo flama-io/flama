@@ -10,6 +10,9 @@
  * lockfile that does not match the manifest, peer ranges that conflict, a package
  * from git, a registry with a login) {@link Unpacker.unpack} gives the reason, and
  * npm installs as before. So a fast answer never replaces a different one.
+ *
+ * One difference is meant: npm can refuse a project that asks for another version of
+ * Node than the one Flama runs on. Nothing is run here, so that does not matter.
  */
 
 import { createHash } from "node:crypto";

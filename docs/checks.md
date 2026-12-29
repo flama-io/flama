@@ -69,7 +69,8 @@ the pull request.
 Flama unpacks the packages itself, from the lockfile, into temporary copies. It takes them from npm's
 cache or the public registry and checks each one against the hash in the lockfile. npm installs them
 only where it could come to another result: the lockfile does not match `package.json`, peer ranges
-conflict, or a package comes from git or another registry. Install scripts are off then too.
+conflict, an override is more than one version for every copy, or a package comes from git or another
+registry. Install scripts are off then too.
 `--verbose` says which of the two happened and why.
 
 `build-test`, `build-output` and `coverage` need to run your build or tests, so they are `unknown` with

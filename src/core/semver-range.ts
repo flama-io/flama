@@ -9,15 +9,15 @@
  * dependency this repository does not want.
  *
  * What is supported is the subset npm writes in practice: `^`, `~`, `>=`, `>`,
- * `<`, `<=`, `=`, exact versions, `x`/`*` wildcards, `18`/`18.2` partials, and
- * `||` unions. Every one of those reduces to a set of half-open intervals, so
- * "can these two ranges both be satisfied?" becomes interval intersection.
+ * `<`, `<=`, `=`, `1.2 - 2`, exact versions, `x`/`*` wildcards, `18`/`18.2`
+ * partials, and `||` unions. Every one of those reduces to a set of half-open
+ * intervals, so "can these two ranges both be satisfied?" becomes interval
+ * intersection.
  *
- * What is *not* supported returns `undefined` rather than a guess — hyphen
- * ranges (`1.2.3 - 2.3.4`), `x`-ranges combined with `||` in exotic ways, and
- * any range the parser does not recognise. Callers must treat `undefined` as
- * "cannot decide" and report it; a fabricated `false` would turn an unknown
- * into a clean bill of health.
+ * What is *not* supported returns `undefined` rather than a guess: `x`-ranges
+ * combined with `||` in exotic ways, and any range the parser does not
+ * recognise. Callers must treat `undefined` as "cannot decide" and report it; a
+ * fabricated `false` would turn an unknown into a clean bill of health.
  *
  * A prerelease (`1.0.0-beta.1`) satisfies a range only when the range names a
  * prerelease of the same `major.minor.patch`, as npm has it. {@link rangesOverlap}
@@ -343,6 +343,8 @@ function comparatorsOf(term: string): string[] {
   return (
     term
       .trim()
+      // `1.2 - 2` is `>=1.2 <=2`.
+      .replace(/^(\S+)\s+-\s+(\S+)$/, ">=$1 <=$2")
       // npm allows a space after the operator: `>= 18`.
       .replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1")
       .split(/\s+/)
@@ -380,10 +382,6 @@ export function parseRange(range: string): ParsedRange | undefined {
   const raw = range.trim();
   if (raw === "" || raw === "*" || raw === "x") {
     return { raw, intervals: [{ ...ANY }] };
-  }
-  if (raw.includes(" - ")) {
-    // Hyphen ranges are a documented npm feature this module declines.
-    return undefined;
   }
   const intervals: VersionInterval[] = [];
   for (const term of raw.split("||")) {
@@ -435,7 +433,7 @@ function inTerm(version: ParsedVersion, term: string): boolean | undefined {
  */
 export function satisfies(version: string, range: string): boolean | undefined {
   const candidate = parseVersion(version);
-  if (candidate === undefined || range.includes(" - ")) {
+  if (candidate === undefined) {
     return undefined;
   }
   const answers = range.split("||").map((term) => inTerm(candidate, term));
