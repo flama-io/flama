@@ -227,7 +227,7 @@ describe("a check that cannot answer", () => {
       });
       return (await runChecks(contextFor(), overrides)).map(({ check }) => check);
     };
-    const gates = ["pr-contents", "install-scripts", "reachability"];
+    const gates = ["pr-contents", "lockfile-source", "install-scripts", "reachability"];
     expect(await ran({ sameCode: true })).toEqual(gates);
     // The package may still ask for a newer Node, or have lost a command.
     expect(await ran({ unused: true })).toEqual([...gates, "app-usage"]);

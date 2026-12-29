@@ -611,19 +611,29 @@ import type { DownloadPart } from "./core/resolver-errors.js";
  * The checks Flama knows about, by what they answer.
  */
 export type CheckId =
-  "api-surface" | "app-usage" | "reachability" | "install-scripts" | "pr-contents";
+  | "api-surface"
+  | "app-usage"
+  | "reachability"
+  | "lockfile-source"
+  | "install-scripts"
+  | "pr-contents";
 
 /**
  * What kind of question a check answers.
  *
- * The category drives the verdict: `install-scripts` and `pr-contents` are *gates*
+ * The category drives the verdict: `lockfile-source`, `install-scripts` and `pr-contents` are *gates*
  * (`GATE_CATEGORIES`) that can only force a review, while the other categories
  * are claims about the code itself.
  */
-export type CheckCategory = "compatibility" | "reachability" | "install-scripts" | "pr-contents";
+export type CheckCategory =
+  "compatibility" | "reachability" | "lockfile-source" | "install-scripts" | "pr-contents";
 
 /** The categories that judge the pull request rather than the code. */
-export const GATE_CATEGORIES: readonly CheckCategory[] = ["install-scripts", "pr-contents"];
+export const GATE_CATEGORIES: readonly CheckCategory[] = [
+  "lockfile-source",
+  "install-scripts",
+  "pr-contents",
+];
 
 /** Whether `category` is a gate rather than a claim about the code. */
 export function isGateCategory(category: CheckCategory): boolean {

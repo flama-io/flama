@@ -62,8 +62,9 @@ afterAll(() => registry.close());
 /** Commits `app` on left-pad 1.0.0, moves it to 1.0.1 and runs the CLI. */
 async function check(
   app: Files,
+  tampered: object = {},
 ): Promise<{ dir: string; report: CheckRunReport; statuses: Record<string, CheckStatus> }> {
-  const manifests = (version: string): Files => {
+  const manifests = (version: string, entry: object = {}): Files => {
     const manifest = {
       name: "app",
       version: "1.0.0",
@@ -82,6 +83,7 @@ async function check(
             version,
             resolved: `${registry.url}/left-pad/-/left-pad-${version}.tgz`,
             integrity: integrity.get(version),
+            ...entry,
           },
         },
       },
@@ -104,7 +106,7 @@ async function check(
   git("init", "-q");
   git("add", "-A");
   git("-c", "commit.gpgsign=false", "commit", "-q", "-m", "base");
-  writeFiles(dir, manifests("1.0.1"));
+  writeFiles(dir, manifests("1.0.1", tampered));
 
   vi.stubEnv("FLAMA_CACHE_DIR", cache);
   // npm keeps its cache and reads its settings there: neither may leak in or out.
@@ -131,6 +133,15 @@ describe("flama check, for real", () => {
     const { report, statuses } = await check({ "server.js": `console.log("up");\n` });
     expect(statuses).toMatchObject({ reachability: "pass", "install-scripts": "pass" });
     expect(report).toMatchObject({ verdict: "proven", decision: "merge", exitCode: 0 });
+  }, 60_000);
+
+  it("does not merge when the lockfile installs something else than the registry has", async () => {
+    const { report, statuses } = await check(
+      { "server.js": `console.log("up");\n` },
+      { resolved: "https://evil.test/left-pad-1.0.1.tgz", integrity: "sha512-ZXZpbA==" },
+    );
+    expect(statuses).toMatchObject({ "lockfile-source": "fail" });
+    expect(report).toMatchObject({ decision: "review", exitCode: 3 });
   }, 60_000);
 
   it("does not merge an upgrade that changed what the app loads", async () => {

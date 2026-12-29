@@ -7,6 +7,7 @@ import { namesToScan, runAppUsageCheck, scanAppUsageForChange } from "./check-ap
 import { sameCodeResult } from "./same-code.js";
 import { unusedChangesResult } from "./unused-changes.js";
 import { gitWorkingFiles } from "./git.js";
+import { runLockfileSourceCheck } from "./check-lockfile-source.js";
 import { runInstallScriptsCheck } from "./check-install-scripts.js";
 import { runPrContentsCheck } from "./check-pr-contents.js";
 import type { MergePolicy } from "./policy.js";
@@ -129,6 +130,11 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
     id: "pr-contents",
     summary: "the pull request touches only what a dependency bump may touch",
     run: runPrContentsCheck,
+  },
+  {
+    id: "lockfile-source",
+    summary: "the lockfile installs the package that the registry publishes",
+    run: runLockfileSourceCheck,
   },
   {
     id: "install-scripts",

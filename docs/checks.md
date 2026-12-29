@@ -6,6 +6,7 @@
 | Check             | Question                                                                    |
 | ----------------- | --------------------------------------------------------------------------- |
 | `pr-contents`     | Does the pull request change only what a dependency update may change?      |
+| `lockfile-source` | Does the lockfile install the package that the registry publishes?          |
 | `install-scripts` | Does the new version add or change a script that runs when it is installed? |
 | `reachability`    | Is the code the same, or does your project use nothing that changed?        |
 | `api-surface`     | Did something you use disappear or change its signature?                    |
@@ -228,6 +229,13 @@ none of the files they reach changed, or nothing loads the package at all, the u
 as a config file or a style sheet, when a package that uses it is not in the npm registry, when types changed that
 a TypeScript project may see, or when a file
 on the way loads others by a computed name. This works for npm projects.
+
+## Where the lockfile gets the package
+
+Flama reads the copy of a package that the registry publishes, but the lockfile decides what is
+installed. This check compares the two: the hash in the lockfile has to be the one the registry gives for
+that version. An entry without a hash must point at the registry's own address for it. Anything else asks
+for a person, because the code that Flama read is not the code you would install.
 
 ## Install scripts
 
