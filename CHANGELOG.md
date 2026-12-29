@@ -6,6 +6,9 @@ breaking changes.
 
 ## Unreleased
 
+- An npm upgrade that changes no file your project uses is `proven`, without entry points, an install or
+  tests. Flama reads your imports and the packages that depend on the upgraded one, and follows them into
+  both versions.
 - `flama check` judges only what your application runs. Development dependencies are named as
   `not checked` and have no part in the verdict. A pull request that changes nothing else exits `0`.
 - Fixed a false "merge": when a pull request also changes a lockfile in another folder, such as

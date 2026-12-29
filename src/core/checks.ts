@@ -8,6 +8,7 @@ import { namesToScan, runAppUsageCheck, scanAppUsageForChange } from "./check-ap
 import { runBuildOutputCheck, BUILD_OUTPUT_TIMEOUT_MS } from "./check-build-output.js";
 import { runReachabilityCheck, REACHABILITY_TIMEOUT_MS } from "./check-reachability.js";
 import { sameCodeResult } from "./same-code.js";
+import { unusedChangesResult } from "./unused-changes.js";
 import { runTypeCompileCheck } from "./check-type-compile.js";
 import { TYPE_COMPILE_TIMEOUT_MS } from "./type-compile-compare.js";
 import { runCoverageCheck, COVERAGE_TIMEOUT_MS } from "./check-coverage.js";
@@ -179,7 +180,8 @@ export const CHECK_DEFINITIONS: readonly CheckDefinition[] = [
   {
     id: "reachability",
     summary: "the application can load none of the code that changed",
-    shortcut: sameCodeResult,
+    shortcut: async (context) =>
+      (await sameCodeResult(context)) ?? (await unusedChangesResult(context)),
     run: runReachabilityCheck,
     timeoutMs: REACHABILITY_TIMEOUT_MS,
   },
