@@ -1,8 +1,9 @@
-import { mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 import BetterSqlite3 from "better-sqlite3";
+
+import { cacheDirFromEnv, ensureCacheDir } from "../core/cache-dir.js";
 
 /** Default directory name (inside the user's home) used for the local cache. */
 export const DEFAULT_CACHE_DIR_NAME = ".flama";
@@ -16,13 +17,15 @@ export type Database = BetterSqlite3.Database;
 /**
  * Resolves the cache directory.
  *
- * Precedence: the `FLAMA_CACHE_DIR` environment variable (when set and
- * non-empty), otherwise `~/.flama`. The environment is read on every call
- * (not cached at module load) so callers and tests can change it at runtime.
+ * Precedence: the `FLAMA_CACHE_DIR` environment variable, otherwise
+ * `~/.flama`. The environment is read on every call (not cached at module
+ * load) so callers and tests can change it at runtime. A set-but-invalid
+ * value is an error ({@link CacheDirError}), never a silent fallback — the
+ * validation lives in `src/core/cache-dir.ts`, shared with the tarball cache.
  */
 export function resolveCacheDir(env: NodeJS.ProcessEnv = process.env): string {
-  const fromEnv = env["FLAMA_CACHE_DIR"];
-  if (typeof fromEnv === "string" && fromEnv.trim().length > 0) {
+  const fromEnv = cacheDirFromEnv(env);
+  if (fromEnv !== undefined) {
     return fromEnv;
   }
   return join(homedir(), DEFAULT_CACHE_DIR_NAME);
@@ -71,7 +74,9 @@ export function applySchema(db: Database): void {
  */
 export function openDatabase(path: string = resolveDatabasePath()): Database {
   if (path !== ":memory:") {
-    mkdirSync(dirname(path), { recursive: true });
+    // Creates the cache directory owner-only (0o700) when missing, and
+    // validates the location (see src/core/cache-dir.ts).
+    ensureCacheDir(dirname(path), "cache directory");
   }
   const db = new BetterSqlite3(path);
   try {

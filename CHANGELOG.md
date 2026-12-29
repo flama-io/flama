@@ -6,6 +6,8 @@ breaking changes.
 
 ## Unreleased
 
+- `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
+  error with exit code 2. `~` is expanded, and a folder that Flama creates is readable only by you.
 - A package whose types hold a namespace that exports itself, such as `postcss` 8.5.35 and `iconv-lite`
   0.7.4, can be compared again. The API check ended with "Maximum call stack size exceeded".
   Interfaces that such a namespace lists are now compared too.
