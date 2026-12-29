@@ -1,5 +1,6 @@
 ---
 import Base from "../layouts/Base.astro";
+import { results } from "../data/examples.json";
 import { REPOSITORY } from "../lib/docs";
 
 const report = `left-pad 1.0.0 -> 2.0.0 [node_modules/left-pad]
@@ -57,6 +58,12 @@ PR verdict: breaking — review (exit 1)`;
       </table>
     </div>
     <p>If Flama did not check something, it says so. It never counts that as a pass.</p>
+
+    <h2>See it on real upgrades</h2>
+    <p>
+      We ran Flama on {results.length} upgrades of well-known packages, from chalk to zod, and checked
+      each answer. <a href="/examples">See what it got right, what it left open and what it got wrong</a>.
+    </p>
 
     <h2>What it looks at</h2>
     <ul>
