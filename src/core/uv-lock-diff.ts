@@ -54,6 +54,8 @@ export interface UvLockChange {
   readonly kind: UvLockChangeKind;
   /** Reached straight from the project, or through another package. */
   readonly role: DependencyRole;
+  /** True when it is a development dependency on every side that has it. */
+  readonly developmentOnly: boolean;
   /** Development or production. The lockfile records the dependency, so it says. */
   readonly scope: DependencyScope;
   /** True when the instance came from a package index, so a published version exists. */
@@ -109,6 +111,7 @@ function describe(entry: UvLockEntry, kind: UvLockChangeKind): UvLockChange {
     normalized: entry.normalized,
     kind,
     role: entry.role,
+    developmentOnly: entry.role === "development",
     scope: entry.scope,
     published: entry.published,
     source: {
@@ -223,15 +226,19 @@ function pairBySlot(
     taken.add(afterEntry);
     paired.add(keyOf("before", beforeEntry));
     paired.add(keyOf("after", afterEntry));
+    const changed = {
+      ...describe(afterEntry, "changed"),
+      developmentOnly: beforeEntry.role === "development" && afterEntry.role === "development",
+    };
     if (beforeEntry.version !== afterEntry.version) {
-      changes.push({ ...describe(afterEntry, "changed"), fromVersion: beforeEntry.version });
+      changes.push({ ...changed, fromVersion: beforeEntry.version });
     } else if (beforeEntry.artifactHash !== afterEntry.artifactHash) {
       // Same version, different bytes: a re-release, a yank, another registry.
-      changes.push({ ...describe(afterEntry, "changed"), integrityChanged: true });
+      changes.push({ ...changed, integrityChanged: true });
     } else if (beforeEntry.ref !== afterEntry.ref || beforeEntry.commit !== afterEntry.commit) {
       // Same version, another commit of the repository: `main` moved, or a tag was
       // re-pointed. The version says nothing here, so the revision does.
-      changes.push({ ...describe(afterEntry, "changed"), revisionMoved: true });
+      changes.push({ ...changed, revisionMoved: true });
     }
   };
   for (const beforeEntry of beforeEntries) {

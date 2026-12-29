@@ -6,6 +6,8 @@ breaking changes.
 
 ## Unreleased
 
+- `flama check` judges only what your application runs. Development dependencies are named as
+  `not checked` and have no part in the verdict. A pull request that changes nothing else exits `0`.
 - Fixed a false "merge": when a pull request also changes a lockfile in another folder, such as
   `docs/package-lock.json`, the run asks for a review and names it. Only the compared lockfile was read,
   and the other one passed because it has the same name.

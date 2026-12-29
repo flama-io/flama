@@ -67,6 +67,12 @@ export interface PackageChange {
   readonly name: string;
   readonly kind: PackageChangeKind;
   readonly role: DependencyRole;
+  /**
+   * True when only development dependencies need the package, on every side that has
+   * it. Flama does not check those. A package that moved from production to
+   * development is not one: the application may have lost it.
+   */
+  readonly developmentOnly?: boolean;
   readonly scope: DependencyScope;
   /** True for workspace links — the app's own packages. */
   readonly workspace: boolean;
@@ -249,6 +255,7 @@ export function diffLockfiles(
       name: nameOf(path, entry),
       kind: after === undefined ? "removed" : "added",
       role: roleOf(entry),
+      ...(entry.dev ? { developmentOnly: true } : {}),
       scope: scopeOf(path, entry, sides, rootManifestKeys),
       workspace: entry.link,
       fromVersion: before?.version,
@@ -307,6 +314,7 @@ function changedInstance(
     name: nameOf(path, after),
     kind: "changed",
     role: roleOf(after),
+    ...(before.dev && after.dev ? { developmentOnly: true } : {}),
     scope: scopeOf(path, after, sides, rootManifestKeys),
     workspace: after.link,
     fromVersion: before.version,

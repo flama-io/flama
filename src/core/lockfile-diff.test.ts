@@ -253,6 +253,31 @@ describe("diffLockfiles", () => {
     ]);
   });
 
+  it("marks a package that only development dependencies need, on every side that has it", () => {
+    const one = (version: string, flags: object = {}) => ({
+      "node_modules/a": { version, ...flags },
+    });
+    const only = (before: object, after: object) =>
+      diffLockfiles(project(before as never, ["a"]), project(after as never, ["a"])).map(
+        (change) => change.developmentOnly === true,
+      );
+    const dev = { dev: true };
+
+    expect(only(one("1.0.0", dev), one("1.0.1", dev))).toEqual([true]);
+    expect(only({}, one("1.0.1", dev))).toEqual([true]);
+    expect(only(one("1.0.0", dev), {})).toEqual([true]);
+    // A platform build of a development tool.
+    const native = { dev: true, optional: true };
+    expect(only(one("1.0.0", native), one("1.0.1", native))).toEqual([true]);
+    // It moved: the application lost it, or got it.
+    expect(only(one("1.0.0"), one("1.0.1", dev))).toEqual([false]);
+    expect(only(one("1.0.0", dev), one("1.0.1"))).toEqual([false]);
+    // Optional for the application as well.
+    expect(only(one("1.0.0", { devOptional: true }), one("1.0.1", { devOptional: true }))).toEqual([
+      false,
+    ]);
+  });
+
   it("flags a package whose version held still but whose pinned bytes moved", () => {
     const base = project({ "node_modules/a": { version: "1.0.0", integrity: "sha512-a" } });
     const head = project({ "node_modules/a": { version: "1.0.0", integrity: "sha512-b" } });

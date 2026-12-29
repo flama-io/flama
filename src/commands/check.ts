@@ -545,7 +545,13 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     return report.exitCode;
   }
 
-  if (detected.changes.length === 0) {
+  // Flama judges what the application runs. A development dependency is named in the
+  // report and has no part in the decision.
+  const changes = detected.changes.filter((change) => change.developmentOnly !== true);
+  const development = detected.changes.filter((change) => change.developmentOnly === true);
+  const notChecked = development.length === 0 ? {} : { notChecked: development };
+
+  if (changes.length === 0) {
     // Nothing to check, so no verdict about the code is possible — but the
     // contents gate still speaks, and a pull request out of policy does not
     // merge on the strength of having changed nothing a check covers.
@@ -557,13 +563,16 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     const applied = applySwitches(blocked ? "review" : "merge", reportOnly, autoMergeOff);
     const decision: MergeDecision = applied.decision;
     const reasons = [
-      `no dependency changed since ${flags.base}: the lockfiles hold the same packages and versions`,
+      development.length === 0
+        ? `no dependency changed since ${flags.base}: the lockfiles hold the same packages and versions`
+        : "only development dependencies changed, and Flama does not check those",
       ...contentsReasons,
       ...(blocked ? [] : [...applied.notes, ...killSwitchNote]),
     ];
     const report: CheckRunReport = {
       ecosystem: ecosystem.id,
-      status: "no-changes",
+      status: development.length === 0 ? "no-changes" : "not-checked",
+      ...notChecked,
       baseRef: flags.base,
       packages: [],
       verdict: null,
@@ -587,14 +596,14 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     return await emitAndRecord(report, flags, io, cwd, deps.now, EXIT_INCONCLUSIVE);
   }
 
-  const total = detected.changes.length;
+  const total = changes.length;
   io.stderr(
     `${String(total)} changed ${total === 1 ? "package" : "packages"} since ${flags.base}\n`,
   );
 
   const packages: PackageCheckReport[] = [];
-  const otherMachines = packagesForOtherMachines(cwd, detected.changes);
-  const packagesTogether = detected.changes.filter(
+  const otherMachines = packagesForOtherMachines(cwd, changes);
+  const packagesTogether = changes.filter(
     (change) => !otherMachines.has(change.lockfilePath),
   ).length;
   const shared = new SharedWork();
@@ -615,10 +624,10 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
   let stoppedAt = 0;
   /** The packages the run had not finished: the one it stopped on, and those behind it. */
   const stoppedUnfinished = (reason: string): UnfinishedPackage[] => {
-    const stopped = detected.changes[stoppedAt];
+    const stopped = changes[stoppedAt];
     return [
       ...(stopped === undefined ? [] : [{ change: stopped, recorded: current, reason }]),
-      ...detected.changes.slice(stoppedAt + 1).map((change) => ({
+      ...changes.slice(stoppedAt + 1).map((change) => ({
         change,
         recorded: [] as readonly CheckResult[],
         reason: NEVER_REACHED,
@@ -632,7 +641,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     if (journal === undefined) return stoppedUnfinished(reason);
     // The packages that finished already have their report; the journal holds the
     // ones that did not, including the answers of the package the run died on.
-    const remaining = detected.changes.filter(
+    const remaining = changes.filter(
       (change) => !packages.some((entry) => packageKey(entry.change) === packageKey(change)),
     );
     return unfinishedFromJournal({ entries: journal.recorded(), changes: remaining, reason });
@@ -643,8 +652,8 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     // reading `--json` gets JSON on a crash too, and a person watching a
     // cancelled job gets the report they would have read.
     writeOut(
-      (flags.json === true ? renderCheckJson : renderCheckReport)(
-        buildPartialReport({
+      (flags.json === true ? renderCheckJson : renderCheckReport)({
+        ...buildPartialReport({
           ecosystem: ecosystem.id,
           baseRef: flags.base,
           finished: packages,
@@ -652,11 +661,12 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
           reason,
           journalPath: journal?.path,
         }),
-      ),
+        ...notChecked,
+      }),
     );
   });
   try {
-    for (const [index, change] of detected.changes.entries()) {
+    for (const [index, change] of changes.entries()) {
       stoppedAt = index;
       const recorded: CheckResult[] = [];
       current = recorded;
@@ -698,14 +708,17 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     shared.dispose();
     const reason = describeFailure(error);
     io.stderr(`${reason}\n`);
-    const report = buildPartialReport({
-      ecosystem: ecosystem.id,
-      baseRef: flags.base,
-      finished: packages,
-      unfinished: stoppedUnfinished(reason),
-      reason,
-      journalPath: journal?.path,
-    });
+    const report: CheckRunReport = {
+      ...buildPartialReport({
+        ecosystem: ecosystem.id,
+        baseRef: flags.base,
+        finished: packages,
+        unfinished: stoppedUnfinished(reason),
+        reason,
+        journalPath: journal?.path,
+      }),
+      ...notChecked,
+    };
     emit(report, flags, io);
     return report.exitCode;
   } finally {
@@ -747,6 +760,7 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     status: "compared",
     baseRef: flags.base,
     packages,
+    ...notChecked,
     verdict: pullRequest.verdict,
     decision,
     reasons,

@@ -216,6 +216,7 @@ function toPackageChange(change: UvLockChange): PackageChange {
     name: change.name,
     kind: change.kind,
     role: change.role,
+    ...(change.developmentOnly ? { developmentOnly: true } : {}),
     scope: change.scope,
     // The project's own packages never reach here: `diffUvLocks` leaves them out,
     // as npm leaves out its workspace links.

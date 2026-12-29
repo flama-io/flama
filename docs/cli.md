@@ -122,7 +122,8 @@ Options:
   -h, --help              display help for command
 
 Exit codes:
-  0  merge — no dependency changed, or every check passed
+  0  merge — no dependency changed, every check passed, or only development
+     dependencies changed, which are not checked
   1  breaking — a check found the change breaks the project
   2  inconclusive — something that matters was not checked, or the run failed
   3  review — the checks passed but a human should still look

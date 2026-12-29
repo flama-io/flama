@@ -1,6 +1,6 @@
 # The checks
 
-`flama check` runs these checks on every package a pull request changed. Each one answers `pass`,
+`flama check` runs these checks on every package a pull request changed and your application can run. Each one answers `pass`,
 `fail` or `unknown`; the two that look for proof can also answer `differs`. A check that cannot
 answer says `unknown` and gives the reason. It never counts as a pass.
 
@@ -59,6 +59,18 @@ stated rather than hidden:
   heap runs out — which is why the journal is on disk before the run gets near the limit. A signal is
   also only handled once the running step returns, so a long synchronous step — the type check, for
   one — has to finish before a `SIGTERM` gets its report.
+
+## Development dependencies
+
+Flama judges what your application runs. A package that only development dependencies need, such as a
+linter or a test runner, is not checked. The report names it as `not checked`, and it has no part in the
+verdict or the exit code. When a pull request changes nothing else, the exit code is `0`: Flama does not
+hold back the merge, and it does not say that the upgrade is safe. A pull request that also changes
+other files still asks for a review.
+
+Flama goes by the lockfile. A package that your application needs belongs in `dependencies`, also when
+a bundler puts it into your build: in `devDependencies` it is not checked. A package that moves from one
+to the other is checked.
 
 ## Packages that came or went
 
