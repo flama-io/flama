@@ -51,7 +51,7 @@ export function packagesForOtherMachines(
 }
 
 /** npm's rule for `os` and `cpu`: a list of names, or of `!names`. */
-function fits(allowed: unknown, actual: string): boolean {
+export function fits(allowed: unknown, actual: string): boolean {
   if (!Array.isArray(allowed) || allowed.length === 0) return true;
   const names = allowed.filter((name): name is string => typeof name === "string");
   if (names.includes(`!${actual}`)) return false;

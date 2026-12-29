@@ -106,6 +106,8 @@ Options:
   --json                  print the report as JSON on stdout instead of the
                           terminal report
   --verbose               print per-step progress messages on stderr
+  --inspect-only          run no code of the project or its packages; its build
+                          and tests are not run
   --lockfile <path>       lockfile to compare, relative to the repository root
                           (default: the first lockfile the
                           repository has, package-lock.json before pnpm-lock.yaml)
@@ -139,6 +141,7 @@ Examples:
 | `--base <ref>`      | Required. The git ref whose lockfile is the baseline. A ref the repository does not have is `inconclusive`, not `no changes`.                                                                                                                                                                                                                                                                                |
 | `--json`            | One JSON object per run on stdout: `status`, `baseRef`, `packages` (each with its `change`, `checks` and `verdict`), the pull request's `verdict`, `decision`, `reasons` and `exitCode`. A check that overran its time or memory budget carries an `overrun` field (`"timeout"` or `"memory"`) on its `unknown` result. Progress messages stay on stderr, so stdout parses.                                  |
 | `--verbose`         | Per-step progress on stderr. The reasons behind every verdict are printed without it.                                                                                                                                                                                                                                                                                                                        |
+| `--inspect-only`    | Run no code of the project or its packages. Checks that need its build or tests are `unknown`, so the decision is always a review. See [the checks](checks.md#inspecting-without-running-anything).                                                                                                                                                                                                          |
 | `--lockfile <path>` | Lockfile to compare, relative to the repository root. With no `--lockfile`, the repository decides: the first lockfile found in the working tree picks the ecosystem, npm's `package-lock.json` before pnpm's `pnpm-lock.yaml`; a checkout holding both is an npm run, and with neither it is npm's too. Use it for a workspace package that has its own lockfile, or to name a lockfile Flama did not find. |
 | `--registry <url>`  | Registry the compatibility check downloads missing versions from.                                                                                                                                                                                                                                                                                                                                            |
 

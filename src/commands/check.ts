@@ -70,7 +70,9 @@ import type {
 import { categoryOf } from "../core/check-categories.js";
 import type { CheckContext, CheckOverrides } from "../core/checks.js";
 import { packagesForOtherMachines } from "../core/platform.js";
+import { spawnRunner } from "../core/build-test-spawn.js";
 import { SharedWork } from "../core/shared-work.js";
+import { Unpacker, unpackingRunner } from "../core/unpack-install.js";
 import { ecosystemFor } from "../ecosystems/index.js";
 import { allowUncoveredMerge, autoMergeDisabled } from "../core/env.js";
 import { readMergePolicy, type PolicyReadOutcome } from "../core/policy-read.js";
@@ -133,6 +135,8 @@ export interface CheckFlags {
   readonly json?: boolean;
   /** Print per-step progress on stderr. */
   readonly verbose?: boolean;
+  /** Run no code of the project or its packages. */
+  readonly inspectOnly?: boolean;
   /**
    * Lockfile path relative to the repository root. Defaults to the lockfile the
    * repository has: the ecosystem's own first one (`package-lock.json` for npm,
@@ -260,6 +264,8 @@ interface PackageCheckDeps {
   readonly checkOverrides: CheckOverrides;
   readonly io: CheckIo;
   readonly verbose: boolean;
+  readonly inspectOnly: boolean;
+  readonly unpacker: Unpacker | undefined;
   readonly allowUncoveredMerge: boolean;
   readonly policy: MergePolicy;
   readonly registryUrl?: string;
@@ -306,6 +312,9 @@ async function checkPackage(
   ecosystem: { readonly id: EcosystemId; readonly lockfile: string | undefined },
   deps: PackageCheckDeps,
 ): Promise<PackageCheckReport> {
+  const log = (message: string): void => {
+    if (deps.verbose) deps.io.stderr(`${message}\n`);
+  };
   const context: CheckContext = {
     change,
     baseRef,
@@ -314,14 +323,14 @@ async function checkPackage(
     lockfile: ecosystem.lockfile,
     policy: deps.policy,
     verbose: deps.verbose,
+    inspectOnly: deps.inspectOnly,
     shared: deps.shared,
     packagesTogether: deps.packagesTogether,
     ...(deps.registryUrl === undefined ? {} : { registryUrl: deps.registryUrl }),
-    log: (message) => {
-      if (deps.verbose) {
-        deps.io.stderr(`${message}\n`);
-      }
-    },
+    log,
+    ...(deps.unpacker === undefined
+      ? {}
+      : { runInstall: unpackingRunner(deps.unpacker, spawnRunner, log) }),
     ...(deps.record === undefined ? {} : { onResult: deps.record }),
   };
   if (!deps.installable) {
@@ -598,6 +607,12 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
     (change) => !otherMachines.has(change.lockfilePath),
   ).length;
   const shared = new SharedWork();
+  // Reading the packages needs no npm. Running the project does.
+  const unpacker =
+    flags.inspectOnly === true
+      ? new Unpacker(flags.registry === undefined ? {} : { registryUrl: flags.registry })
+      : undefined;
+  if (unpacker !== undefined) shared.whenDone(() => unpacker.close());
   // Written down as it is earned: a run that dies half way through a check still
   // leaves the answers of the checks before it, which is all a partial report is
   // made of. See `core/check-journal.ts`. A journal that cannot be created is not
@@ -672,6 +687,8 @@ export async function runCheckCommand(flags: CheckFlags, deps: CheckDeps = {}): 
             checkOverrides,
             io,
             verbose: flags.verbose ?? false,
+            inspectOnly: flags.inspectOnly ?? false,
+            unpacker,
             allowUncoveredMerge,
             policy,
             shared,

@@ -270,7 +270,7 @@ function retryAfterMs(response: Response): number | undefined {
  * @throws {DownloadLimitError} When the overall deadline runs out.
  * @throws {NetworkError} When all attempts fail.
  */
-async function fetchWithRetry(
+export async function fetchWithRetry(
   url: string,
   options: ResolverOptions,
   deadline?: DownloadDeadline,

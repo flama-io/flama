@@ -125,7 +125,7 @@ export async function runReachabilityCheck(
 ): Promise<CheckResult> {
   const { change, cwd, baseRef, policy, log } = context;
   const env = options.env ?? process.env;
-  const runCommand = options.runCommand ?? spawnRunner;
+  const runCommand = options.runCommand ?? context.runInstall ?? spawnRunner;
   if (change.workspace) {
     return unknown("reachability", `${change.name} is the application's own workspace package`, [
       "a workspace package is not a dependency upgrade",

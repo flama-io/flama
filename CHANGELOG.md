@@ -6,6 +6,11 @@ breaking changes.
 
 ## Unreleased
 
+- `flama check --inspect-only` runs no code of the project or its packages. Checks that need the
+  project's build or tests are `unknown`, so the decision is always a review. In most projects not even
+  npm is started. See [the checks](docs/checks.md#inspecting-without-running-anything).
+- Version ranges that name a prerelease, such as `^7.4.0 || ^8.0.0-0`, and ranges such as `2 - 3` are
+  understood. The answer was "unknown".
 - `FLAMA_CACHE_DIR` is checked at startup. An empty or relative value, a file or a dangling link is an
   error with exit code 2. `~` is expanded, and a folder that Flama creates is readable only by you.
 - Projects whose `tsconfig.json` links others through `references`, such as new Vite projects and

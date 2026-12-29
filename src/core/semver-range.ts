@@ -9,20 +9,19 @@
  * dependency this repository does not want.
  *
  * What is supported is the subset npm writes in practice: `^`, `~`, `>=`, `>`,
- * `<`, `<=`, `=`, exact versions, `x`/`*` wildcards, `18`/`18.2` partials, and
- * `||` unions. Every one of those reduces to a set of half-open intervals, so
- * "can these two ranges both be satisfied?" becomes interval intersection.
+ * `<`, `<=`, `=`, `1.2 - 2`, exact versions, `x`/`*` wildcards, `18`/`18.2`
+ * partials, and `||` unions. Every one of those reduces to a set of half-open
+ * intervals, so "can these two ranges both be satisfied?" becomes interval
+ * intersection.
  *
- * What is *not* supported returns `undefined` rather than a guess — hyphen
- * ranges (`1.2.3 - 2.3.4`), `x`-ranges combined with `||` in exotic ways, and
- * any range the parser does not recognise. Callers must treat `undefined` as
- * "cannot decide" and report it; a fabricated `false` would turn an unknown
- * into a clean bill of health.
+ * What is *not* supported returns `undefined` rather than a guess: `x`-ranges
+ * combined with `||` in exotic ways, and any range the parser does not
+ * recognise. Callers must treat `undefined` as "cannot decide" and report it; a
+ * fabricated `false` would turn an unknown into a clean bill of health.
  *
- * Deliberate simplification: a version carrying a prerelease tag (`1.0.0-beta.1`)
- * is `undefined`. npm excludes prereleases from ordinary ranges, but the rules
- * that decide the exceptions are not worth reproducing here, and prerelease
- * versions do not appear in `engines` or peer ranges in practice.
+ * A prerelease (`1.0.0-beta.1`) satisfies a range only when the range names a
+ * prerelease of the same `major.minor.patch`, as npm has it. {@link rangesOverlap}
+ * compares ranges without looking at prerelease tags.
  */
 
 /** A parsed semantic version. */
@@ -109,11 +108,14 @@ export function compareVersions(a: string, b: string): number | undefined {
   if (left === undefined || right === undefined) {
     return undefined;
   }
-  for (const field of ["major", "minor", "patch"] as const) {
-    const difference = left[field] - right[field];
-    if (difference !== 0) {
-      return difference;
-    }
+  return compareParsed(left, right);
+}
+
+/** Compares two parsed versions, prerelease tags included. */
+function compareParsed(left: ParsedVersion, right: ParsedVersion): number {
+  const difference = compareWithoutPrerelease(left, right);
+  if (difference !== 0) {
+    return difference;
   }
   if (left.prerelease === undefined && right.prerelease === undefined) {
     return 0;
@@ -336,14 +338,23 @@ function earlierBound(
   return a.inclusive ? b : a;
 }
 
+/** The comparators of one `||` term. */
+function comparatorsOf(term: string): string[] {
+  return (
+    term
+      .trim()
+      // `1.2 - 2` is `>=1.2 <=2`.
+      .replace(/^(\S+)\s+-\s+(\S+)$/, ">=$1 <=$2")
+      // npm allows a space after the operator: `>= 18`.
+      .replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1")
+      .split(/\s+/)
+      .filter((part) => part !== "")
+  );
+}
+
 /** One `||` term: comparators separated by whitespace, all of which apply. */
 function parseTerm(term: string): VersionInterval | undefined {
-  const comparators = term
-    .trim()
-    // npm allows a space after the operator: `>= 18`.
-    .replace(/(>=|<=|>|<|=|\^|~)\s+/g, "$1")
-    .split(/\s+/)
-    .filter((part) => part !== "");
+  const comparators = comparatorsOf(term);
   if (comparators.length === 0) {
     return { ...ANY };
   }
@@ -372,10 +383,6 @@ export function parseRange(range: string): ParsedRange | undefined {
   if (raw === "" || raw === "*" || raw === "x") {
     return { raw, intervals: [{ ...ANY }] };
   }
-  if (raw.includes(" - ")) {
-    // Hyphen ranges are a documented npm feature this module declines.
-    return undefined;
-  }
   const intervals: VersionInterval[] = [];
   for (const term of raw.split("||")) {
     const interval = parseTerm(term);
@@ -388,39 +395,50 @@ export function parseRange(range: string): ParsedRange | undefined {
 }
 
 /** True when a version sits inside one interval. */
-function inInterval(version: ParsedVersion, interval: VersionInterval): boolean {
-  const { lower, upper } = interval;
+function inInterval(version: ParsedVersion, { lower, upper }: VersionInterval): boolean {
   if (lower !== undefined) {
-    const order = compareWithoutPrerelease(version, lower.version);
-    if (order < 0 || (order === 0 && !lower.inclusive)) {
-      return false;
-    }
+    const order = compareParsed(version, lower.version);
+    if (order < 0 || (order === 0 && !lower.inclusive)) return false;
   }
   if (upper !== undefined) {
-    const order = compareWithoutPrerelease(version, upper.version);
-    if (order > 0 || (order === 0 && !upper.inclusive)) {
-      return false;
-    }
+    const order = compareParsed(version, upper.version);
+    if (order > 0 || (order === 0 && !upper.inclusive)) return false;
   }
   return true;
+}
+
+/** Tests a version against one `||` term, each comparator on its own. */
+function inTerm(version: ParsedVersion, term: string): boolean | undefined {
+  const intervals = comparatorsOf(term).map(comparatorInterval);
+  if (!intervals.every((interval) => interval !== undefined)) return undefined;
+  if (!intervals.every((interval) => inInterval(version, interval))) return false;
+  // Whoever asks for `^1.2.3` did not ask for a prerelease.
+  return (
+    version.prerelease === undefined ||
+    intervals.some(({ lower, upper }) =>
+      [lower, upper].some(
+        (bound) =>
+          bound?.version.prerelease !== undefined &&
+          compareWithoutPrerelease(bound.version, version) === 0,
+      ),
+    )
+  );
 }
 
 /**
  * Tests one version against one range.
  *
- * @returns `true`/`false`, or `undefined` when the range cannot be parsed or
- *   the version carries a prerelease tag.
+ * @returns `true`/`false`, or `undefined` when the version or the range cannot be
+ *   read. A term that can be read and fits is enough for `true`.
  */
 export function satisfies(version: string, range: string): boolean | undefined {
-  const parsed = parseRange(range);
-  if (parsed === undefined) {
-    return undefined;
-  }
   const candidate = parseVersion(version);
-  if (candidate === undefined || candidate.prerelease !== undefined) {
+  if (candidate === undefined) {
     return undefined;
   }
-  return parsed.intervals.some((interval) => inInterval(candidate, interval));
+  const answers = range.split("||").map((term) => inTerm(candidate, term));
+  if (answers.includes(true)) return true;
+  return answers.includes(undefined) ? undefined : false;
 }
 
 /** True when two intervals share at least one version. */
