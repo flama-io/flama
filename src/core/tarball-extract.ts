@@ -141,7 +141,7 @@ export function unremovedTempDirs(): string[] {
  * called: `@types/react` is published under `react/` and `@types/node` under
  * `node v24.19/`. An archive with no such directory is read from its root.
  */
-function payloadDir(root: string): string {
+export function payloadDir(root: string): string {
   const named = join(root, "package");
   if (existsSync(named)) return named;
   const directories = readdirSync(root, { withFileTypes: true }).filter((entry) =>

@@ -2,6 +2,7 @@ import { verifyUpgrade } from "./analyzer.js";
 import { categoryOf } from "./check-categories.js";
 import { installRequiredResult, needsInstall } from "./install-support.js";
 import { runBuildTestCheck, BUILD_TEST_TIMEOUT_MS } from "./build-test.js";
+import type { CommandRunner } from "./build-test-spawn.js";
 import type { SharedWork } from "./shared-work.js";
 import { assessApiUse, type ApiUse } from "./api-usage.js";
 import { namesToScan, runAppUsageCheck, scanAppUsageForChange } from "./check-app-usage.js";
@@ -103,6 +104,8 @@ export interface CheckContext {
    * `unknown`, never left out: a report has to say what nobody looked at.
    */
   readonly inspectOnly?: boolean;
+  /** Installs the copies that are only read; npm does when it is not given. */
+  readonly runInstall?: CommandRunner;
   /** Emit per-step detail on stderr. */
   readonly verbose?: boolean;
   /** Work shared by every package of the run; without it each check does its own. */

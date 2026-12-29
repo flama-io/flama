@@ -149,7 +149,7 @@ export async function compareSides(
 ): Promise<TypeCompileComparison> {
   const { cwd, baseRef, log } = context;
   const env = options.env ?? process.env;
-  const runCommand = options.runCommand ?? spawnRunner;
+  const runCommand = options.runCommand ?? context.runInstall ?? spawnRunner;
   const readChangedPackages =
     options.readChangedPackages ??
     ((cwd: string, baseRef: string, lockfile: string) =>

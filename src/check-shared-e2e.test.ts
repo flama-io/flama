@@ -190,9 +190,8 @@ describe("a pull request that changes several packages", () => {
   it("runs nothing of the project when it only inspects", async () => {
     const { report, calls } = await check(1, "node fails-on-new.js", ["--inspect-only"]);
 
-    // Installing is all npm is asked to do, and never with install scripts.
-    expect(calls.length).toBeGreaterThan(0);
-    expect(calls.every((call) => call === "ci --ignore-scripts")).toBe(true);
+    // Flama unpacks the packages itself, so not even npm is started.
+    expect(calls).toEqual([""]);
     const answers = Object.fromEntries(
       report.packages[0]?.checks.map(({ check: id, status }) => [id, status]) ?? [],
     );

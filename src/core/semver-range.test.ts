@@ -89,7 +89,6 @@ describe("satisfies", () => {
     expect(satisfies("18.0.0", "1.2.3 - 2.3.4")).toBeUndefined();
     expect(satisfies("18.0.0", "workspace:*")).toBeUndefined();
     expect(satisfies("18.0.0", "npm:other@^1")).toBeUndefined();
-    expect(satisfies("1.0.0-beta.1", "^1.0.0")).toBeUndefined();
   });
 });
 
@@ -142,5 +141,29 @@ describe("parseRange", () => {
 
   it("returns undefined for a range it cannot read", () => {
     expect(parseRange("1.2.3 - 2.3.4")).toBeUndefined();
+  });
+});
+
+describe("prereleases", () => {
+  // The answers are those of npm's own `semver` package.
+  it.each([
+    ["2.0.0-rc.24", "2.0.0-rc.24", true],
+    ["2.0.0-beta.3", "^1.7.1 || 2.0.0-beta.2 || 2.0.0-beta.3", true],
+    ["1.2.3-beta.4", "^1.2.3-beta.2", true],
+    ["1.2.3-beta.1", "^1.2.3-beta.2", false],
+    ["1.3.0-beta.4", "^1.2.3-beta.2", false],
+    ["2.0.0-beta.1", "^1.2.3", false],
+    ["2.0.0-beta.1", "*", false],
+    ["2.0.0", "^2.0.0-rc.1", true],
+    ["7.29.7", "^7.4.0 || ^8.0.0-0 <8.0.0", true],
+    ["8.0.0-rc.1", "^7.4.0 || ^8.0.0-0 <8.0.0", true],
+    ["8.0.0", "^7.4.0 || ^8.0.0-0 <8.0.0", false],
+  ])("%s in %s is %s", (version, range, expected) => {
+    expect(satisfies(version, range)).toBe(expected);
+  });
+
+  it("still says nothing about a range it cannot read", () => {
+    expect(satisfies("1.0.0", "latest")).toBeUndefined();
+    expect(satisfies("2.0.0", "latest || ^2.0.0")).toBe(true);
   });
 });
